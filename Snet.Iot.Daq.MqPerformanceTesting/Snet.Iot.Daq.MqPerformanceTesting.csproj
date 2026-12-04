@@ -8,7 +8,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Snet.Mqtt" Version="26.335.1" />
+    <PackageReference Include="Snet.Mqtt" Version="26.338.1" />
   </ItemGroup>
 
 </Project>
