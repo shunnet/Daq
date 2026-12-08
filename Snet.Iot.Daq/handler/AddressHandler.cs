@@ -67,17 +67,13 @@ namespace Snet.Iot.Daq.handler
 
         /// <summary>
         /// 添加或更新地址到全局统一集合<br/>
-        /// 同时触发信息事件通知并异步刷新界面
+        /// 按 GUID 重绑项目引用并等待运行设备同步
         /// </summary>
         /// <param name="address">待注册的地址对象</param>
-        public static void SetAddress(this IAddressModel address)
+        public static async Task SetAddressAsync(this IAddressModel address)
         {
             GlobalConfigModel.AddressDict[address.Guid] = address;
-            _ = GlobalConfigModel.AddressDict[address.Guid]
-                .OnInfoEventHandlerAsync(address, EventInfoResult.CreateSuccessResult("set event"))
-                .ContinueWith(t => Snet.Log.LogHelper.Error(t.Exception?.Message ?? "异步通知失败"), TaskContinuationOptions.OnlyOnFaulted);
-            _ = GlobalConfigModel.RefreshAsync()
-                .ContinueWith(t => Snet.Log.LogHelper.Error(t.Exception?.Message ?? "异步通知失败"), TaskContinuationOptions.OnlyOnFaulted);
+            await ProjectHandler.RefreshBindingsAsync();
         }
 
         /// <summary>

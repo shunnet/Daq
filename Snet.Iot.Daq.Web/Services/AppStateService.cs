@@ -45,8 +45,23 @@ public class AppStateService
     /// <summary>通知订阅组件刷新 OPC UA 与 MQTT 服务端状态。</summary>
     public void NotifyServerStateChanged() => ServerStateChanged?.Invoke();
 
+    /// <summary>区分配置来源，使每个电路只重新查询受影响的列表。</summary>
+    public enum ChangeKind
+    {
+        /// <summary>项目结构、名称或软启动标记已提交。</summary>
+        Project,
+        /// <summary>地址库记录已提交。</summary>
+        Address,
+        /// <summary>插件实例参数或状态已更新。</summary>
+        Plugin,
+        /// <summary>已安装插件包清单已改变。</summary>
+        Catalog,
+        /// <summary>整棵项目树或整个数据集被重新加载，所有引用需要复核。</summary>
+        Reload
+    }
+
     /// <summary>实体变更通知（地址/插件信息修改后触发，对齐原版 RefreshAsync 感知更新）</summary>
-    public event Action? EntityChanged;
+    public event Action<ChangeKind>? EntityChanged;
 
     /// <summary>创建全局状态服务。</summary>
     /// <param name="dbGate">共享 SQLite 连接及同步入口。</param>
@@ -136,14 +151,66 @@ public class AppStateService
     /// 对齐原版 GlobalConfigModel.RefreshAsync + 节点 OnInfoEvent 后的 SetAsync：一处改变，所有用到的地方跟着变，且名称变更落盘。
     /// 任务链拥有全部写入；取得配置写门后再读取最新树，避免排队的旧快照覆盖后来的直接项目编辑。
     /// </summary>
-    public void NotifyEntityChanged()
+    public void NotifyEntityChanged(ChangeKind kind = ChangeKind.Plugin)
     {
+        // 安装清单变化只影响插件列表和版本显示，无须重写整棵项目树。
+        if (kind == ChangeKind.Catalog)
+        {
+            EntityChanged?.Invoke(kind);
+            return;
+        }
         lock (ProjectTreeLock)
-            RefreshProjectBindings();
+            ProjectHandlerCore.RefreshBindings(ProjectDict, AddressDict, PluginDict);
         lock (_persistenceLock)
             _pendingPersistence = PersistProjectsAfterEntityChangeAsync(_pendingPersistence);
-        EntityChanged?.Invoke();
+        EntityChanged?.Invoke(kind);
     }
+
+    /// <summary>提交已打开编辑器的插件选项。两个页面共用写门，避免并发保存或导入替换后误写旧实例。</summary>
+    /// <param name="item">打开组包或 WebApi 编辑器时绑定的插件配置。</param>
+    /// <param name="update">一次性替换组包或 WebApi 设置，不修改原选项对象。</param>
+    /// <returns>配置仍有效且已写入时返回 true，失败时恢复原选项。</returns>
+    internal async Task<bool> SavePluginOptionsAsync(PluginConfigModel item, Action<PluginConfigModel> update)
+    {
+        await ConfigSaveGate.WaitAsync();
+        try
+        {
+            if (!PluginDict.TryGetValue(item.Guid, out var current) || !ReferenceEquals(current, item))
+                return false;
+
+            var oldPack = item.AutoPack;
+            var oldApi = item.WebApi;
+            var oldTime = item.Time;
+            var saved = false;
+            try
+            {
+                update(item);
+                item.Time = DateTime.Now;
+                var snapshot = PluginDict.Values.OrderBy(p => p.Index).ToList().ToJson(true);
+                saved = await ProjectHandlerCore.WriteToFileWithRetryAsync(WebPaths.PluginConfigPath, snapshot);
+                if (!saved) return false;
+            }
+            finally
+            {
+                if (!saved)
+                {
+                    item.AutoPack = oldPack;
+                    item.WebApi = oldApi;
+                    item.Time = oldTime;
+                }
+            }
+        }
+        finally
+        {
+            ConfigSaveGate.Release();
+        }
+        NotifyEntityChanged();
+        return true;
+    }
+
+    /// <summary>项目已经落盘或整体重新载入，直接通知其他页面和设备管理器读取当前状态。</summary>
+    public void NotifyProjectsChanged(bool reloaded = false)
+        => EntityChanged?.Invoke(reloaded ? ChangeKind.Reload : ChangeKind.Project);
 
     /// <summary>等待前次写入，按配置写门→项目结构锁的顺序生成最新快照，再异步落盘。</summary>
     /// <param name="previous">本服务拥有的上一次实体写入任务。</param>
@@ -181,48 +248,6 @@ public class AppStateService
     #endregion
 
     #region 项目树回灌
-    /// <summary>刷新项目树引用与名称：替换为全局字典最新对象 + 更新节点名（不塞回已删除实体）</summary>
-    private void RefreshProjectBindings()
-    {
-        foreach (var node in ProjectDict)
-            RefreshProjectNode(node);
-    }
-
-    private void RefreshProjectNode(IProjectTreeViewModel node)
-    {
-        if (node.DaqDetails is not null)
-        {
-            if (PluginDict.TryGetValue(node.DaqDetails.Guid, out var global))
-                node.DaqDetails = global;
-            node.UpdateName();
-        }
-        if (node.Details is not null)
-        {
-            foreach (var detail in node.Details)
-                RefreshDetailNode(detail);
-        }
-        foreach (var child in node.Children)
-            RefreshProjectNode(child);
-    }
-
-    private void RefreshDetailNode(IProjectDetailsTreeViewModel node)
-    {
-        if (node.AddressDetails is not null)
-        {
-            if (AddressDict.TryGetValue(node.AddressDetails.Guid, out var addr))
-                node.AddressDetails = addr;
-            node.UpdateAddressName();
-        }
-        if (node.MqDetails is not null)
-        {
-            if (PluginDict.TryGetValue(node.MqDetails.Guid, out var mq))
-                node.MqDetails = mq;
-            node.UpdateMqName();
-        }
-        foreach (var child in node.Children)
-            RefreshDetailNode(child);
-    }
-
     /// <summary>Web 端树默认全展开（加载时 IsExpanded 可能丢失，统一展开提升可操作性）</summary>
     private static void ExpandAll(IProjectTreeViewModel node)
     {
@@ -241,19 +266,23 @@ public class AppStateService
             // 注意：Core 该方法失败返回 false 而不抛异常，必须检查返回值
             string snapshot;
             lock (ProjectTreeLock)
+            {
+                ProjectHandlerCore.RefreshBindings(ProjectDict, AddressDict, PluginDict);
                 snapshot = ProjectDict.ToJson(true);
+            }
             if (!await ProjectHandlerCore.WriteToFileWithRetryAsync(WebPaths.ProjectConfigPath, snapshot))
             {
                 // 重试已耗尽：写入失败不中断电路，但必须让用户可见（控制台信息区），否则静默丢更新
                 _logger.Push("[Error] 项目配置写入失败（已重试 5 次）：ProjectConfig.json 可能被占用");
                 return false;
             }
-            return true;
         }
         finally
         {
             ConfigSaveGate.Release();
         }
+        NotifyProjectsChanged();
+        return true;
     }
 
     #endregion

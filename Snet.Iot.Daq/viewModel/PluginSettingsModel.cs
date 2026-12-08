@@ -118,8 +118,8 @@ namespace Snet.Iot.Daq.viewModel
                     if ((await DialogHost.Show(GlobalConfigModel.param, GlobalConfigModel.DialogHostTag)).ToBool())
                     {
                         PluginConfigSelectedItem?.AutoPack = GlobalConfigModel.param.GetBasics().GetSource<AddressAutoPackModel>();
-                        PluginConfigSelectedItem?.SetPlugin();
-                        SavePluginConfig();
+                        PluginConfigSelectedItem?.Time = DateTime.Now;
+                        await SavePluginConfigAsync();
                         await Windows.Controls.message.MessageBox.Show("设置成功".GetLanguageValue(App.LanguageOperate), "温馨提示".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Information);
                     }
                 }
@@ -143,12 +143,14 @@ namespace Snet.Iot.Daq.viewModel
             }
             else
             {
-                GlobalConfigModel.param.SetBasics(PluginConfigSelectedItem?.AutoPack);
+                var current = PluginConfigSelectedItem.AutoPack;
+                GlobalConfigModel.param.SetBasics(new AddressAutoPackModel { MaxByteLength = current.MaxByteLength,
+                    Format = current.Format, IsStringReverseByteWord = current.IsStringReverseByteWord });
                 if ((await DialogHost.Show(GlobalConfigModel.param, GlobalConfigModel.DialogHostTag)).ToBool())
                 {
                     PluginConfigSelectedItem?.AutoPack = GlobalConfigModel.param.GetBasics().GetSource<AddressAutoPackModel>();
-                    PluginConfigSelectedItem?.SetPlugin();
-                    SavePluginConfig();
+                    PluginConfigSelectedItem?.Time = DateTime.Now;
+                    await SavePluginConfigAsync();
                     await Windows.Controls.message.MessageBox.Show("修改成功".GetLanguageValue(App.LanguageOperate), "温馨提示".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Information);
                 }
             }
@@ -168,8 +170,8 @@ namespace Snet.Iot.Daq.viewModel
             else
             {
                 PluginConfigSelectedItem?.AutoPack = null;
-                PluginConfigSelectedItem?.SetPlugin();
-                SavePluginConfig();
+                PluginConfigSelectedItem?.Time = DateTime.Now;
+                await SavePluginConfigAsync();
                 await Windows.Controls.message.MessageBox.Show("移除成功".GetLanguageValue(App.LanguageOperate), "温馨提示".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Information);
             }
         }
@@ -192,8 +194,8 @@ namespace Snet.Iot.Daq.viewModel
                 if ((await DialogHost.Show(GlobalConfigModel.param, GlobalConfigModel.DialogHostTag)).ToBool())
                 {
                     PluginConfigSelectedItem?.WebApi = GlobalConfigModel.param.GetBasics().GetSource<WAModel>();
-                    PluginConfigSelectedItem?.SetPlugin();
-                    SavePluginConfig();
+                    PluginConfigSelectedItem?.Time = DateTime.Now;
+                    await SavePluginConfigAsync();
                     await Windows.Controls.message.MessageBox.Show("设置成功".GetLanguageValue(App.LanguageOperate), "温馨提示".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Information);
                 }
             }
@@ -212,12 +214,13 @@ namespace Snet.Iot.Daq.viewModel
             }
             else
             {
-                GlobalConfigModel.param.SetBasics(PluginConfigSelectedItem?.WebApi);
+                var current = PluginConfigSelectedItem.WebApi;
+                GlobalConfigModel.param.SetBasics(new WAModel(current.IpAddress, current.Port, current.CrossDomain));
                 if ((await DialogHost.Show(GlobalConfigModel.param, GlobalConfigModel.DialogHostTag)).ToBool())
                 {
                     PluginConfigSelectedItem?.WebApi = GlobalConfigModel.param.GetBasics().GetSource<WAModel>();
-                    PluginConfigSelectedItem?.SetPlugin();
-                    SavePluginConfig();
+                    PluginConfigSelectedItem?.Time = DateTime.Now;
+                    await SavePluginConfigAsync();
                     await Windows.Controls.message.MessageBox.Show("修改成功".GetLanguageValue(App.LanguageOperate), "温馨提示".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Information);
                 }
             }
@@ -237,8 +240,8 @@ namespace Snet.Iot.Daq.viewModel
             else
             {
                 PluginConfigSelectedItem?.WebApi = null;
-                PluginConfigSelectedItem?.SetPlugin();
-                SavePluginConfig();
+                PluginConfigSelectedItem?.Time = DateTime.Now;
+                await SavePluginConfigAsync();
                 await Windows.Controls.message.MessageBox.Show("移除成功".GetLanguageValue(App.LanguageOperate), "温馨提示".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Information);
             }
         }
@@ -475,7 +478,7 @@ namespace Snet.Iot.Daq.viewModel
                     //添加到列表
                     PluginConfigModel p = new PluginConfigModel(PluginConfig.Count + 1, false, fileName, plugin, details.Name, DateTime.Now, obj.ToJson(), libConfigPath);
                     //添加到全局集合
-                    p.SetPlugin();
+                    GlobalConfigModel.PluginDict[p.Guid] = p;
                     PluginConfig.Add(p);
                 }
                 else
@@ -483,9 +486,8 @@ namespace Snet.Iot.Daq.viewModel
                     await MessageBox.Show($"添加失败，插件配置文件已经存在！".GetLanguageValue(App.LanguageOperate), "温馨提示".GetLanguageValue(App.LanguageOperate), MessageBoxButton.OK, MessageBoxImage.Error);
                     return;
                 }
+                await SavePluginConfigAsync();
             }
-
-            SavePluginConfig();
         }
 
         /// <summary>
@@ -546,18 +548,23 @@ namespace Snet.Iot.Daq.viewModel
 
                 if (PluginConfigSelectedItem.Check(newSN, oldSN))
                 {
+                    var previous = PluginConfigSelectedItem.Param;
                     PluginConfigSelectedItem.Param = obj.ToJson();
+                    if (!PluginConfigSelectedItem.UpdateSnAndFileName(newSN, oldSN))
+                    {
+                        PluginConfigSelectedItem.Param = previous;
+                        await MessageBox.Show("插件配置写入失败".GetLanguageValue(App.LanguageOperate), "温馨提示".GetLanguageValue(App.LanguageOperate), MessageBoxButton.OK, MessageBoxImage.Error);
+                        return;
+                    }
                     PluginConfigSelectedItem.Time = DateTime.Now;
-                    PluginConfigSelectedItem.UpdateSnAndFileName(newSN, oldSN);
-                    PluginConfigSelectedItem.SetPlugin();
                 }
                 else
                 {
                     await MessageBox.Show($"修改失败，插件配置文件名称已经存在，请修改SN！".GetLanguageValue(App.LanguageOperate), "温馨提示".GetLanguageValue(App.LanguageOperate), MessageBoxButton.OK, MessageBoxImage.Error);
                     return;
                 }
+                await SavePluginConfigAsync();
             }
-            SavePluginConfig();
         }
 
         /// <summary>
@@ -580,7 +587,7 @@ namespace Snet.Iot.Daq.viewModel
         private async Task RemovePluginConfigAsync()
         {
             //检查项目目录是否存在该插件配置文件，如果存在则不能移除
-            if (UseCheck(PluginConfigSelectedItem))
+            if (ProjectHandlerCore.IsPluginReferenced(GlobalConfigModel.ProjectDict, PluginConfigSelectedItem.Guid))
             {
                 await MessageBox.Show("该插件配置文件在项目设置中有使用".GetLanguageValue(App.LanguageOperate), "温馨提示".GetLanguageValue(App.LanguageOperate), MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
@@ -600,8 +607,8 @@ namespace Snet.Iot.Daq.viewModel
                 GlobalConfigModel.PluginDict.Remove(PluginConfigSelectedItem.Guid, out _);
                 PluginConfig.Remove(PluginConfigSelectedItem);
                 PluginConfigSelectedItem = null;//清空
+                await SavePluginConfigAsync();
             }
-            SavePluginConfig();
         }
 
 
@@ -760,50 +767,27 @@ namespace Snet.Iot.Daq.viewModel
             return Task.CompletedTask;
         }
 
-        /// <summary>
-        /// 使用检查
-        /// </summary>
-        /// <returns>false:没有被使用  true:正在使用中</returns>
-        private bool UseCheck(PluginConfigModel model)
+        /// <summary>项目导入可能补充插件配置，把新增项反映到已打开的插件配置列表。</summary>
+        public void RefreshImportedConfigs()
         {
-            //判断是否有被使用
-            string checkFile = GlobalConfigModel.UI_ProjectConfigPath;
-            if (File.Exists(checkFile))
-            {
-                string content = FileHandler.FileToString(checkFile);
-                if (content.Contains(model.Guid))
-                {
-                    return true;
-                }
-            }
-            return false;
+            var known = PluginConfig.Select(p => p.Guid).ToHashSet(StringComparer.Ordinal);
+            foreach (var plugin in GlobalConfigModel.PluginDict.Values.OrderBy(p => p.Index))
+                if (known.Add(plugin.Guid)) PluginConfig.Add(plugin);
         }
 
         /// <summary>
         /// 保存插件配置
         /// </summary>
-        public void SavePluginConfig()
+        private async Task SavePluginConfigAsync()
         {
             if (!Directory.Exists(GlobalConfigModel.UiConfigPath))
             {
                 Directory.CreateDirectory(GlobalConfigModel.UiConfigPath);
             }
-            PluginHandlerCore.SavePluginUIConfig(PluginConfig, GlobalConfigModel.UI_PluginConfigPath);
-            GlobalConfigModel.RefreshAsync();
+            PluginHandlerCore.SavePluginUIConfig(new ObservableCollection<PluginConfigModel>(GlobalConfigModel.PluginDict.Values.OrderBy(p => p.Index)), GlobalConfigModel.UI_PluginConfigPath);
+            await ProjectHandler.RefreshBindingsAsync();
         }
 
-        /// <summary>
-        /// 保存插件列表配置
-        /// </summary>
-        public void SavePluginListConfig()
-        {
-            if (!Directory.Exists(GlobalConfigModel.UiConfigPath))
-            {
-                Directory.CreateDirectory(GlobalConfigModel.UiConfigPath);
-            }
-            PluginHandlerCore.SavePluginUIConfig(PluginList, GlobalConfigModel.UI_PluginListConfigPath);
-            GlobalConfigModel.RefreshAsync();
-        }
         #endregion
 
     }

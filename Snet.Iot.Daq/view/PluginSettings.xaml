@@ -7,15 +7,13 @@
     xmlns:i="http://schemas.microsoft.com/xaml/behaviors"
     xmlns:local="clr-namespace:Snet.Iot.Daq.view"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-    xmlns:model="clr-namespace:Snet.Iot.Daq.viewModel"
+    xmlns:data="clr-namespace:Snet.Iot.Daq.data"
+    DataContext="{x:Static data:GlobalConfigModel.pluginSettings}"
     xmlns:snet="https://snet.cn"
     xmlns:ui="http://materialdesigninxaml.net/winfx/xaml/themes"
     xmlns:uis="http://schemas.lepo.co/wpfui/2022/xaml"
     snet:ResxLocalizationProvider.DefaultAssembly="Snet.Iot.Daq.Core"
     snet:ResxLocalizationProvider.DefaultDictionary="Language">
-    <UserControl.DataContext>
-        <model:PluginSettingsModel />
-    </UserControl.DataContext>
     <UserControl.Resources>
         <c:SNConverterHandler x:Key="SNConverter" />
     </UserControl.Resources>

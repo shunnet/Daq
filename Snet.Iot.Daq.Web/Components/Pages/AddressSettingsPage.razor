@@ -249,6 +249,7 @@
 
     protected override async Task OnInitializedAsync()
     {
+        AppState.EntityChanged += OnEntityChanged;
         MenuCoordinator.Register(CloseMenu);
         await LoadAsync();
     }
@@ -294,11 +295,25 @@
 
     public override void Dispose()
     {
+        AppState.EntityChanged -= OnEntityChanged;
         base.Dispose();
         MenuCoordinator.Unregister(CloseMenu);
         // 注销 document 上的外部点击监听（切页后防止残留 handler 清掉新页面监听）
         OutsideClickHelper.DisposeAfterUnregister(JS, _jsRef, _outsideClickOwner);
         _jsRef = null;
+    }
+
+    /// <summary>其他电路提交地址或导入项目时，按现有查询条件刷新列表并保留仍然存在的勾选项。</summary>
+    private void OnEntityChanged(AppStateService.ChangeKind kind)
+    {
+        if (kind is not (AppStateService.ChangeKind.Address or AppStateService.ChangeKind.Reload)) return;
+        _ = InvokeAsync(async () =>
+        {
+            var selected = _items.Where(a => a.IsSelected).Select(a => a.Guid).ToHashSet();
+            await LoadAsync();
+            foreach (var row in _items) row.IsSelected = selected.Contains(row.Guid);
+            StateHasChanged();
+        });
     }
 
     /// <summary>同步查询本地 SQLite 后返回已完成任务，避免人为延迟造成交错加载和界面闪烁。</summary>
@@ -347,9 +362,13 @@
         _editing = true;
     }
 
+    /// <summary>保存编辑开始时的版本，用于识别其他电路在弹窗打开后提交的修改。</summary>
+    private DateTime _editingTime;
+
     private void OpenEdit(AddressModel item)
     {
         _isNew = false;
+        _editingTime = item.Time;
         // 深拷贝编辑：取消修改不污染列表项与数据库（对齐 WPF Revoke 语义）
         _form = new AddressModel
         {
@@ -385,45 +404,52 @@
                 Toast.Warning(T("地址长度必须大于零"));
                 return;
             }
-            if (_isNew)
+            lock (AppState.ProjectTreeLock)
             {
-                _form.Guid = Guid.NewGuid().ToString();
-                var result = DbGate.InsertUniqueAddresses(new[] { _form });
-                if (result.Duplicate > 0)
+                if (_isNew)
                 {
-                    Toast.Error(T("添加失败，地址或别名重复！"));
-                    return;
+                    _form.Guid = Guid.NewGuid().ToString();
+                    var result = DbGate.InsertUniqueAddresses(new[] { _form });
+                    if (result.Duplicate > 0)
+                    {
+                        Toast.Error(T("添加失败，地址或别名重复！"));
+                        return;
+                    }
+                    if (result.Success != 1)
+                    {
+                        Toast.Error(T("添加失败"));
+                        return;
+                    }
+                    AppState.AddressDict[_form.Guid] = _form;
+                    Toast.Success(T("添加成功"));
                 }
-                if (result.Success != 1)
+                else
                 {
-                    Toast.Error(T("添加失败"));
-                    return;
+                    _form.Time = DateTime.Now;
+                    var updated = AddressStore.Update(DbGate.Db, DbGate.DbLock, _form, _editingTime);
+                    if (updated == AddressStore.UpdateResult.Changed)
+                    {
+                        Toast.Warning(T("配置已被修改，请重新打开编辑窗口"));
+                        return;
+                    }
+                    if (updated == AddressStore.UpdateResult.Duplicate)
+                    {
+                        Toast.Error(T("添加失败，地址或别名重复！"));
+                        return;
+                    }
+                    if (updated != AddressStore.UpdateResult.Updated)
+                    {
+                        // 行已被并发删除：不把幽灵地址回灌字典
+                        Toast.Error(T("修改失败，地址已不存在"));
+                        return;
+                    }
+                    AppState.AddressDict[_form.Guid] = _form;
+                    Toast.Success(T("修改成功"));
                 }
-                AppState.AddressDict[_form.Guid] = _form;
-                Toast.Success(T("添加成功"));
-            }
-            else
-            {
-                _form.Time = DateTime.Now;
-                var updated = AddressStore.Update(DbGate.Db, DbGate.DbLock, _form);
-                if (updated == AddressStore.UpdateResult.Duplicate)
-                {
-                    Toast.Error(T("添加失败，地址或别名重复！"));
-                    return;
-                }
-                if (updated != AddressStore.UpdateResult.Updated)
-                {
-                    // 行已被并发删除：不把幽灵地址回灌字典
-                    Toast.Error(T("修改失败，地址已不存在"));
-                    return;
-                }
-                AppState.AddressDict[_form.Guid] = _form;
-                Toast.Success(T("修改成功"));
             }
             // 感知更新：项目树中引用该地址的节点同步刷新名称（对齐原版 RefreshAsync）
-            AppState.NotifyEntityChanged();
+            AppState.NotifyEntityChanged(AppStateService.ChangeKind.Address);
             _editing = false;
-            await LoadAsync();
 
         }
         catch (SQLite.SQLiteException ex) { Toast.Error(ex.Message); }
@@ -468,8 +494,7 @@
             }
             Toast.Success(T("删除成功"));
             _pageIndex = 1;
-            await LoadAsync();
-            AppState.NotifyEntityChanged();
+            AppState.NotifyEntityChanged(AppStateService.ChangeKind.Address);
 
         }
         catch (SQLite.SQLiteException ex) { Toast.Error(ex.Message); }
@@ -580,9 +605,8 @@
         else
             Toast.Success(string.Format(T("导入成功：{0} 个地址"), result.Success));
         _pageIndex = 1;
-        await LoadAsync();
         // 感知更新：导入的新地址同步回灌项目树引用
-        AppState.NotifyEntityChanged();
+        AppState.NotifyEntityChanged(AppStateService.ChangeKind.Address);
     }
 
     /// <summary>源格式确认 → 打开参数设置弹窗（对齐 DAQ：确认后弹出 AddressSourceModel 属性面板）</summary>

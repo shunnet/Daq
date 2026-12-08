@@ -52,7 +52,9 @@ public static class AddressStore
         /// <summary>原记录已删除，或主键已被其他身份复用。</summary>
         Missing,
         /// <summary>必填地址、别名、身份或长度无效。</summary>
-        Invalid
+        Invalid,
+        /// <summary>编辑期间已有其他保存，旧副本不能覆盖最新记录。</summary>
+        Changed
     }
 
     /// <summary>校验业务唯一性及 Index/Guid 身份后更新；同步 SQLite 访问由两端提供的同一把锁串行化。</summary>
@@ -60,9 +62,10 @@ public static class AddressStore
     /// <param name="db">共享数据库连接。</param>
     /// <param name="dbLock">所有连接操作共用的同步锁。</param>
     /// <param name="candidate">独立编辑副本；不得在成功前替换内存中的现有记录。</param>
-    /// <returns>成功、重复、原记录不存在或参数无效。</returns>
+    /// <param name="expectedTime">编辑开始时的记录时间；提供时检查版本，拒绝覆盖更新的记录。</param>
+    /// <returns>成功、重复、记录不存在、版本冲突或参数无效。</returns>
     /// <exception cref="SQLiteException">数据库操作失败；调用方应显示错误并保持原内存对象。</exception>
-    public static UpdateResult Update<T>(SQLiteConnection db, object dbLock, T candidate) where T : class, IAddressModel, new()
+    public static UpdateResult Update<T>(SQLiteConnection db, object dbLock, T candidate, DateTime? expectedTime = null) where T : class, IAddressModel, new()
     {
         if (!IsValid(candidate))
             return UpdateResult.Invalid;
@@ -71,6 +74,8 @@ public static class AddressStore
             var current = db.Find<T>(candidate.Index);
             if (current is null || !string.Equals(current.Guid, candidate.Guid, StringComparison.Ordinal))
                 return UpdateResult.Missing;
+            if (expectedTime.HasValue && current.Time.Ticks != expectedTime.Value.Ticks)
+                return UpdateResult.Changed;
             if (db.Table<T>().Where(row => row.Index != candidate.Index
                 && (row.AnotherName == candidate.AnotherName || row.Address == candidate.Address || row.Guid == candidate.Guid)).Count() > 0)
                 return UpdateResult.Duplicate;

@@ -23,9 +23,14 @@ namespace Snet.Iot.Daq.viewModel
     /// </summary>
     public class AddressSettingsModel : BindNotify
     {
-        public AddressSettingsModel()
+        /// <summary>重新进入缓存页面时按当前筛选刷新，并按 GUID 恢复仍在本页的选中行。</summary>
+        internal void RefreshCurrentPage()
         {
-            _ = QueryAddressAsync();
+            var selected = AddressConfig.Where(item => item.IsSelected).Select(item => item.Guid).ToHashSet();
+            var current = AddressConfigSelectedItem?.Guid;
+            LoadPage(PageIndex);
+            foreach (var item in AddressConfig) item.IsSelected = selected.Contains(item.Guid);
+            AddressConfigSelectedItem = AddressConfig.FirstOrDefault(item => item.Guid == current);
         }
 
         #region 属性
@@ -438,12 +443,18 @@ namespace Snet.Iot.Daq.viewModel
         /// <summary>在共享连接锁内按当前关键词分页，只读取当前页，翻页后保持查询条件。</summary>
         private Task PageIndexChangedExecuteAsync(int index)
         {
+            LoadPage(index);
+            return Task.CompletedTask;
+        }
+
+        /// <summary>读取地址分页并同步行集合、总数和经边界校正后的页码。</summary>
+        private void LoadPage(int index)
+        {
             var page = Snet.Iot.Daq.Core.handler.AddressStore.Query<AddressModel>(GlobalConfigModel.sqliteOperate,
                 GlobalConfigModel.DbLock, QueryContent, index, PageSize, out var total, out var actualPage);
             PageIndex = actualPage;
             Total = total;
             AddressConfig = new ObservableCollection<IAddressModel>(page);
-            return Task.CompletedTask;
         }
         #endregion
 

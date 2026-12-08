@@ -447,6 +447,8 @@
     private List<PluginListModel> _plugins = new();
     private bool _configEditing;
     private PluginConfigModel? _editingConfig;
+    /// <summary>记录打开编辑器时的参数，阻止并发保存覆盖其他电路已提交的修改。</summary>
+    private string? _originalParam;
     /// <summary>编辑保存落盘失败时的回滚快照（旧 SN/参数/时间）</summary>
     private (string Sn, string Param, DateTime Time)? _editRollback;
     private string _newConfigType = "Daq";
@@ -525,8 +527,21 @@
     {
         _plugins = LoadPluginList();
         _newConfigPluginName = _plugins.FirstOrDefault(p => p.Type.ToString() == _newConfigType)?.Name ?? "";
+        AppState.EntityChanged += OnEntityChanged;
         MenuCoordinator.Register(CloseMenu);
         await Task.CompletedTask;
+    }
+
+    /// <summary>更新当前电路的插件清单与配置列表，保留正在输入的表单内容。</summary>
+    private void OnEntityChanged(AppStateService.ChangeKind kind)
+    {
+        if (kind is AppStateService.ChangeKind.Address or AppStateService.ChangeKind.Project) return;
+        _ = InvokeAsync(() =>
+        {
+            if (kind is AppStateService.ChangeKind.Catalog or AppStateService.ChangeKind.Reload)
+                _plugins = LoadPluginList();
+            StateHasChanged();
+        });
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -571,6 +586,7 @@
 
     public override void Dispose()
     {
+        AppState.EntityChanged -= OnEntityChanged;
         base.Dispose();
         MenuCoordinator.Unregister(CloseMenu);
         // 注销 document 上的外部点击监听（切页后防止残留 handler 清掉新页面监听）
@@ -916,7 +932,7 @@
                 catch (Exception ex) { await Snet.Log.LogHelper.ErrorAsync($"恢复设备失败: {rt.DeviceName}, {ex.Message}"); }
             }
             // 感知更新：同步设备底层版本号（设备卡展示热更新后的新版本）
-            AppState.NotifyEntityChanged();
+            AppState.NotifyEntityChanged(AppStateService.ChangeKind.Catalog);
         }
     }
 
@@ -1019,7 +1035,7 @@
             _plugins = current;
             _uploadStatus = new UploadStatus(string.Format(T("插件已移除：{0}"), selected.Name), false);
             Toast.Success(T("插件移除成功"));
-            AppState.NotifyEntityChanged();
+            AppState.NotifyEntityChanged(AppStateService.ChangeKind.Catalog);
         }
         catch (Exception ex)
         {
@@ -1598,6 +1614,7 @@
     private async Task EditConfigAsync(PluginConfigModel item)
     {
         _editingConfig = item;
+        _originalParam = item.Param;
         _newConfigType = item.Type.ToString();
         _newConfigPluginName = item.Name;
         _configParam = FormatParam(item.Param);
@@ -1630,15 +1647,11 @@
             Toast.Error(T("数据字节序格式不合法"));
             return;
         }
-        var previous = item.AutoPack;
-        item.AutoPack = new AddressAutoPackModel { MaxByteLength = _autoPackMaxByteLength, Format = format, IsStringReverseByteWord = _isStringReverseByteWord };
-        if (!await SavePluginConfigFileAsync())
+        if (!await AppState.SavePluginOptionsAsync(item, config => config.AutoPack = new AddressAutoPackModel { MaxByteLength = _autoPackMaxByteLength, Format = format, IsStringReverseByteWord = _isStringReverseByteWord }))
         {
-            item.AutoPack = previous;
+            Toast.Error(T("插件配置写入失败"));
             return;
         }
-        // 感知更新：项目树引用/控制台设备同步刷新；运行中设备自动重启重订阅（对齐 WPF SetPlugin → RefreshAsync → Retry）
-        AppState.NotifyEntityChanged();
         Toast.Success(T("组包设置已保存"));
     }
 
@@ -1647,14 +1660,11 @@
         var item = _autoPackConfig;
         if (item is null) return;
         _autoPackConfig = null;
-        var previous = item.AutoPack;
-        item.AutoPack = null;
-        if (!await SavePluginConfigFileAsync())
+        if (!await AppState.SavePluginOptionsAsync(item, config => config.AutoPack = null))
         {
-            item.AutoPack = previous;
+            Toast.Error(T("插件配置写入失败"));
             return;
         }
-        AppState.NotifyEntityChanged();
         Toast.Success(T("组包已移除"));
     }
 
@@ -1678,15 +1688,11 @@
             Toast.Warning(T("Ip 地址不能为空"));
             return;
         }
-        var previous = item.WebApi;
-        item.WebApi = new WAModel(_webApiIp, _webApiPort, _webApiCrossDomain);
-        if (!await SavePluginConfigFileAsync())
+        if (!await AppState.SavePluginOptionsAsync(item, config => config.WebApi = new WAModel(_webApiIp, _webApiPort, _webApiCrossDomain)))
         {
-            item.WebApi = previous;
+            Toast.Error(T("插件配置写入失败"));
             return;
         }
-        // 感知更新：同上，运行设备自动重启使新 WebApi 参数生效
-        AppState.NotifyEntityChanged();
         Toast.Success(T("WebApi 设置已保存"));
     }
 
@@ -1695,54 +1701,21 @@
         var item = _webApiConfig;
         if (item is null) return;
         _webApiConfig = null;
-        var previous = item.WebApi;
-        item.WebApi = null;
-        if (!await SavePluginConfigFileAsync())
+        if (!await AppState.SavePluginOptionsAsync(item, config => config.WebApi = null))
         {
-            item.WebApi = previous;
+            Toast.Error(T("插件配置写入失败"));
             return;
         }
-        AppState.NotifyEntityChanged();
         Toast.Success(T("WebApi 已移除"));
     }
 
-    /// <summary>落盘 PluginConfig.json（写门串行 + 重试写，供组包/WebApi 等轻量更新复用）</summary>
-    private async Task<bool> SavePluginConfigFileAsync()
-    {
-        await AppState.ConfigSaveGate.WaitAsync();
-        try
-        {
-            var list = new ObservableCollection<PluginConfigModel>(AppState.PluginDict.Values.OrderBy(p => p.Index));
-            if (!await ProjectHandlerCore.WriteToFileWithRetryAsync(WebPaths.PluginConfigPath, list.ToJson(true)))
-            {
-                Toast.Error(T("插件配置写入失败"));
-                return false;
-            }
-            return true;
-        }
-        finally
-        {
-            AppState.ConfigSaveGate.Release();
-        }
-    }
 
     /// <summary>检查当前项目树是否按 Guid 引用了指定采集或传输插件配置。</summary>
     private bool IsConfigUsedByProject(string guid)
     {
         lock (AppState.ProjectTreeLock)
-            return AppState.ProjectDict.Any(node => ContainsPluginReference(node, guid));
+            return ProjectHandlerCore.IsPluginReferenced(AppState.ProjectDict, guid);
     }
-
-    /// <summary>递归检查项目节点及其详情树中的插件配置引用。</summary>
-    private static bool ContainsPluginReference(IProjectTreeViewModel node, string guid) =>
-        string.Equals(node.DaqDetails?.Guid, guid, StringComparison.Ordinal)
-        || node.Details?.Any(detail => ContainsMqReference(detail, guid)) == true
-        || node.Children.Any(child => ContainsPluginReference(child, guid));
-
-    /// <summary>递归检查详情树中的传输插件配置引用。</summary>
-    private static bool ContainsMqReference(IProjectDetailsTreeViewModel node, string guid) =>
-        string.Equals(node.MqDetails?.Guid, guid, StringComparison.Ordinal)
-        || node.Children.Any(child => ContainsMqReference(child, guid));
 
     /// <summary>插件配置文件名 = ConfigFormat 模板格式化 SN（对齐 WPF AddPluginConfigAsync），无模板时回退原始 SN</summary>
     private static string BuildConfigFileName(PluginListModel? plugin, string sn)
@@ -1855,6 +1828,12 @@
         {
             if (_editingConfig is not null)
             {
+                if (!AppState.PluginDict.TryGetValue(_editingConfig.Guid, out var current) || !ReferenceEquals(current, _editingConfig)
+                    || _originalParam != current.Param)
+                {
+                    Toast.Warning(T("配置已被修改，请重新打开编辑窗口"));
+                    return;
+                }
                 var plugin = _plugins.FirstOrDefault(p => p.Name == _editingConfig.Name && p.Type == _editingConfig.Type);
                 AppStateService.NormalizeConfigPath(_editingConfig);
                 if (string.IsNullOrWhiteSpace(_editingConfig.ConfigPath))
@@ -1970,16 +1949,17 @@
 
     private async Task RemoveConfigAsync(PluginConfigModel item)
     {
-        // 删除保护（对齐 DAQ RemovePluginConfigAsync.UseCheck）：项目配置引用了该配置则不能移除
-        if (IsConfigUsedByProject(item.Guid))
-        {
-            Toast.Warning(T("该插件配置在项目设置中有使用"));
-            return;
-        }
         await OperateInfoAsync($"移除插件配置：{item.SN}");
         await AppState.ConfigSaveGate.WaitAsync();
         try
         {
+            if (!AppState.PluginDict.TryGetValue(item.Guid, out var current) || !ReferenceEquals(current, item))
+                return;
+            if (IsConfigUsedByProject(item.Guid))
+            {
+                Toast.Warning(T("该插件配置在项目设置中有使用"));
+                return;
+            }
             AppStateService.NormalizeConfigPath(item);
             // 对齐 WPF RemovePluginConfigAsync：连同 per-SN 参数文件一起删除
             var configDir = string.IsNullOrWhiteSpace(item.ConfigPath) ? TypeConfigDir(item.Type) : item.ConfigPath;

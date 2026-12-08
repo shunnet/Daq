@@ -137,7 +137,8 @@ namespace Snet.Iot.Daq.Core.data
         {
             AddressDetails address = new AddressDetails(Address, Type, Length, EncodingType);
             address.AddressAnotherName = AnotherName;
-            address.AddressExtendParam = ExpandParam;
+            // 编辑器清空输入框会产生空字符串；空白表示未启用扩展解析。
+            address.AddressExtendParam = string.IsNullOrWhiteSpace(ExpandParam) ? null : ExpandParam;
             address.AddressDescribe = Describe;
             address.SN = Guid;
             return address;

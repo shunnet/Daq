@@ -32,6 +32,7 @@ namespace Snet.Iot.Daq.data
         public override async Task UpdateAsync()
         {
             var editable = new AddressModel { Index = Index, Guid = Guid };
+            var expectedTime = Time;
             editable.CopyValues(this);
             GlobalConfigModel.param.SetBasics(editable);
             if (!(await DialogHost.Show(GlobalConfigModel.param, GlobalConfigModel.DialogHostTag)).ToBool()) return;
@@ -42,20 +43,21 @@ namespace Snet.Iot.Daq.data
             candidate.Time = DateTime.Now;
             try
             {
-                var result = Snet.Iot.Daq.Core.handler.AddressStore.Update(GlobalConfigModel.sqliteOperate, GlobalConfigModel.DbLock, candidate);
+                var result = Snet.Iot.Daq.Core.handler.AddressStore.Update(GlobalConfigModel.sqliteOperate, GlobalConfigModel.DbLock, candidate, expectedTime);
                 if (result != Snet.Iot.Daq.Core.handler.AddressStore.UpdateResult.Updated)
                 {
                     var message = result switch
                     {
                         Snet.Iot.Daq.Core.handler.AddressStore.UpdateResult.Duplicate => "添加失败，地址或别名重复！",
                         Snet.Iot.Daq.Core.handler.AddressStore.UpdateResult.Invalid => "地址、别名和长度必须有效",
+                        Snet.Iot.Daq.Core.handler.AddressStore.UpdateResult.Changed => "配置已被修改，请重新打开编辑窗口",
                         _ => "修改失败，地址已不存在"
                     };
                     await MessageBox.Show(message.GetLanguageValue(App.LanguageOperate) ?? message, "异常".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
                     return;
                 }
                 CopyValues(candidate);
-                this.SetAddress();
+                await candidate.SetAddressAsync();
             }
             catch (Exception ex)
             {

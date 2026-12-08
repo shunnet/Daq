@@ -143,64 +143,18 @@ namespace Snet.Iot.Daq.Core.data
         [Description("地址详情")]
         public IAddressModel AddressDetails
         {
-            get => _addressDetails;
-            set
-            {
-                if (_addressDetails != null)
-                {
-                    _addressDetails.OnInfoEventAsync -= AddressDetails_OnInfoEventAsync;
-                }
-                _addressDetails = value;
-                if (_addressDetails != null)
-                {
-                    _addressDetails.OnInfoEventAsync += AddressDetails_OnInfoEventAsync;
-                }
-
-
-            }
-        }
-        [Browsable(false)]
-        [System.Text.Json.Serialization.JsonIgnore]
-        [Newtonsoft.Json.JsonIgnore]
-        private IAddressModel _addressDetails;
-        private Task AddressDetails_OnInfoEventAsync(object? sender, Model.data.EventInfoResult e)
-        {
-            UpdateAddressName();
-            return Task.CompletedTask;
+            get => GetProperty(() => AddressDetails);
+            set => SetProperty(() => AddressDetails, value);
         }
 
-
-        /// <summary>
-        /// 设备详情 - 采集设备
-        /// </summary>
+        /// <summary>当前绑定的 MQ 配置。提交后由项目同步流程刷新引用及名称。</summary>
         [Browsable(false)]
         [Description("设备详情")]
         public PluginConfigModel MqDetails
         {
-            get => _mqDetails;
-            set
-            {
-                if (_mqDetails != null)
-                {
-                    _mqDetails.OnInfoEventAsync -= MqDetails_OnInfoEventAsync;
-                }
-                _mqDetails = value;
-                if (_mqDetails != null)
-                {
-                    _mqDetails.OnInfoEventAsync += MqDetails_OnInfoEventAsync;
-                }
-            }
+            get => GetProperty(() => MqDetails);
+            set => SetProperty(() => MqDetails, value);
         }
-        [Browsable(false)]
-        [System.Text.Json.Serialization.JsonIgnore]
-        [Newtonsoft.Json.JsonIgnore]
-        private PluginConfigModel _mqDetails;
-        private Task MqDetails_OnInfoEventAsync(object? sender, Model.data.EventInfoResult e)
-        {
-            UpdateMqName();
-            return Task.CompletedTask;
-        }
-
 
         /// <summary>
         /// 设置<br/>

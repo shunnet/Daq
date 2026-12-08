@@ -246,6 +246,8 @@ namespace Snet.Iot.Daq.viewModel
                     }
                     //设置父级关系
                     models.InitChildrenParent();
+                    // 已存在的点位与插件以当前配置为准，导出的项目副本也必须与运行时一致。
+                    ProjectHandlerCore.RefreshBindings(models, GlobalConfigModel.AddressDict, GlobalConfigModel.PluginDict);
                     // 先验证持久化成功，再替换现有树；失败时原项目保持不变。
                     if (!await ProjectHandler.SaveConfigAsync(models, GlobalConfigModel.UI_ProjectConfigPath))
                     {
@@ -253,8 +255,8 @@ namespace Snet.Iot.Daq.viewModel
                             "温馨提示".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
                         return;
                     }
-                    //回灌全局引用（插件/地址），避免导入的树与全局字典断链
                     models.RebindGlobals();
+                    GlobalConfigModel.pluginSettings.RefreshImportedConfigs();
                     // 保持全局集合实例稳定，控制台与项目界面继续使用同一集合。
                     GlobalConfigModel.ProjectDict.Clear();
                     foreach (var node in models) GlobalConfigModel.ProjectDict.Add(node);
@@ -303,7 +305,7 @@ namespace Snet.Iot.Daq.viewModel
         private async Task UpdateProjectAsync()
         {
             string name = ProjectNodeSelectedItem.Name;
-            GlobalConfigModel.param.SetBasics(ProjectNodeSelectedItem);
+            GlobalConfigModel.param.SetBasics(new ProjectTreeViewModel(name));
             if ((await DialogHost.Show(GlobalConfigModel.param, GlobalConfigModel.DialogHostTag)).ToBool())
             {
                 IProjectTreeViewModel item = GlobalConfigModel.param.GetBasics().GetSource<IProjectTreeViewModel>();
@@ -312,12 +314,9 @@ namespace Snet.Iot.Daq.viewModel
                     await Windows.Controls.message.MessageBox.Show("存在空数据！".GetLanguageValue(App.LanguageOperate), "温馨提示".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
                     return;
                 }
-                await ProjectNodeSelectedItem?.SetAsync(ProjectNode);
+                ProjectNodeSelectedItem.Name = item.Name;
+                await ProjectNodeSelectedItem.SetAsync(ProjectNode);
                 await GlobalConfigModel.RefreshAsync();
-            }
-            else
-            {
-                ProjectNodeSelectedItem.Name = name;
             }
         }
 
@@ -356,22 +355,23 @@ namespace Snet.Iot.Daq.viewModel
         private IAsyncRelayCommand? remove;
         private async Task RemoveAsync()
         {
-            if (ProjectNodeSelectedItem != null)
+            if (ProjectNodeSelectedItem is { } target)
             {
                 if (await Windows.Controls.message.MessageBox.Show("确定移除选中的项吗？".GetLanguageValue(App.LanguageOperate), "温馨提示".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OKCancel, Windows.Controls.@enum.MessageBoxImage.Question))
                 {
                     //拷贝
-                    IProjectTreeViewModel? Parent = ProjectNodeSelectedItem?.Parent;
+                    var parent = target.Parent;
                     //移除
-                    ProjectNode.RemoveNode(ProjectNodeSelectedItem);
+                    ProjectNode.RemoveNode(target);
                     //更新特殊数据
-                    Parent?.UpdateSpecialData();
+                    parent?.UpdateSpecialData();
                     //清理tab
-                    await RemoveSelectDeviceNodeAsync(ProjectNodeSelectedItem);
+                    RemoveSelectDeviceNode(target);
                     // 清空选中项，防止绑定未更新
                     ProjectNodeSelectedItem = null;
                     //保存配置
                     await ProjectHandler.SaveConfigAsync(ProjectNode, GlobalConfigModel.UI_ProjectConfigPath);
+                    await GlobalConfigModel.RefreshAsync();
                     await Windows.Controls.message.MessageBox.Show("移除成功".GetLanguageValue(App.LanguageOperate), "温馨提示".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Information);
                 }
             }
@@ -552,7 +552,6 @@ namespace Snet.Iot.Daq.viewModel
             await model.SetAsync(ProjectNode);
             if (model?.NodeType == ProjectNodeType.Device)
             {
-                ProjectNode.CreateDetails(model);
                 await AddSelectDeviceNodeAsync(model);
             }
         }
@@ -621,7 +620,7 @@ namespace Snet.Iot.Daq.viewModel
             ProjectDetailsTabControlModel selectedItem = tabControl.SelectedItem.GetSource<ProjectDetailsTabControlModel>();
             if (selectedItem is null)
                 return Task.CompletedTask;
-            var select = ProjectNode.FindByDaqGuid(selectedItem.DaqDetails);
+            var select = ProjectNode.FindByDaqGuid(selectedItem.Project.DaqDetails);
             if (select is null)
                 return Task.CompletedTask;
             ProjectNode.EnsureSingleSelection(select);
@@ -648,27 +647,15 @@ namespace Snet.Iot.Daq.viewModel
         /// 移除设备节点
         /// </summary>
         /// <param name="model">模型</param>
-        private async Task RemoveSelectDeviceNodeAsync(IProjectTreeViewModel model)
+        private void RemoveSelectDeviceNode(IProjectTreeViewModel model)
         {
-            List<ProjectDetailsTabControlModel> device;
-            if (model.DaqDetails != null)
-            {
-                device = DetailsNode.Where(c => c.DaqDetails.Guid == model.DaqDetails.Guid).ToList();
-            }
-            else
-            {
-                device = DetailsNode.Where(c => c.Header == model.Name).ToList();
-            }
-
-            if (device.Count > 0)
-            {
-                DetailsNode.Remove(device[0]);
-            }
+            var tab = DetailsNode.FirstOrDefault(item => ReferenceEquals(item.Project, model));
+            if (tab is not null) DetailsNode.Remove(tab);
             if (model.Children.Count > 0)
             {
                 foreach (var item in model.Children)
                 {
-                    await RemoveSelectDeviceNodeAsync(item).ConfigureAwait(false);
+                    RemoveSelectDeviceNode(item);
                 }
             }
             if (DetailsNode.Count == 0)
@@ -680,22 +667,18 @@ namespace Snet.Iot.Daq.viewModel
         /// <summary>
         /// 添加并选中设备节点
         /// </summary>
-        /// <param name="model">模型</param>
-        public async Task AddSelectDeviceNodeAsync(IProjectTreeViewModel project)
+        /// <param name="project">需要打开的设备节点。</param>
+        public Task AddSelectDeviceNodeAsync(IProjectTreeViewModel project)
         {
-            (ProjectDetails view, ProjectDetailsModel model) details = ProjectNode.CreateDetails(project);
-            ProjectDetailsTabControlModel tabModel = new ProjectDetailsTabControlModel(project.DaqDetails.Guid.GetPlugin(), details.view);
-            var existing = DetailsNode.FirstOrDefault(c => c.DaqDetails.Guid == tabModel.DaqDetails.Guid);
-            if (existing != null)
+            var tab = DetailsNode.FirstOrDefault(item => ReferenceEquals(item.Project, project));
+            if (tab is null)
             {
-                DetailsNodeSelectedItem = existing;
+                tab = new ProjectDetailsTabControlModel(project, ProjectNode.CreateDetails(project).view);
+                DetailsNode.Add(tab);
             }
-            else
-            {
-                DetailsNode.Add(tabModel);
-                DetailsNodeSelectedItem = tabModel;
-            }
+            DetailsNodeSelectedItem = tab;
             TabControlVisibility = Visibility.Visible;
+            return Task.CompletedTask;
         }
 
         /// <summary>

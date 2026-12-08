@@ -417,7 +417,7 @@ public sealed class DownloadTaskManager : IAsyncDisposable
                 }
             }
             // 感知更新：同步设备底层版本号（设备卡展示热更新后的新版本）
-            _appState.NotifyEntityChanged();
+            _appState.NotifyEntityChanged(AppStateService.ChangeKind.Catalog);
         }
         return installed;
     }

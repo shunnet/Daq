@@ -572,6 +572,173 @@ public sealed class CodeQualityTests : IDisposable
         }
     }
 
+    /// <summary>两个编辑器先后保存同一地址时，过期副本不能将精简标记改回旧值。</summary>
+    [Fact]
+    public void StaleEditorCannotOverwriteCommittedAddressFormat()
+    {
+        using var db = new SQLiteConnection(":memory:");
+        db.CreateTable<Snet.Iot.Daq.data.AddressModel>();
+        var gate = new object();
+        var row = new Snet.Iot.Daq.data.AddressModel { Address = "D0", AnotherName = "点位", Length = 1, SimplifyValue = true };
+        db.Insert(row);
+        var stale = db.Get<Snet.Iot.Daq.data.AddressModel>(row.Index);
+        var openedAt = stale.Time;
+        row.SimplifyValue = false;
+        row.Time = openedAt.AddSeconds(1);
+        Assert.Equal(AddressStore.UpdateResult.Updated, AddressStore.Update(db, gate, row, openedAt));
+        Assert.Equal(AddressStore.UpdateResult.Changed, AddressStore.Update(db, gate, stale, openedAt));
+        Assert.False(db.Get<Snet.Iot.Daq.data.AddressModel>(row.Index).SimplifyValue);
+    }
+
+    /// <summary>地址编辑器中的空扩展参数与未填写语义一致，采样不会误走字节解析异常分支。</summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("  ")]
+    public void BlankExtensionDoesNotRequestByteParsing(string? text)
+    {
+        Assert.Null(new AddressModelCore { ExpandParam = text }.Convert().AddressExtendParam);
+        Assert.Equal("[1]", new AddressModelCore { ExpandParam = "[1]" }.Convert().AddressExtendParam);
+    }
+
+    /// <summary>在 STA 上验证打开的 WPF 标签和地址行随项目引用更新，保留原有选择状态。</summary>
+    [Fact]
+    public async Task WpfBindingsReflectReplacementWithoutReopeningDeviceTab()
+    {
+        var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var old = new AddressModelCore { Address = "D0", AnotherName = "旧" };
+                var updated = new AddressModelCore { Guid = old.Guid, Address = "D1", AnotherName = "新" };
+                var plugin = new PluginConfigModel { SN = "old" };
+                var device = new Snet.Iot.Daq.data.ProjectTreeViewModel(plugin);
+                var row = new Snet.Iot.Daq.data.ProjectDetailsTreeViewModel(old);
+                device.Details.Add(row);
+                var title = new System.Windows.Controls.TextBlock();
+                title.SetBinding(System.Windows.Controls.TextBlock.TextProperty, new System.Windows.Data.Binding("Project.Name")
+                    { Source = new ProjectDetailsTabControlModel(device, new object()) });
+                var address = new System.Windows.Controls.TextBlock();
+                address.SetBinding(System.Windows.Controls.TextBlock.TextProperty, new System.Windows.Data.Binding("Name") { Source = row });
+                var replacement = new PluginConfigModel { Guid = plugin.Guid, SN = "renamed" };
+                ProjectHandlerCore.RefreshBindings([device], new Dictionary<string, IAddressModel> { [old.Guid] = updated },
+                    new Dictionary<string, PluginConfigModel> { [plugin.Guid] = replacement });
+                Assert.Equal("renamed", title.Text);
+                Assert.Contains("新", address.Text);
+                Assert.Contains("D1", address.Text);
+                Assert.False(device.IsSelected);
+                completed.SetResult();
+            }
+            catch (Exception ex) { completed.SetException(ex); }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        await completed.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+    }
+
+    /// <summary>从 SQLite 分页编辑同一地址，两个设备的项目节点、详情名称和实际 MQ 报文须一起切换。</summary>
+    [Fact]
+    public async Task SavedAddressRebindsEveryDeviceAndChangesTheWireFormat()
+    {
+        using var db = new SQLiteConnection(":memory:");
+        db.CreateTable<Snet.Iot.Daq.data.AddressModel>();
+        var gate = new object();
+        var original = new Snet.Iot.Daq.data.AddressModel { Address = "D0", AnotherName = "旧别名", Length = 1, Topic = "old", SimplifyValue = true };
+        db.Insert(original);
+        var project = new ProjectTreeViewModelCore("test");
+        var mq = new PluginConfigModel { Name = "Mq", SN = "mqtt", Type = PluginType.Mq };
+        foreach (var name in new[] { "opc", "opc2" })
+        {
+            var device = new ProjectTreeViewModelCore(new PluginConfigModel { SN = name }) { Parent = project };
+            device.Details.Add(new ProjectDetailsTreeViewModelCore(original, [new ProjectDetailsTreeViewModelCore(mq)]) { IsSelected = true });
+            project.Children.Add(device);
+        }
+        var freshMq = new PluginConfigModel { Guid = mq.Guid, SN = "替换后的MQ", Type = PluginType.Mq };
+        var plugins = project.Children.ToDictionary(d => d.DaqDetails.Guid, d => d.DaqDetails);
+        plugins[mq.Guid] = freshMq;
+        await using var handler = MqHandler.CreateScoped(freshMq);
+        var connection = DispatchProxy.Create<Snet.Model.@interface.IMq, FakeMq>();
+        MqConnections(handler)[mq.Guid] = connection;
+        var sample = new Snet.Model.data.AddressValue { AddressName = "D0", ResultValue = 42, Quality = QualityType.Normal };
+        foreach (var simplify in new[] { false, true })
+        {
+            var row = Assert.Single(AddressStore.Query<Snet.Iot.Daq.data.AddressModel>(db, gate, null, 1, 10, out _, out _));
+            Assert.NotSame(original, row);
+            row.SimplifyValue = simplify;
+            row.Topic = simplify ? "compact" : "full";
+            row.AnotherName = "新别名";
+            Assert.Equal(AddressStore.UpdateResult.Updated, AddressStore.Update(db, gate, row));
+            ProjectHandlerCore.RefreshBindings([project], new Dictionary<string, IAddressModel> { [row.Guid] = row }, plugins);
+            foreach (var device in project.Children)
+            {
+                var node = Assert.Single(device.Details);
+                Assert.True(node.IsSelected);
+                Assert.Contains(row.AnotherName, node.Name);
+                Assert.Equal(freshMq.SN, Assert.Single(node.Children).Name);
+                var binding = Assert.Single(device.Details.ToAddressMqDictionary());
+                Assert.Same(row, binding.Key);
+                Assert.Same(freshMq, Assert.Single(binding.Value));
+                Assert.True((await handler.ProduceAsync(mq.Guid, binding.Key, sample, MqHandler.CreateDeviceSnPrefix(device.GetHierarchyNames()))).Status);
+                var message = ((FakeMq)(object)connection).Messages.Last();
+                Assert.Equal(row.Topic, message.Topic);
+                using var payload = System.Text.Json.JsonDocument.Parse(message.Content);
+                Assert.Equal($"test·{device.Name}·{original.Guid}", payload.RootElement.GetProperty("SN").GetString());
+                Assert.Equal(simplify, payload.RootElement.TryGetProperty("VAL", out _));
+                Assert.Equal(!simplify, payload.RootElement.TryGetProperty("OriginalValue", out _));
+            }
+        }
+    }
+
+    /// <summary>Web 保存项目后通知设备管理器，打开的控制台能跟踪改名、点位变更及删除，无需手动刷新。</summary>
+    [Fact]
+    public async Task WebProjectCommitsPropagateToRuntimeAndPersistReboundAddresses()
+    {
+        var root = NewArchiveFixture();
+        var property = typeof(WebPaths).GetProperty(nameof(WebPaths.DataDir))!;
+        var previous = WebPaths.DataDir;
+        property.SetValue(null, root);
+        try
+        {
+            using var db = new DbGate();
+            var logger = new LoggerBuffer();
+            var state = new AppStateService(db, logger);
+            await using var manager = new DeviceRuntimeManager(logger, state);
+            var sync = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            manager.RuntimesChanged += () => sync.TrySetResult();
+            var plugin = new PluginConfigModel { Name = "fixture", SN = "opc" };
+            state.PluginDict[plugin.Guid] = plugin;
+            var project = new ProjectTreeViewModelCore("test");
+            var device = new ProjectTreeViewModelCore(plugin) { Parent = project };
+            project.Children.Add(device);
+            state.ProjectDict.Add(project);
+            var old = new AddressModelCore { Address = "D0", AnotherName = "旧地址", SimplifyValue = true };
+            device.Details.Add(new ProjectDetailsTreeViewModelCore(old));
+            var updated = new AddressModelCore { Guid = old.Guid, Address = "D1", AnotherName = "新地址", SimplifyValue = false };
+            state.AddressDict[old.Guid] = updated;
+            state.NotifyEntityChanged(AppStateService.ChangeKind.Address);
+            await sync.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+            await state.FlushPendingChangesAsync();
+            var rt = Assert.Single(manager.Runtimes);
+            Assert.Same(updated, device.Details[0].AddressDetails);
+            var stored = ProjectHandlerCore.GetConfig<System.Collections.ObjectModel.ObservableCollection<IProjectTreeViewModel>>(WebPaths.ProjectConfigPath);
+            Assert.False(Assert.Single(ProjectHandlerCore.GetReferencedAddresses(stored!)).SimplifyValue);
+            sync = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            project.Name = "new-project";
+            plugin.SN = "new-device";
+            Assert.True(await state.SaveProjectsAsync());
+            await sync.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+            Assert.Same(rt, Assert.Single(manager.Runtimes));
+            Assert.Equal("new-project > new-device", rt.DeviceHierarchy);
+            sync = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            state.ProjectDict.Clear();
+            Assert.True(await state.SaveProjectsAsync());
+            await sync.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+            Assert.Empty(manager.Runtimes);
+        }
+        finally { property.SetValue(null, previous); }
+    }
+
     /// <summary>同一路径下的同名设备具有歧义，改名后解除冲突；名称中的中点不能冒充项目层级。</summary>
     [Fact]
     public void IdenticalDevicePathsAreDetectedWithoutConflatingNameSegments()

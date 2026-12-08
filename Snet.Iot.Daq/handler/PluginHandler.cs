@@ -40,20 +40,6 @@ namespace Snet.Iot.Daq.handler
         }
 
         /// <summary>
-        /// 添加或更新插件到全局统一集合<br/>
-        /// 同时触发信息事件通知并异步刷新界面
-        /// </summary>
-        /// <param name="plugin">待注册的插件配置对象</param>
-        public static void SetPlugin(this PluginConfigModel plugin)
-        {
-            GlobalConfigModel.PluginDict[plugin.Guid] = plugin;
-            _ = plugin.OnInfoEventHandlerAsync(plugin, EventInfoResult.CreateSuccessResult("set event"))
-                .ContinueWith(task => Snet.Log.LogHelper.Error(task.Exception?.Message ?? "异步通知失败"), TaskContinuationOptions.OnlyOnFaulted);
-            _ = GlobalConfigModel.RefreshAsync()
-                .ContinueWith(task => Snet.Log.LogHelper.Error(task.Exception?.Message ?? "异步通知失败"), TaskContinuationOptions.OnlyOnFaulted);
-        }
-
-        /// <summary>
         /// 从统一集合中获取插件
         /// </summary>
         /// <param name="guid">唯一标识</param>

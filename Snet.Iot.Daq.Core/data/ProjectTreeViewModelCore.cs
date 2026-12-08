@@ -158,7 +158,11 @@ namespace Snet.Iot.Daq.Core.data
         /// </summary>
         [Browsable(false)]
         [Description("设备详情")]
-        public virtual PluginConfigModel DaqDetails { get; set; }
+        public virtual PluginConfigModel DaqDetails
+        {
+            get => GetProperty(() => DaqDetails);
+            set => SetProperty(() => DaqDetails, value);
+        }
 
 
         /// <summary>

@@ -134,9 +134,7 @@ namespace Snet.Iot.Daq.viewModel
                         existingNames.Add(item.AnotherName);
                     }
                 }
-                ProjectTree.Details = DetailsNode;  //给父级赋值
-                await ProjectTree.SetAsync(BossProjectTree);  //父级保存（必须等待，避免与后续刷新并发叠加内存）
-                await GlobalConfigModel.RefreshAsync();
+                await SaveDetailsAsync();
             }
         }
 
@@ -157,6 +155,7 @@ namespace Snet.Iot.Daq.viewModel
                     if (!items?.Children.Any(c => c.MqDetails.SN == item.MqDetails.SN) ?? true)
                     {
                         items?.Children.Add(item);
+                        items?.UpdateSpecialData();
                     }
                 }
                 if (DetailsNode.Count > 0)
@@ -164,9 +163,7 @@ namespace Snet.Iot.Daq.viewModel
                     DetailsNode.EnsureSingleSelection();
                     await DetailsNode[DetailsNode.Count - 1].SetAsync(DetailsNode);
                 }
-                ProjectTree.Details = DetailsNode;  //给父级赋值
-                await ProjectTree.SetAsync(BossProjectTree);  //父级保存（必须等待，避免与后续刷新并发叠加内存）
-                await GlobalConfigModel.RefreshAsync();
+                await SaveDetailsAsync();
             }
         }
 
@@ -187,13 +184,12 @@ namespace Snet.Iot.Daq.viewModel
                 if (DetailsNodeSelectedItem?.Children.Any(c => c.MqDetails.SN == item.MqDetails.SN) == false)
                 {
                     DetailsNodeSelectedItem?.Children.Add(item);  //选中的节点添加子集
+                    DetailsNodeSelectedItem?.UpdateSpecialData();
                     DetailsNodeSelectedItem = item; //在把子集设置为选中的节点
                     if (DetailsNodeSelectedItem is not null)
                         await DetailsNodeSelectedItem.SetAsync(DetailsNode);
 
-                    ProjectTree.Details = DetailsNode;  //给父级赋值
-                    await ProjectTree.SetAsync(BossProjectTree);  //父级保存
-                    await GlobalConfigModel.RefreshAsync();
+                    await SaveDetailsAsync();
                 }
                 else
                 {
@@ -266,9 +262,7 @@ namespace Snet.Iot.Daq.viewModel
                     // 清空选中项，防止绑定未更新
                     DetailsNodeSelectedItem = null;
                     //保存配置
-                    ProjectTree.Details = DetailsNode;  //给父级赋值
-                    await ProjectTree.SetAsync(BossProjectTree);  //父级保存
-                    await GlobalConfigModel.RefreshAsync();
+                    await SaveDetailsAsync();
                     await Windows.Controls.message.MessageBox.Show("移除成功".GetLanguageValue(App.LanguageOperate), "温馨提示".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Information);
                 }
             }
@@ -290,9 +284,7 @@ namespace Snet.Iot.Daq.viewModel
                     // 清空选中项，防止绑定未更新
                     DetailsNodeSelectedItem = null;
                     //保存配置
-                    ProjectTree.Details = DetailsNode;  //给父级赋值
-                    await ProjectTree.SetAsync(BossProjectTree);  //父级保存
-                    await GlobalConfigModel.RefreshAsync();
+                    await SaveDetailsAsync();
                     await Windows.Controls.message.MessageBox.Show("移除成功".GetLanguageValue(App.LanguageOperate), "温馨提示".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Information);
                 }
             }
@@ -512,25 +504,26 @@ namespace Snet.Iot.Daq.viewModel
             }
         }
 
+        /// <summary>更新设备点位数，保存当前详情树，并等待控制台应用新的采集与转发关系。</summary>
+        private async Task SaveDetailsAsync()
+        {
+            ProjectTree.UpdateSpecialData();
+            await ProjectTree.SetAsync(BossProjectTree);
+            await GlobalConfigModel.RefreshAsync();
+        }
+
         /// <summary>
         /// 设置参数
         /// </summary>
-        /// <param name="details">设备详情</param>
         /// <param name="bossProject">父类的设备集合</param>
         /// <param name="project">项目</param>
         public void SetValue(IProjectTreeViewModel project, ObservableCollection<IProjectTreeViewModel> bossProject)
         {
             this.BossProjectTree = bossProject;
             this.ProjectTree = project;
-            if (project != null)
-            {
-                if (project.Details != null && project.Details.Count > 0)
-                {
-                    DetailsNode = new ObservableCollection<IProjectDetailsTreeViewModel>(project.Details);
-                    DetailsNode.RebindGlobals();
-                    DetailsNode.InitChildrenParent();
-                }
-            }
+            // 项目树和已打开的详情页共用同一个集合，添加、移除和导入均可立即反映到页面。
+            DetailsNode = project.Details;
+            DetailsNode.InitChildrenParent();
         }
         #endregion
 

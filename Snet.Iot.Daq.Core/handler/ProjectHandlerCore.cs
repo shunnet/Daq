@@ -15,6 +15,57 @@ namespace Snet.Iot.Daq.Core.handler
     /// </summary>
     public static class ProjectHandlerCore
     {
+        /// <summary>检查当前项目树是否引用指定采集或传输插件配置，供两端删除前校验。</summary>
+        /// <param name="projects">当前项目节点；调用端负责遍历期间的结构同步。</param>
+        /// <param name="guid">插件配置的唯一标识。</param>
+        public static bool IsPluginReferenced(IEnumerable<IProjectTreeViewModel> projects, string guid)
+        {
+            bool UsesMq(IProjectDetailsTreeViewModel detail) =>
+                detail.MqDetails?.Guid == guid || detail.Children.Any(UsesMq);
+            return projects.Any(node => node.DaqDetails?.Guid == guid || node.Details.Any(UsesMq)
+                || IsPluginReferenced(node.Children, guid));
+        }
+
+        /// <summary>按稳定 Guid 更新项目中全部采集、地址和转发插件引用及显示名称。仅在配置提交时调用，保留选择和展开状态。</summary>
+        /// <param name="projects">待同步的项目树，调用端负责与项目编辑互斥。</param>
+        /// <param name="addresses">数据库已提交的地址索引。</param>
+        /// <param name="plugins">当前插件配置索引。</param>
+        public static void RefreshBindings(IEnumerable<IProjectTreeViewModel> projects,
+            IReadOnlyDictionary<string, IAddressModel> addresses, IReadOnlyDictionary<string, PluginConfigModel> plugins)
+        {
+            foreach (var project in projects)
+            {
+                if (project.DaqDetails is { } old && plugins.TryGetValue(old.Guid, out var current))
+                {
+                    if (!ReferenceEquals(old, current)) project.DaqDetails = current;
+                    project.UpdateName();
+                }
+                if (project.DaqDetails is not null || project.NodeType == ProjectNodeType.Describe)
+                    project.UpdateSpecialData();
+                RefreshDetails(project.Details);
+                RefreshBindings(project.Children, addresses, plugins);
+            }
+
+            // MQ 节点可位于地址节点下；每处引用独立换绑，两个设备共用点表时都能生效。
+            void RefreshDetails(IEnumerable<IProjectDetailsTreeViewModel> details)
+            {
+                foreach (var node in details)
+                {
+                    if (node.AddressDetails is { } address && addresses.TryGetValue(address.Guid, out var saved))
+                    {
+                        if (!ReferenceEquals(address, saved)) node.AddressDetails = saved;
+                        node.UpdateAddressName();
+                    }
+                    if (node.MqDetails is { } mq && plugins.TryGetValue(mq.Guid, out var plugin))
+                    {
+                        if (!ReferenceEquals(mq, plugin)) node.MqDetails = plugin;
+                        node.UpdateMqName();
+                    }
+                    RefreshDetails(node.Children);
+                }
+            }
+        }
+
         /// <summary>按真实项目结构检查地址引用，供两端删除前使用；不读取文件，也不匹配无关文本。</summary>
         /// <param name="nodes">项目根节点；调用方负责与项目编辑互斥。</param>
         /// <param name="guid">地址的完整唯一标识，空标识不视为引用。</param>

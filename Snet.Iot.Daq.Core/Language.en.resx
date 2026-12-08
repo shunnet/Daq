@@ -1744,4 +1744,7 @@
   <data name="设备路径重复，已暂停此设备的 MQ 和 OPC UA 转发：{0}" xml:space="preserve">
     <value>MQ and OPC UA forwarding suspended because the device path is shared: {0}</value>
   </data>
+  <data name="配置已被修改，请重新打开编辑窗口" xml:space="preserve">
+    <value>The configuration has changed. Reopen the editor to load the latest values.</value>
+  </data>
 </root>

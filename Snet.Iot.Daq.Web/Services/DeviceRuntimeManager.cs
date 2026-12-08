@@ -51,26 +51,17 @@ public class DeviceRuntimeManager : IAsyncDisposable
     /// <summary>按项目树同步设备集合（新增/移除），不自动启停。项目树快照与结构修改共用一把锁。</summary>
     public void SyncFromProjects(AppStateService appState)
     {
-        List<IProjectTreeViewModel> devices;
-        HashSet<string> duplicatePaths;
-        lock (appState.ProjectTreeLock)
-        {
-            devices = appState.ProjectDict.GetAllDeviceNodes();
-            duplicatePaths = ProjectHandlerCore.GetDuplicateDevicePaths(devices);
-        }
         lock (_syncLock)
         {
             if (_disposed) return;
-            _pendingSync = SynchronizeAfterAsync(_pendingSync, appState, devices, duplicatePaths);
+            _pendingSync = SynchronizeAfterAsync(_pendingSync, appState);
         }
     }
 
     /// <summary>等待前一次同步完成后应用最新项目快照，确保配置重载和释放按顺序执行。</summary>
     private async Task SynchronizeAfterAsync(
         Task previous,
-        AppStateService appState,
-        IReadOnlyCollection<IProjectTreeViewModel> devices,
-        IReadOnlySet<string> duplicatePaths)
+        AppStateService appState)
     {
         // 不在创建任务的短同步锁内执行设备初始化或外部回调。
         await Task.Yield();
@@ -83,6 +74,14 @@ public class DeviceRuntimeManager : IAsyncDisposable
             _logger.Push($"[Error] 上一次设备同步失败: {ex.Message}");
         }
 
+        // 排队任务开始时再读取最新树，避免并发提交将已经删除的设备重新加入。
+        List<IProjectTreeViewModel> devices;
+        HashSet<string> duplicatePaths;
+        lock (appState.ProjectTreeLock)
+        {
+            devices = appState.ProjectDict.GetAllDeviceNodes();
+            duplicatePaths = ProjectHandlerCore.GetDuplicateDevicePaths(devices);
+        }
         var valid = new HashSet<string>(StringComparer.Ordinal);
         foreach (var device in devices)
         {
@@ -176,7 +175,7 @@ public class DeviceRuntimeManager : IAsyncDisposable
     }
 
     /// <summary>响应全局配置变化；使用可退订的命名回调，避免管理器释放后重新创建设备。</summary>
-    private void OnEntityChanged() => SyncFromProjects(_appState);
+    private void OnEntityChanged(AppStateService.ChangeKind kind) => SyncFromProjects(_appState);
 
     /// <summary>服务端状态变化：触发所有设备检查 OPC UA 注入（后台执行，不阻塞状态通知）。</summary>
     private void OnServerStateChanged()

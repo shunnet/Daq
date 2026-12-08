@@ -574,13 +574,13 @@
                                     HorizontalAlignment="Center"
                                     VerticalAlignment="Center"
                                     FontWeight="Medium"
-                                    Text="{Binding Header}" />
+                                    Text="{Binding Project.Name}" />
                                 <TextBlock
                                     Margin="0,0,5,0"
                                     HorizontalAlignment="Center"
                                     VerticalAlignment="Center"
                                     FontWeight="Medium"
-                                    Text="{Binding SpecialData}" />
+                                    Text="{Binding Project.DaqDetails.Name, StringFormat='[ {0} ]'}" />
                                 <Button
                                     Width="25"
                                     Height="25"

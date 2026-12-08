@@ -1,4 +1,5 @@
-﻿using Snet.Iot.Daq.Core.handler;
+﻿using Snet.Core.handler;
+using Snet.Iot.Daq.Core.handler;
 using Snet.Iot.Daq.Core.@interface;
 using Snet.Iot.Daq.data;
 using Snet.Iot.Daq.view;
@@ -16,6 +17,16 @@ namespace Snet.Iot.Daq.handler
     public static class ProjectHandler
     {
         private static readonly SemaphoreSlim SaveGate = new(1, 1);
+        /// <summary>将已提交的配置同步到所有项目引用，保存项目副本并等待控制台完成配置切换。</summary>
+        public static async Task RefreshBindingsAsync()
+        {
+            var projects = GlobalConfigModel.ProjectDict;
+            ProjectHandlerCore.RefreshBindings(projects, GlobalConfigModel.AddressDict, GlobalConfigModel.PluginDict);
+            bool saved = projects.Count == 0 || await SaveConfigAsync(projects, GlobalConfigModel.UI_ProjectConfigPath);
+            await GlobalConfigModel.RefreshAsync();
+            if (!saved) throw new System.IO.IOException("项目配置写入失败，请检查磁盘和文件占用情况".GetLanguageValue(App.LanguageOperate));
+        }
+
         /// <summary>
         /// 回灌项目详情树节点的全局数据（地址、MQ插件等）
         /// </summary>

@@ -123,7 +123,7 @@ namespace Snet.Iot.Daq.viewModel
         public void SetValue(PluginType type)
         {
             PluginConfig.Clear();
-            foreach (var item in PluginHandlerCore.GetPluginUIConfig<ObservableCollection<PluginConfigModel>>(GlobalConfigModel.UI_PluginConfigPath) ?? new())
+            foreach (var item in GlobalConfigModel.PluginDict.Values.OrderBy(config => config.Index))
             {
                 if (item.Type == type)
                     PluginConfig.Add(item);

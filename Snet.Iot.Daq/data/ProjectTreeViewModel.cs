@@ -73,37 +73,8 @@ namespace Snet.Iot.Daq.data
         [Description("设备详情")]
         public override PluginConfigModel DaqDetails
         {
-            get => _daqDetails;
-            set
-            {
-                if (_daqDetails != null)
-                {
-                    _daqDetails.OnInfoEventAsync -= DaqDetails_OnInfoEventAsync;
-                }
-                _daqDetails = value;
-                if (_daqDetails != null)
-                {
-                    _daqDetails.OnInfoEventAsync += DaqDetails_OnInfoEventAsync;
-                }
-            }
+            get => base.DaqDetails;
+            set => base.DaqDetails = value;
         }
-
-        /// <summary>
-        /// 事件触发
-        /// </summary>
-        [Browsable(false)]
-        [System.Text.Json.Serialization.JsonIgnore]
-        [Newtonsoft.Json.JsonIgnore]
-        private PluginConfigModel _daqDetails;
-        private async Task DaqDetails_OnInfoEventAsync(object? sender, Model.data.EventInfoResult e)
-        {
-            UpdateName();
-            UpdateSpecialData();
-            await SetAsync(GlobalConfigModel.ProjectDict);
-        }
-
-
-
-
     }
 }

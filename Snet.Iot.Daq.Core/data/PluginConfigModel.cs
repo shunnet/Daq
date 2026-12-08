@@ -159,12 +159,22 @@ namespace Snet.Iot.Daq.Core.data
         /// <summary>
         /// webapi数据
         /// </summary>
-        public WAModel? WebApi { get; set; }
+        public WAModel? WebApi
+        {
+            get => _webApi;
+            set => SetProperty(ref _webApi, value);
+        }
+        private WAModel? _webApi;
 
         /// <summary>
         /// 自动组包数据
         /// </summary>
-        public AddressAutoPackModel? AutoPack { get; set; }
+        public AddressAutoPackModel? AutoPack
+        {
+            get => _autoPack;
+            set => SetProperty(ref _autoPack, value);
+        }
+        private AddressAutoPackModel? _autoPack;
 
         /// <summary>
         /// 修改本地参数配置：将当前参数写入到本地配置文件。

@@ -163,14 +163,14 @@ public class DeviceRuntime : IAsyncDisposable
             var signature = DeviceSettings.CreateSignature(deviceNode, newDict);
             var changed = signature != _settingsSignature || forwardingBlocked != _forwardingBlocked;
             _settingsSignature = signature;
-            _addressDatas = newDict;
-            var newIndex = new ConcurrentDictionary<string, IAddressModel>(StringComparer.Ordinal);
-            foreach (var address in newDict.Keys)
-                newIndex[address.Address] = address;
-            // 一次发布完整快照；未重启的消费者不能看到 Clear/逐条回填之间的空索引。
-            Volatile.Write(ref _addressIndex, newIndex);
             if (changed)
             {
+                _addressDatas = newDict;
+                var newIndex = new ConcurrentDictionary<string, IAddressModel>(StringComparer.Ordinal);
+                foreach (var address in newDict.Keys)
+                    newIndex[address.Address] = address;
+                // 旧消费者已退出；无关刷新不替换运行中的映射与索引。
+                Volatile.Write(ref _addressIndex, newIndex);
                 _forwardingPath = deviceNode.GetHierarchyNames();
                 _hierarchyPath = string.Join(" > ", _forwardingPath);
                 _mqSnPrefix = MqHandler.CreateDeviceSnPrefix(_forwardingPath);

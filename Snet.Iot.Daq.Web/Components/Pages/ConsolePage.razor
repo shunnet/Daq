@@ -229,7 +229,7 @@
     private void OnServerStateChanged() => InvokeAsync(StateHasChanged);
 
     /// <summary>感知更新：快照同步由 DeviceRuntimeManager 订阅 EntityChanged 完成（不依赖本电路在线），这里只负责重渲染</summary>
-    private void OnEntityChanged() => InvokeAsync(StateHasChanged);
+    private void OnEntityChanged(AppStateService.ChangeKind kind) => InvokeAsync(StateHasChanged);
 
     private void OnRuntimesChanged() => InvokeAsync(StateHasChanged);
     private void OnRuntimeStateChanged(DeviceRuntime rt) => InvokeAsync(StateHasChanged);
