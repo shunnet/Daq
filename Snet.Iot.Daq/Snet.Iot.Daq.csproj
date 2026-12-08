@@ -8,7 +8,7 @@
 		<UseWPF>true</UseWPF>
 		<SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>
 		<ApplicationIcon>Icon.ico</ApplicationIcon>
-		<Version>1.0.3.7</Version>
+		<Version>1.0.3.8</Version>
 		<PackageLicenseExpression>MIT</PackageLicenseExpression>
 		<PackageReadmeFile>README.md</PackageReadmeFile>
 	</PropertyGroup>
@@ -25,7 +25,7 @@
 		<PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
 		<PackageReference Include="ScottPlot.WPF" Version="5.1.59" />
 		<PackageReference Include="SkiaSharp.Views.WPF" Version="4.159.0" />
-		<PackageReference Include="Snet.Windows.Controls" Version="26.338.1" />
+		<PackageReference Include="Snet.Windows.Controls" Version="26.342.1" />
 	</ItemGroup>
 
 	<ItemGroup>
