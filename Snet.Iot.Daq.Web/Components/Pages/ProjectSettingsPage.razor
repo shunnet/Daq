@@ -677,8 +677,10 @@
             ToastSvc.Warning(T("名称不能为空"));
             return;
         }
-        _renameTarget.Name = _renameName.Trim();
+        lock (AppState.ProjectTreeLock)
+            _renameTarget.Name = _renameName.Trim();
         if (!await SaveProjectsCheckedAsync()) return;
+        RuntimeManager.SyncFromProjects(AppState);
         ToastSvc.Success(T("重命名成功"));
         _showRenameDialog = false;
         _renameTarget = null;

@@ -183,12 +183,14 @@ public sealed class CodeQualityTests : IDisposable
         await using var service = new OpcUaServiceOperate(new OpcUaServiceData.Basics { CloseDaqOnStop = false });
         var plugin = new PluginConfigModel { Name = "fixture" };
         var daq = new FakeDaq();
+        string[] devicePath = ["test", "opc"];
         IReadOnlyCollection<IAddressModel> Models() =>
             new List<IAddressModel> { new AddressModelCore { Address = "DB5.DBW0", Type = DataType.Short, Length = 1 } };
 
-        var registered = await UaForwarding.EnsureRegisteredAsync(service, plugin, daq, Models, false);
+        var registered = await UaForwarding.EnsureRegisteredAsync(service, plugin, daq, Models, false, devicePath: devicePath);
         Assert.NotNull(registered);
         Assert.True(registered.Status, registered.Message);
+        Assert.Contains("test / opc", registered.Message);
         Assert.True(UaForwarding.IsUpToDate(service, plugin.Guid, daq));
         Assert.Null(await UaForwarding.EnsureRegisteredAsync(service, plugin, daq, Models, false));
 
@@ -200,7 +202,7 @@ public sealed class CodeQualityTests : IDisposable
         Assert.False(UaForwarding.IsUpToDate(service, plugin.Guid, daq));
         Assert.Null(await UaForwarding.UnregisterAsync(service, plugin.Guid, daq));
 
-        var again = await UaForwarding.EnsureRegisteredAsync(service, plugin, daq, Models, false);
+        var again = await UaForwarding.EnsureRegisteredAsync(service, plugin, daq, Models, false, devicePath: devicePath);
         Assert.NotNull(again);
         Assert.True(again.Status, again.Message);
     }
@@ -531,13 +533,70 @@ public sealed class CodeQualityTests : IDisposable
         => (System.Collections.Concurrent.ConcurrentDictionary<string, Snet.Model.@interface.IMq>)typeof(MqHandler)
             .GetField("icoMq", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(handler)!;
 
-    /// <summary>以真实插件接口构造的最小替身，仅模拟已连接、消费及资源释放，其他调用明确失败。</summary>
+    /// <summary>同一点位从不同设备转发时具有独立 SN，直接采集和解包值均以点位配置为准，且不修改共享采样。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MqPayloadIdentifiesTheProjectDeviceAndOriginalAddress(bool simplify)
+    {
+        const string pointSn = "cfda16ca-7472-47a3-a017-a46c966ab6ff";
+        var project = new ProjectTreeViewModelCore("test");
+        var first = new ProjectTreeViewModelCore("opc") { Parent = project };
+        var second = new ProjectTreeViewModelCore("opc2") { Parent = new ProjectTreeViewModelCore("line") { Parent = project } };
+        var address = new AddressModelCore { Guid = pointSn, Address = "D0", Topic = "Snet", SimplifyValue = simplify };
+        var direct = new Snet.Model.data.AddressValue { SN = pointSn, AddressName = "D0", ResultValue = 42, Quality = QualityType.Normal };
+        // 解包器新建 AddressValue 时生成新的 SN，不能将这个临时 SN 发给订阅方。
+        var unpacked = new Snet.Model.data.AddressValue { SN = "temporary-sn", AddressName = "D0", ResultValue = 43, Quality = QualityType.Normal };
+        var config = new PluginConfigModel();
+        await using var handler = MqHandler.CreateScoped(config);
+        var connection = DispatchProxy.Create<Snet.Model.@interface.IMq, FakeMq>();
+        MqConnections(handler)[config.Guid] = connection;
+        var fake = (FakeMq)(object)connection;
+
+        Assert.True((await handler.ProduceAsync(config.Guid, address, direct, MqHandler.CreateDeviceSnPrefix(first.GetHierarchyNames()))).Status);
+        Assert.True((await handler.ProduceAsync(config.Guid, address, unpacked, MqHandler.CreateDeviceSnPrefix(second.GetHierarchyNames()))).Status);
+        Assert.Collection(fake.Messages,
+            message => AssertPayload(message, $"test·opc·{pointSn}", 42),
+            message => AssertPayload(message, $"test·line·opc2·{pointSn}", 43));
+        Assert.Equal(pointSn, direct.SN);
+        Assert.Equal("temporary-sn", unpacked.SN);
+
+        void AssertPayload((string Topic, string Content) message, string expectedSn, int expectedValue)
+        {
+            Assert.Equal("Snet", message.Topic);
+            using var json = System.Text.Json.JsonDocument.Parse(message.Content);
+            Assert.Equal(expectedSn, json.RootElement.GetProperty("SN").GetString());
+            Assert.Equal("D0", json.RootElement.GetProperty(simplify ? "Add" : "AddressName").GetString());
+            var value = json.RootElement.GetProperty(simplify ? "VAL" : "ResultValue");
+            Assert.Equal(expectedValue.ToString(), value.ToString());
+        }
+    }
+
+    /// <summary>同一路径下的同名设备具有歧义，改名后解除冲突；名称中的中点不能冒充项目层级。</summary>
+    [Fact]
+    public void IdenticalDevicePathsAreDetectedWithoutConflatingNameSegments()
+    {
+        var first = new ProjectTreeViewModelCore("opc") { Parent = new ProjectTreeViewModelCore("test·line") };
+        var second = new ProjectTreeViewModelCore("opc") { Parent = new ProjectTreeViewModelCore("test·line") };
+        var third = new ProjectTreeViewModelCore("opc")
+        {
+            Parent = new ProjectTreeViewModelCore("line") { Parent = new ProjectTreeViewModelCore("test") }
+        };
+        IProjectTreeViewModel[] devices = [first, second, third];
+        Assert.Equal("test%C2%B7line·opc·", Assert.Single(ProjectHandlerCore.GetDuplicateDevicePaths(devices)));
+        second.Name = "opc2";
+        Assert.Empty(ProjectHandlerCore.GetDuplicateDevicePaths(devices));
+    }
+
+    /// <summary>以真实插件接口构造的最小替身，仅模拟连接状态、消息收发及资源释放。</summary>
     public class FakeMq : DispatchProxy
     {
         /// <summary>成功或失败的释放尝试次数，用于核查清理只发生一次。</summary>
         public int DisposeCount { get; private set; }
         /// <summary>模拟一个插件释放失败，验证处理器仍清理其他插件。</summary>
         public bool FailDisposal { get; set; }
+        /// <summary>插件收到的主题与序列化内容，用于核对发送契约。</summary>
+        public List<(string Topic, string Content)> Messages { get; } = [];
         /// <summary>执行插件接口方法，将失败配置转换为真实的异步故障任务。</summary>
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
@@ -551,6 +610,11 @@ public sealed class CodeQualityTests : IDisposable
             if (name is "GetStatusAsync" or "ConsumeAsync")
             {
                 if (DisposeCount > 0) throw new ObjectDisposedException(nameof(FakeMq));
+                return Task.FromResult(Snet.Model.data.OperateResult.CreateSuccessResult(string.Empty));
+            }
+            if (name == "ProduceAsync")
+            {
+                Messages.Add(((string)args![0]!, (string)args[1]!));
                 return Task.FromResult(Snet.Model.data.OperateResult.CreateSuccessResult(string.Empty));
             }
             throw new NotSupportedException(name);

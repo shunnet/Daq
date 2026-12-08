@@ -90,9 +90,11 @@ public static class UaForwarding
     /// <param name="addresses">取得设备全部点位的委托；仅在真正需要注册时调用。</param>
     /// <param name="usePacker">设备是否启用自动组包，传给服务端用于组包采集（服务端使用设备自身的字节序等参数组包）。</param>
     /// <param name="token">取消令牌；取消时撤销占位并抛出 <see cref="OperationCanceledException"/>，下次调用立即重试。</param>
+    /// <param name="devicePath">项目、子项目和设备的名称快照；为空时沿用 Snet.Opc 的默认目录。</param>
     /// <returns>无事可做返回 null；否则返回本次注册成功或失败的结果，调用方只需把消息记入日志。</returns>
     public static async Task<OperateResult?> EnsureRegisteredAsync(OpcUaServiceOperate service, PluginConfigModel plugin, IDaq daq,
-        Func<IReadOnlyCollection<IAddressModel>> addresses, bool usePacker, CancellationToken token = default)
+        Func<IReadOnlyCollection<IAddressModel>> addresses, bool usePacker, CancellationToken token = default,
+        IReadOnlyList<string>? devicePath = null)
     {
         ArgumentNullException.ThrowIfNull(service);
         ArgumentNullException.ThrowIfNull(plugin);
@@ -105,7 +107,7 @@ public static class UaForwarding
         // 走到这里已经占位：无论成功、失败、取消还是异常，都必须让登记表离开 InFlight。
         try
         {
-            return await RegisterAsync(service, registry, key, plugin, daq, addresses(), usePacker, token).ConfigureAwait(false);
+            return await RegisterAsync(service, registry, key, plugin, daq, addresses(), devicePath, usePacker, token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -180,7 +182,8 @@ public static class UaForwarding
     /// 服务端接管成功后立刻记账，之后的消息拼装不会再改写状态。
     /// </summary>
     private static async Task<OperateResult> RegisterAsync(OpcUaServiceOperate service, UaDeviceRegistry registry, string key,
-        PluginConfigModel plugin, IDaq daq, IReadOnlyCollection<IAddressModel> models, bool usePacker, CancellationToken token)
+        PluginConfigModel plugin, IDaq daq, IReadOnlyCollection<IAddressModel> models, IReadOnlyList<string>? devicePath,
+        bool usePacker, CancellationToken token)
     {
         var (address, skipped) = BuildAddress(models);
         if (address.AddressArray.Count == 0)
@@ -189,7 +192,9 @@ public static class UaForwarding
             return OperateResult.CreateFailureResult(Text("没有可注册到 OPC UA 的点位"));
         }
 
-        OperateResult result = await service.RegisterDaqAsync(daq, address, usePacker, token).ConfigureAwait(false);
+        OperateResult result = devicePath is { Count: > 0 }
+            ? await service.RegisterDaqAsync(daq, address, devicePath, usePacker, token).ConfigureAwait(false)
+            : await service.RegisterDaqAsync(daq, address, usePacker, token).ConfigureAwait(false);
         if (!result.Status)
         {
             // 取消在桥接里会被转成失败结果而不是异常，这里还原成取消，避免把“正在停止”记成 30 秒的失败退避。
@@ -208,7 +213,8 @@ public static class UaForwarding
         try
         {
             string message = string.Format(Text("OPC UA 注册成功：设备目录 {0}，点位 {1} 个"),
-                registration?.FolderName ?? plugin.Guid, registration?.PointCount ?? address.AddressArray.Count);
+                registration?.FolderPath is { } path ? string.Join(" / ", path) : registration?.FolderName ?? plugin.Guid,
+                registration?.PointCount ?? address.AddressArray.Count);
             if (!string.IsNullOrWhiteSpace(registration?.Message)) message += " " + registration.Message;
             if (skipped.Count > 0)
                 message += " " + string.Format(Text("已跳过 {0} 个无法注册到 OPC UA 的点位：{1}"),

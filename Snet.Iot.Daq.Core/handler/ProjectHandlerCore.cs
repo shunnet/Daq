@@ -675,10 +675,13 @@ namespace Snet.Iot.Daq.Core.handler
         /// <param name="separator">分隔符，默认 " > "</param>
         /// <returns>层级路径字符串</returns>
         public static string GetHierarchyPath(this IProjectTreeViewModel model, string separator = " > ")
-        {
-            if (model == null)
-                return string.Empty;
+            => string.Join(separator, model.GetHierarchyNames());
 
+        /// <summary>按根项目到当前设备的顺序返回各级名称，保留层级边界供 MQ 和 OPC UA 转发使用。</summary>
+        /// <param name="model">当前树节点。</param>
+        /// <returns>独立于项目树的名称快照，不含空白名称。</returns>
+        public static string[] GetHierarchyNames(this IProjectTreeViewModel? model)
+        {
             var names = new Stack<string>();
             var current = model;
 
@@ -692,7 +695,22 @@ namespace Snet.Iot.Daq.Core.handler
                 current = current.Parent;
             }
 
-            return string.Join(separator, names);
+            return names.ToArray();
+        }
+
+        /// <summary>找出无法用名称路径区分的设备；调用方应暂停这些设备的路径转发，避免把数据归给错误设备。</summary>
+        /// <param name="devices">当前项目树中的设备节点快照。</param>
+        /// <returns>有多台设备共用的 MQ SN 前缀。</returns>
+        public static HashSet<string> GetDuplicateDevicePaths(IEnumerable<IProjectTreeViewModel> devices)
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var duplicates = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var device in devices)
+            {
+                string path = MqHandler.CreateDeviceSnPrefix(device.GetHierarchyNames());
+                if (!seen.Add(path)) duplicates.Add(path);
+            }
+            return duplicates;
         }
 
 

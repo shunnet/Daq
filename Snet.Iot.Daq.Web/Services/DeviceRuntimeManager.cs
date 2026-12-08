@@ -51,13 +51,17 @@ public class DeviceRuntimeManager : IAsyncDisposable
     /// <summary>按项目树同步设备集合（新增/移除），不自动启停。项目树快照与结构修改共用一把锁。</summary>
     public void SyncFromProjects(AppStateService appState)
     {
-        var devices = new List<IProjectTreeViewModel>();
+        List<IProjectTreeViewModel> devices;
+        HashSet<string> duplicatePaths;
         lock (appState.ProjectTreeLock)
-            CollectDevices(appState.ProjectDict, devices);
+        {
+            devices = appState.ProjectDict.GetAllDeviceNodes();
+            duplicatePaths = ProjectHandlerCore.GetDuplicateDevicePaths(devices);
+        }
         lock (_syncLock)
         {
             if (_disposed) return;
-            _pendingSync = SynchronizeAfterAsync(_pendingSync, appState, devices);
+            _pendingSync = SynchronizeAfterAsync(_pendingSync, appState, devices, duplicatePaths);
         }
     }
 
@@ -65,7 +69,8 @@ public class DeviceRuntimeManager : IAsyncDisposable
     private async Task SynchronizeAfterAsync(
         Task previous,
         AppStateService appState,
-        IReadOnlyCollection<IProjectTreeViewModel> devices)
+        IReadOnlyCollection<IProjectTreeViewModel> devices,
+        IReadOnlySet<string> duplicatePaths)
     {
         // 不在创建任务的短同步锁内执行设备初始化或外部回调。
         await Task.Yield();
@@ -91,7 +96,7 @@ public class DeviceRuntimeManager : IAsyncDisposable
                     rt => RuntimeStateChanged?.Invoke(rt), _localization, appState.ProjectTreeLock);
                 _runtimes[device.DaqDetails.Guid] = runtime;
             }
-            await ApplySettingsAsync(runtime, device).ConfigureAwait(false);
+            await ApplySettingsAsync(runtime, device, duplicatePaths).ConfigureAwait(false);
         }
 
         foreach (var guid in _runtimes.Keys.Where(guid => !valid.Contains(guid)))
@@ -102,9 +107,10 @@ public class DeviceRuntimeManager : IAsyncDisposable
         RuntimesChanged?.Invoke();
     }
 
-    private async Task ApplySettingsAsync(DeviceRuntime runtime, IProjectTreeViewModel device)
+    /// <summary>应用设备配置及全局路径冲突状态；单设备失败时继续同步其他设备。</summary>
+    private async Task ApplySettingsAsync(DeviceRuntime runtime, IProjectTreeViewModel device, IReadOnlySet<string> duplicatePaths)
     {
-        try { await runtime.ApplySettingsAsync(device); }
+        try { await runtime.ApplySettingsAsync(device, duplicatePaths); }
         catch (Exception ex) { _logger.Push($"[Error] 设备配置更新失败 {runtime.DeviceName}: {ex.Message}"); }
     }
 
@@ -206,14 +212,5 @@ public class DeviceRuntimeManager : IAsyncDisposable
         RuntimesChanged?.Invoke();
     }
 
-    private static void CollectDevices(IEnumerable<IProjectTreeViewModel> nodes, List<IProjectTreeViewModel> result)
-    {
-        foreach (var node in nodes)
-        {
-            if (node.NodeType == ProjectNodeType.Device)
-                result.Add(node);
-            CollectDevices(node.Children, result);
-        }
-    }
     #endregion
 }

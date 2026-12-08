@@ -17,6 +17,16 @@ namespace Snet.Iot.Daq.Core.handler
     /// </summary>
     public class MqHandler : CoreUnify<MqHandler, PluginConfigModel>, IDisposable, IAsyncDisposable
     {
+        /// <summary>MQ 消息 SN 的层级分隔符，与 OPC UA 节点标识使用同一个字符。</summary>
+        private const string SnSeparator = "·";
+
+        /// <summary>从项目和设备名称生成 SN 前缀；设备配置变更时计算一次，采集时直接复用。</summary>
+        /// <param name="hierarchy">从根项目到设备的名称快照。</param>
+        /// <returns>以分隔符结尾的前缀；名称里的分隔符和百分号经过转义，避免不同层级产生相同 SN。</returns>
+        public static string CreateDeviceSnPrefix(IReadOnlyList<string> hierarchy) => hierarchy.Count == 0
+            ? string.Empty
+            : string.Join(SnSeparator, hierarchy.Select(static name => name.Replace("%", "%25").Replace(SnSeparator, "%C2%B7"))) + SnSeparator;
+
         /// <summary>
         /// 有参构造函数
         /// </summary>
@@ -216,8 +226,9 @@ namespace Snet.Iot.Daq.Core.handler
         /// <param name="guid">传输设备唯一标识符</param>
         /// <param name="address">地址模型，包含主题、精简值设置、编码类型等</param>
         /// <param name="value">待发送的地址值数据</param>
+        /// <param name="deviceSnPrefix">设备的完整路径前缀；为空时保留采样原有 SN。</param>
         /// <returns>操作结果，包含生产成功/失败状态</returns>
-        public async Task<OperateResult> ProduceAsync(string guid, IAddressModel address, AddressValue value)
+        public async Task<OperateResult> ProduceAsync(string guid, IAddressModel address, AddressValue value, string? deviceSnPrefix = null)
         {
             //打开
             (IMq operate, OperateResult result) open = await OpenAsync(guid);
@@ -229,10 +240,37 @@ namespace Snet.Iot.Daq.Core.handler
             }
 
             //传输的内容
-            string content = address.SimplifyValue ? value.GetSimplify().ToJson(true) : value.ToJson(true);
+            string content = SerializeValue(address, value, deviceSnPrefix);
 
             //生产数据
             return await open.operate.ProduceAsync(address.Topic, content, address.EncodingType.GetEncoding());
+        }
+
+        /// <summary>构造发送快照，只替换消息 SN。原采样对象可能同时被其他订阅者使用，不允许修改。</summary>
+        /// <param name="address">消息对应的逻辑点位配置；解包后仍使用原配置的 SN。</param>
+        /// <param name="value">待序列化的采样值。</param>
+        /// <param name="deviceSnPrefix">设备路径前缀。</param>
+        /// <returns>精简或完整格式的 JSON 消息。</returns>
+        internal static string SerializeValue(IAddressModel address, AddressValue value, string? deviceSnPrefix)
+        {
+            string sn = string.IsNullOrEmpty(deviceSnPrefix) ? value.SN : deviceSnPrefix + address.Guid;
+            if (address.SimplifyValue)
+            {
+                var payload = value.GetSimplify();
+                payload.SN = sn;
+                return payload.ToJson(true);
+            }
+            if (string.IsNullOrEmpty(deviceSnPrefix)) return value.ToJson(true);
+            var snapshot = new AddressValue
+            {
+                Quality = value.Quality,
+                ResultValue = value.ResultValue,
+                OriginalValue = value.OriginalValue,
+                Message = value.Message,
+                Time = value.Time
+            }.SET(value);
+            snapshot.SN = sn;
+            return snapshot.ToJson(true);
         }
 
         /// <summary>
@@ -278,7 +316,7 @@ namespace Snet.Iot.Daq.Core.handler
         {
             try
             {
-                string content = key.SimplifyValue ? value.GetSimplify().ToJson(true) : value.ToJson(true);
+                string content = SerializeValue(key, value, null);
 
                 var result = await mq.ProduceAsync(key.Topic, content, key.EncodingType.GetEncoding());
 

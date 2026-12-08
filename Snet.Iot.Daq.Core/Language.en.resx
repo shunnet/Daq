@@ -1741,4 +1741,7 @@
   <data name="扩展参数解包点位未转发" xml:space="preserve">
     <value>decoded by extend parameter, not forwarded</value>
   </data>
+  <data name="设备路径重复，已暂停此设备的 MQ 和 OPC UA 转发：{0}" xml:space="preserve">
+    <value>MQ and OPC UA forwarding suspended because the device path is shared: {0}</value>
+  </data>
 </root>

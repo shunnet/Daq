@@ -98,12 +98,14 @@
 
 ## 📡 OPC UA 转发（注入 IDaq，支持反写）
 
+桌面版和 Web 版使用同一套转发身份。MQ 消息的 `SN` 为 `项目·子项目·设备·原地址SN`，例如 `test·opc·cfda16ca-7472-47a3-a017-a46c966ab6ff`。多台设备使用相同名称路径时会暂停这些设备的 MQ 和 OPC UA 转发，并在控制台提示。名称中原有的 `%` 和 `·` 分别编码为 `%25` 和 `%C2%B7`，避免跟分隔符混淆。
+
 桌面版与 Web 版共用 `Snet.Iot.Daq.Core.handler.UaForwarding`：设备开始采集后，Core 把**采集通道正在使用的 `IDaq` 对象**直接注入 OPC UA 服务端（`OpcUaServiceOperate.RegisterDaqAsync`），服务端只“借用”：由 Snet.Opc 接管建节点、采集订阅与断线重连，并把 OPC 客户端的写入反写到设备。本应用不再逐点创建节点、映射 NodeId、写值（两端各删除约 200 行转发代码），也不再为 OPC 额外建立设备连接。
 
 | 项目 | 说明 |
 |------|------|
 | **反写** | OPC UA 客户端对点位的写入由服务端直接转发给设备（`IDaq.WriteAsync`），无需额外代码 |
-| **节点结构** | `地址空间名 / 设备SN·协议名 / 点位地址`（分隔符为 `·`），点位的 NodeId 名称即协议地址，如 `DB1.DBW0` |
+| **节点结构** | `Snet / 项目 / 子项目 / 设备 / 点位地址`。例如 `Snet / test / opc / DB1.DBW0`，其 NodeId 标识为 `Snet·test·opc·DB1.DBW0` |
 | **所有权与关闭** | 设备归采集通道所有。`OpcUaServiceData.Basics.CloseDaqOnStop`（Snet.Opc 新增，自身默认 true）在平台里默认为 **false**：OPC UA 服务端停止或释放时只对设备取消注册，不会关闭或释放设备，采集不受影响。请勿在平台里改成 true，否则停止 OPC UA 服务端会把正在采集的设备一起关掉 |
 | **注册与取消注册** | 采集启动后注册；OPC UA 服务端启动 / 重启后立即为正在采集的设备（包括数据不变的设备）重新注册；每个数据批次前再做一次无开销的状态检查；注册在后台任务里进行，不阻塞采集。设备停止、重试、改配置重启或销毁前，先 `UnRegisterDaqAsync` 取消注册（OPC 节点随之移除），再取消订阅、释放设备。修改设备参数或点位后重启该设备即按新配置重新注册，无需重启 OPC UA 服务端 |
 | **点位筛选** | 名称为空、重复、长度为 0、数据类型不被桥接支持的点位，以及手动设置了扩展参数（自定义字节解包）的字节块点位会被跳过并在日志里列出（后者在 OPC UA 里不会出现拆包后的子点位），其余点位照常发布 |
@@ -113,7 +115,9 @@
 
 > 🔒 **安全**：反写意味着任何通过 OPC UA 认证的客户端都能写入设备点位。Snet.Opc 的默认配置是账号 `snet` / `123456` 并自动信任客户端证书（`AutoAcceptUntrustedCertificates`），生产环境请先在「OPC UA 服务端 → 修改」里改掉账号密码并关闭自动信任证书。
 
-> ⚠️ **依赖说明**：该功能需要 **Snet.Opc 26.316.1 及以上版本**（含 `RegisterDaqAsync`、`UnRegisterDaqAsync` 与 `OpcUaServiceData.Basics.CloseDaqOnStop`；更早的版本没有这些接口）。`Snet.Iot.Daq.Core/Snet.Iot.Daq.Core.csproj` 已引用该版本的 NuGet 包，直接构建即可。
+按旧 MQ SN 或旧 UA NodeId 匹配的订阅端需要改用新标识。项目或设备改名后，转发使用更新后的路径。
+
+项目层级需要支持显式设备目录的 **Snet.Opc 26.341.1**。正式包发布前，可将同一版本的本地构建包作为 NuGet 还原源。
 
 ## 🌐 WEB 跨平台版本（Snet.Iot.Daq.Web）
 

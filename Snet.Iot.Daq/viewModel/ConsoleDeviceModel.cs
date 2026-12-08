@@ -79,6 +79,12 @@ namespace Snet.Iot.Daq.viewModel
 
         /// <summary>运行配置快照签名，避免其他设备编辑或无关 UI 刷新导致重复停止和订阅。</summary>
         private string settingsSignature = string.Empty;
+        /// <summary>当前配置中的项目和设备名称快照，由 UA 注册任务复用。</summary>
+        private string[] _forwardingPath = [];
+        /// <summary>当前设备的 MQ 消息 SN 前缀，配置更新时重新计算。</summary>
+        private string _mqSnPrefix = string.Empty;
+        /// <summary>路径与其他设备重合时停止转发，采集和 WebApi 仍由原逻辑管理。</summary>
+        private bool _forwardingBlocked;
         /// <summary>OPC UA 后台注册任务的占位标志（0 空闲 / 1 进行中），保证同一设备同一时刻只有一个注册流程。</summary>
         private int _uaBusy;
         /// <summary>最近一次后台注册任务；停止设备时要等它结束，才能确定该对象是否已注册、需要取消注册。</summary>
@@ -604,7 +610,7 @@ namespace Snet.Iot.Daq.viewModel
         {
             var service = GlobalConfigModel.uaService;
             var handler = daqHandler;
-            if (service is null || handler is null || !IsRun || disposed) return;
+            if (service is null || handler is null || !IsRun || disposed || _forwardingBlocked) return;
             var plugin = DaqData;
             var daq = handler.GetOpenedDaq(plugin.Guid);
             if (daq is null) return;
@@ -614,7 +620,7 @@ namespace Snet.Iot.Daq.viewModel
             if (Interlocked.CompareExchange(ref _uaBusy, 1, 0) != 0) return;
             // 快照：后台任务不读取之后可能被配置同步替换的字段。
             var addresses = AddressDatas.Keys.ToList();
-            _uaTask = RegisterUaAsync(service, plugin, daq, addresses, plugin.AutoPack is not null);
+            _uaTask = RegisterUaAsync(service, plugin, daq, addresses, _forwardingPath, plugin.AutoPack is not null);
         }
 
         /// <summary>
@@ -622,11 +628,11 @@ namespace Snet.Iot.Daq.viewModel
         /// 注册结果不能走 ResultMsgAsync：它会按成败翻转设备的采集状态灯和状态文字，UA 注册失败不应让正常采集的设备变红。
         /// </summary>
         private async Task RegisterUaAsync(OpcUaServiceOperate service, PluginConfigModel plugin, IDaq daq,
-            IReadOnlyCollection<IAddressModel> addresses, bool usePacker)
+            IReadOnlyCollection<IAddressModel> addresses, IReadOnlyList<string> devicePath, bool usePacker)
         {
             try
             {
-                OperateResult? result = await UaForwarding.EnsureRegisteredAsync(service, plugin, daq, () => addresses, usePacker, _uaLifetime.Token);
+                OperateResult? result = await UaForwarding.EnsureRegisteredAsync(service, plugin, daq, () => addresses, usePacker, _uaLifetime.Token, devicePath);
                 if (result is not null && ShowAsync is not null) await ShowAsync(DeviceHierarchyToolTip + ", " + result.Message);
             }
             catch (OperationCanceledException)
@@ -760,7 +766,7 @@ namespace Snet.Iot.Daq.viewModel
                     {
                         if (TokenSource is null)
                             return;
-                        await MqTransmissionAsync(new() { [addressModel] = addressValue }, pluginConfigs);
+                        await MqTransmissionAsync(addressModel, addressValue, pluginConfigs);
                         continue;
                     }
 
@@ -858,15 +864,19 @@ namespace Snet.Iot.Daq.viewModel
                 };
                 if (TokenSource is null)
                     return;
-                await MqTransmissionAsync(new() { [newModel] = item.Value }, sourcePlugins ?? pluginConfigs);
+                await MqTransmissionAsync(newModel, item.Value, sourcePlugins ?? pluginConfigs);
             }
         }
 
         /// <summary>
-        /// MQ 传输
+        /// 按绑定发送单条逻辑地址消息，每个连接共用当前设备的 SN 路径前缀。
         /// </summary>
-        private async Task MqTransmissionAsync(ConcurrentDictionary<IAddressModel, AddressValue> inParam, List<PluginConfigModel> pluginConfigs)
+        /// <param name="address">原始逻辑地址或已解包子点的发送配置。</param>
+        /// <param name="value">采集或解包得到的地址值。</param>
+        /// <param name="pluginConfigs">该地址绑定的 MQ 配置。</param>
+        private async Task MqTransmissionAsync(IAddressModel address, AddressValue value, List<PluginConfigModel> pluginConfigs)
         {
+            if (_forwardingBlocked) return;
             foreach (var item in pluginConfigs)
             {
                 if (!mqHandlers.TryGetValue(item.Guid, out var mq))
@@ -874,7 +884,7 @@ namespace Snet.Iot.Daq.viewModel
                     mq = MqHandler.CreateScoped(item);
                     mqHandlers[item.Guid] = mq;
                 }
-                var result = await mq.ProduceAsync(item.Guid, inParam);
+                var result = await mq.ProduceAsync(item.Guid, address, value, _mqSnPrefix);
                 await ResultMsgAsync(item, result);
             }
         }
@@ -925,19 +935,27 @@ namespace Snet.Iot.Daq.viewModel
         }
 
         /// <summary>
-        /// 配置
+        /// 同步项目设备配置及路径冲突状态。
         /// </summary>
         /// <param name="model">项目信息</param>
-        public Task SettingsAsync(IProjectTreeViewModel model, Func<PluginConfigModel, BaseModel, Task> resultAsync, Func<string, Task> showAsync)
-            => RunDeviceOperationAsync(() => SettingsCoreAsync(model, resultAsync, showAsync));
+        /// <param name="resultAsync">采集和发送结果的回调。</param>
+        /// <param name="showAsync">运行日志回调。</param>
+        /// <param name="duplicatePaths">项目树中无法唯一识别设备的 SN 前缀集合。</param>
+        public Task SettingsAsync(IProjectTreeViewModel model, Func<PluginConfigModel, BaseModel, Task> resultAsync,
+            Func<string, Task> showAsync, IReadOnlySet<string> duplicatePaths)
+            => RunDeviceOperationAsync(() => SettingsCoreAsync(model, resultAsync, showAsync, duplicatePaths));
 
         /// <summary>操作门内先停止旧配置，再刷新项目引用及缓存，按原状态恢复采集。</summary>
-        private async Task SettingsCoreAsync(IProjectTreeViewModel model, Func<PluginConfigModel, BaseModel, Task> resultAsync, Func<string, Task> showAsync)
+        private async Task SettingsCoreAsync(IProjectTreeViewModel model, Func<PluginConfigModel, BaseModel, Task> resultAsync,
+            Func<string, Task> showAsync, IReadOnlySet<string> duplicatePaths)
         {
             var newAddresses = model.Details.ToAddressMqDictionary();
             var signature = DeviceSettings.CreateSignature(model, newAddresses);
+            var forwardingPath = model.GetHierarchyNames();
+            var mqSnPrefix = MqHandler.CreateDeviceSnPrefix(forwardingPath);
+            var forwardingBlocked = duplicatePaths.Contains(mqSnPrefix);
             var first = string.IsNullOrEmpty(settingsSignature);
-            var changed = signature != settingsSignature;
+            var changed = signature != settingsSignature || forwardingBlocked != _forwardingBlocked;
             var restart = IsRun && changed;
             // 配置确实改变时先等待旧消费者退出，无关刷新不会打断正在运行的设备。
             if (changed && (IsRun || daqHandler is not null)) await StopCoreAsync();
@@ -954,9 +972,14 @@ namespace Snet.Iot.Daq.viewModel
             AddressCount = ProjectHandlerCore.CountAddressNodes(model.Details);
             if (changed)
             {
+                _forwardingPath = forwardingPath;
+                _mqSnPrefix = mqSnPrefix;
+                _forwardingBlocked = forwardingBlocked;
                 AddressDatas = newAddresses;
                 RebuildAddressCache();
                 settingsSignature = signature;
+                if (forwardingBlocked)
+                    await showAsync(string.Format("设备路径重复，已暂停此设备的 MQ 和 OPC UA 转发：{0}".GetLanguageValue(App.LanguageOperate), DeviceHierarchyToolTip));
             }
             DaqData = model.DaqDetails;
             if (restart || (first && model.IsSoftStart))

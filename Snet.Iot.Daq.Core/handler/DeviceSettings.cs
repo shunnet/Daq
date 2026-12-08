@@ -28,7 +28,7 @@ public static class DeviceSettings
             config.Param,
             autoPackSig,
             webApiSig,
-            Path = deviceNode.GetHierarchyPath(),
+            Path = deviceNode.GetHierarchyNames(),
             Addresses = newDict.OrderBy(kv => kv.Key.Guid, StringComparer.Ordinal).Select(kv => new
             {
                 kv.Key.Guid,

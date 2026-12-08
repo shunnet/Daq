@@ -225,8 +225,10 @@ namespace Snet.Iot.Daq.Core.handler
         /// <param name="address">地址模型，包含主题、精简值设置等</param>
         /// <param name="plugin">传输插件配置信息</param>
         /// <param name="data">待传输的地址值数据</param>
+        /// <param name="deviceSnPrefix">项目详情测试使用的设备 SN 路径前缀；通用插件测试可省略。</param>
         /// <returns>操作结果，包含传输成功/失败状态</returns>
-        public static async Task<OperateResult> TestTransmitDataAsync(this IAddressModel address, PluginConfigModel plugin, AddressValue data)
+        public static async Task<OperateResult> TestTransmitDataAsync(this IAddressModel address, PluginConfigModel plugin,
+            AddressValue data, string? deviceSnPrefix = null)
         {
             IMq? mqNew = await plugin.CreateNewObjectAsync<IMq>();
             if (mqNew is null)
@@ -242,7 +244,7 @@ namespace Snet.Iot.Daq.Core.handler
                 if (operateResult.Status)
                 {
                     // 根据精简值设置决定序列化方式
-                    string content = address.SimplifyValue ? data.GetSimplify().ToJson(true) : data.ToJson(true);
+                    string content = MqHandler.SerializeValue(address, data, deviceSnPrefix);
                     // 执行消息生产
                     operateResult = await mqNew.ProduceAsync(address.Topic, content);
                 }

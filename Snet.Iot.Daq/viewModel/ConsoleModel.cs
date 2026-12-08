@@ -607,6 +607,7 @@ namespace Snet.Iot.Daq.viewModel
             foreach (var d in uiDevices)
                 deviceMap[d.DataContext.GetSource<ConsoleDeviceModel>().ToString()] = d;
 
+            var duplicatePaths = ProjectHandlerCore.GetDuplicateDevicePaths(sourceDevices);
             //正向同步：创建 / 更新
             foreach (var item in sourceDevices)
             {
@@ -618,13 +619,13 @@ namespace Snet.Iot.Daq.viewModel
                     ConsoleDevice device = new ConsoleDevice();
                     ConsoleDeviceModel model = device.DataContext.GetSource<ConsoleDeviceModel>();
 
-                    await model.SettingsAsync(item, resultAsync, showAsync);
+                    await model.SettingsAsync(item, resultAsync, showAsync, duplicatePaths);
                     uiDevices.Add(device);
                 }
                 else
                 {
                     // 更新已有设备
-                    await existedDevice.DataContext.GetSource<ConsoleDeviceModel>().SettingsAsync(item, resultAsync, showAsync);
+                    await existedDevice.DataContext.GetSource<ConsoleDeviceModel>().SettingsAsync(item, resultAsync, showAsync, duplicatePaths);
                 }
             }
             //反向同步：移除不存在的设备

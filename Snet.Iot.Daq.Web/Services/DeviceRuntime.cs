@@ -34,6 +34,12 @@ public class DeviceRuntime : IAsyncDisposable
     private IProjectTreeViewModel _deviceNode;
     private ConcurrentDictionary<IAddressModel, List<PluginConfigModel>> _addressDatas;
     private string _hierarchyPath;
+    /// <summary>当前配置中的项目和设备名称快照，由 UA 注册任务复用。</summary>
+    private string[] _forwardingPath;
+    /// <summary>当前设备的 MQ 消息 SN 前缀，配置更新时重新计算。</summary>
+    private string _mqSnPrefix;
+    /// <summary>路径与其他设备重合时停止转发，采集和 WebApi 仍由原逻辑管理。</summary>
+    private bool _forwardingBlocked;
     private string _settingsSignature = "";
     private readonly Action<string> _pushLog;
     private readonly Action<DeviceRuntime> _pushState;
@@ -115,7 +121,9 @@ public class DeviceRuntime : IAsyncDisposable
             _addressDatas = ProjectHandlerCore.ToAddressMqDictionary(deviceNode.Details ?? new());
             foreach (var address in _addressDatas.Keys)
                 _addressIndex[address.Address] = address;
-            _hierarchyPath = deviceNode.GetHierarchyPath();
+            _forwardingPath = deviceNode.GetHierarchyNames();
+            _hierarchyPath = string.Join(" > ", _forwardingPath);
+            _mqSnPrefix = MqHandler.CreateDeviceSnPrefix(_forwardingPath);
             DeviceName = deviceNode.Name;
             AddressCount = ProjectHandlerCore.CountAddressNodes(deviceNode.Details);
         }
@@ -142,7 +150,10 @@ public class DeviceRuntime : IAsyncDisposable
     /// 刷新配置快照（对齐 WPF 每次刷新重读设备配置）：参数/地址集/层级/名称同步到最新项目树。
     /// 返回是否发生实质变更（参数 JSON 或地址集变化），供调用方决定是否重订阅。
     /// </summary>
-    public bool RefreshSettings(IProjectTreeViewModel deviceNode)
+    /// <param name="deviceNode">已保存的项目设备节点。</param>
+    /// <param name="forwardingBlocked">该路径是否由多台设备共用。</param>
+    /// <returns>配置或转发冲突状态是否变更。</returns>
+    private bool RefreshSettings(IProjectTreeViewModel deviceNode, bool forwardingBlocked)
     {
         lock (_projectTreeLock)
         {
@@ -150,7 +161,7 @@ public class DeviceRuntime : IAsyncDisposable
             _deviceNode = deviceNode;
             var newDict = ProjectHandlerCore.ToAddressMqDictionary(deviceNode.Details ?? new());
             var signature = DeviceSettings.CreateSignature(deviceNode, newDict);
-            var changed = signature != _settingsSignature;
+            var changed = signature != _settingsSignature || forwardingBlocked != _forwardingBlocked;
             _settingsSignature = signature;
             _addressDatas = newDict;
             var newIndex = new ConcurrentDictionary<string, IAddressModel>(StringComparer.Ordinal);
@@ -158,7 +169,13 @@ public class DeviceRuntime : IAsyncDisposable
                 newIndex[address.Address] = address;
             // 一次发布完整快照；未重启的消费者不能看到 Clear/逐条回填之间的空索引。
             Volatile.Write(ref _addressIndex, newIndex);
-            _hierarchyPath = deviceNode.GetHierarchyPath();
+            if (changed)
+            {
+                _forwardingPath = deviceNode.GetHierarchyNames();
+                _hierarchyPath = string.Join(" > ", _forwardingPath);
+                _mqSnPrefix = MqHandler.CreateDeviceSnPrefix(_forwardingPath);
+                _forwardingBlocked = forwardingBlocked;
+            }
             DeviceName = deviceNode.Name;
             DeviceVersion = ResolvePluginVersion(DeviceType);
             AddressCount = ProjectHandlerCore.CountAddressNodes(deviceNode.Details);
@@ -167,7 +184,9 @@ public class DeviceRuntime : IAsyncDisposable
     }
 
     /// <summary>配置变更与启停共用同一把门，旧任务退出后才替换索引和配置。</summary>
-    public async Task ApplySettingsAsync(IProjectTreeViewModel deviceNode)
+    /// <param name="deviceNode">已保存的项目设备节点。</param>
+    /// <param name="duplicatePaths">项目树中无法唯一识别设备的 SN 前缀集合。</param>
+    public async Task ApplySettingsAsync(IProjectTreeViewModel deviceNode, IReadOnlySet<string> duplicatePaths)
     {
         await _collectGate.WaitAsync();
         try
@@ -175,17 +194,19 @@ public class DeviceRuntime : IAsyncDisposable
             if (_disposed) return;
             var first = string.IsNullOrEmpty(_settingsSignature);
             var restart = false;
+            bool reportConflict = false;
             bool softStart;
             while (true)
             {
                 bool stopBeforeRefresh;
                 lock (_projectTreeLock)
                 {
-                    stopBeforeRefresh = IsRun && DeviceSettings.CreateSignature(deviceNode,
-                        ProjectHandlerCore.ToAddressMqDictionary(deviceNode.Details ?? new())) != _settingsSignature;
+                    bool blocked = duplicatePaths.Contains(MqHandler.CreateDeviceSnPrefix(deviceNode.GetHierarchyNames()));
+                    stopBeforeRefresh = IsRun && (blocked != _forwardingBlocked || DeviceSettings.CreateSignature(deviceNode,
+                        ProjectHandlerCore.ToAddressMqDictionary(deviceNode.Details ?? new())) != _settingsSignature);
                     if (!stopBeforeRefresh)
                     {
-                        RefreshSettings(deviceNode);
+                        reportConflict = RefreshSettings(deviceNode, blocked) && blocked;
                         softStart = deviceNode.IsSoftStart;
                         break;
                     }
@@ -193,6 +214,8 @@ public class DeviceRuntime : IAsyncDisposable
                 await StopInternalAsync();
                 restart = true;
             }
+            if (reportConflict)
+                _pushLog(string.Format(T("设备路径重复，已暂停此设备的 MQ 和 OPC UA 转发：{0}"), DeviceHierarchy));
             if (restart || (first && softStart)) await CollectInternalAsync();
             _pushState(this);
         }
@@ -700,6 +723,8 @@ public class DeviceRuntime : IAsyncDisposable
                 if (!Volatile.Read(ref _addressIndex).TryGetValue(kv.Key, out var addressModel) ||
                     !_addressDatas.TryGetValue(addressModel, out var pluginConfigs))
                     continue;
+                if (_forwardingBlocked)
+                    continue;
 
                 // 字节处理模型：缓存命中且参数来源未变才复用；组包移除(参数为空)时清除缓存
                 List<BytesModel>? bm = GetBytesModels(addressValue);
@@ -725,7 +750,7 @@ public class DeviceRuntime : IAsyncDisposable
                             mq = MqHandler.CreateScoped(mqConfig);
                             _mqHandlers[mqConfig.Guid] = mq;
                         }
-                        var result = await mq.ProduceAsync(mqConfig.Guid, addressModel, addressValue);
+                        var result = await mq.ProduceAsync(mqConfig.Guid, addressModel, addressValue, _mqSnPrefix);
                         SetResultStatus(result.Status);
                         if (!result.Status)
                             ThrottledLog(string.Format(T("MQ 转发失败 {0}: {1}"), addressModel.Address, result.Message), addressModel.Address);
@@ -836,7 +861,7 @@ public class DeviceRuntime : IAsyncDisposable
                     mq = MqHandler.CreateScoped(mqConfig);
                     _mqHandlers[mqConfig.Guid] = mq;
                 }
-                var mqResult = await mq.ProduceAsync(mqConfig.Guid, newModel, item.Value);
+                var mqResult = await mq.ProduceAsync(mqConfig.Guid, newModel, item.Value, _mqSnPrefix);
                 SetResultStatus(mqResult.Status);
                 if (!mqResult.Status)
                     ThrottledLog(string.Format(T("MQ 转发失败 {0}: {1}"), item.Key, mqResult.Message), item.Key);
@@ -858,7 +883,7 @@ public class DeviceRuntime : IAsyncDisposable
     {
         var service = _uaService();
         var handler = _daqHandler;
-        if (service is null || handler is null || !IsRun || _disposed) return;
+        if (service is null || handler is null || !IsRun || _disposed || _forwardingBlocked) return;
         var plugin = _daqConfig;
         var daq = handler.GetOpenedDaq(plugin.Guid);
         if (daq is null) return;
@@ -868,16 +893,16 @@ public class DeviceRuntime : IAsyncDisposable
         if (Interlocked.CompareExchange(ref _uaBusy, 1, 0) != 0) return;
         // 快照：后台任务不读取之后可能被配置同步替换的字段。
         var addresses = _addressDatas.Keys.ToList();
-        _uaTask = RegisterUaAsync(service, plugin, daq, addresses, plugin.AutoPack is not null);
+        _uaTask = RegisterUaAsync(service, plugin, daq, addresses, _forwardingPath, plugin.AutoPack is not null);
     }
 
     /// <summary>后台执行一次注册并把结果写入日志；任何异常都在这里消化，结束时放开 <see cref="_uaBusy"/>。</summary>
     private async Task RegisterUaAsync(OpcUaServiceOperate service, PluginConfigModel plugin, IDaq daq,
-        IReadOnlyCollection<IAddressModel> addresses, bool usePacker)
+        IReadOnlyCollection<IAddressModel> addresses, IReadOnlyList<string> devicePath, bool usePacker)
     {
         try
         {
-            var result = await UaForwarding.EnsureRegisteredAsync(service, plugin, daq, () => addresses, usePacker, _uaLifetime.Token);
+            var result = await UaForwarding.EnsureRegisteredAsync(service, plugin, daq, () => addresses, usePacker, _uaLifetime.Token, devicePath);
             if (result is null) return;
             if (result.Status) _pushLog($"[{DeviceName}] {result.Message}");
             else ThrottledLog(result.Message ?? string.Empty, "ua:register");

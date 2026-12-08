@@ -316,11 +316,19 @@ namespace Snet.Iot.Daq.viewModel
                     if (DetailsNodeSelectedItem.Children.Count > 0)
                     {
                         StringBuilder error_strs = new StringBuilder();
+                        string deviceSnPrefix = MqHandler.CreateDeviceSnPrefix(ProjectTree.GetHierarchyNames());
+                        if (ProjectHandlerCore.GetDuplicateDevicePaths(BossProjectTree.GetAllDeviceNodes()).Contains(deviceSnPrefix))
+                        {
+                            await Windows.Controls.message.MessageBox.Show(string.Format(
+                                "设备路径重复，已暂停此设备的 MQ 和 OPC UA 转发：{0}".GetLanguageValue(App.LanguageOperate),
+                                ProjectTree.GetHierarchyPath()), "结果".GetLanguageValue(App.LanguageOperate));
+                            return;
+                        }
                         foreach (var item in DetailsNodeSelectedItem.Children)
                         {
                             string desName = $"{item.Name}{item.SpecialData}";  //详细名称
                             PluginConfigModel mq = item.MqDetails;
-                            result = await address.TestTransmitDataAsync(mq, value);
+                            result = await address.TestTransmitDataAsync(mq, value, deviceSnPrefix);
                             if (!result.GetDetails(out msg))
                             {
                                 // 后续成功不能清空此前失败；仅出现第一个失败时添加提示头。
