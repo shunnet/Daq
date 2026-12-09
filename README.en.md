@@ -18,11 +18,14 @@
 </p>
 
 <p align="center">
+  <a href="https://www.bilibili.com/video/BV1gskrzxE85/"><b>🎬 Hands-on Demo (Bilibili, Chinese)</b></a> ·
+  <a href="https://github.com/shunnet/Daq/releases/latest"><b>📥 Download Latest Release</b></a>
+</p>
+
+<p align="center">
   <a href="https://snet.cn"><b>🌐 Official Website</b></a> ·
   <a href="https://github.com/shunnet/Daq"><b>📦 GitHub</b></a> ·
-  <a href="https://github.com/shunnet/Daq/releases"><b>📥 Download</b></a> ·
-  <a href="https://github.com/shunnet/Debug"><b>🔧 Debug Tool</b></a> ·
-  <a href="https://Snet.cn/YJybu"><b>🎬 Demo Video</b></a>
+  <a href="https://github.com/shunnet/Debug"><b>🔧 Debug Tool</b></a>
 </p>
 
 <p align="center">
