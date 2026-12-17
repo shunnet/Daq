@@ -21,18 +21,18 @@
     private ElementReference _surface;
     private DotNetObjectReference<DeviceGraph>? _callback;
     private IJSObjectReference? _view;
-    private long _nextUpdate;
+    private readonly CancellationTokenSource _lifetime = new();
     private bool _disposed;
 
-    /// <summary>仅在弹窗打开后加载共用渲染器。复用控制台的监控刷新，日志和采样突发时限制跨电路传输频率。</summary>
+    /// <summary>父页面参数不变时 Blazor 可跳过子组件渲染，弹窗自行维护唯一的刷新循环。</summary>
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (_disposed) return;
+        if (!firstRender || _disposed) return;
+        var token = _lifetime.Token;
         try
         {
-            if (firstRender)
+            await using (var module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/communication.js"))
             {
-                await using var module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/communication.js");
                 if (_disposed) return;
                 _callback = DotNetObjectReference.Create(this);
                 _view = await module.InvokeAsync<IJSObjectReference>("openDialog", _dialog, _surface,
@@ -43,13 +43,22 @@
                     return;
                 }
             }
-            if (_view is null || Environment.TickCount64 < _nextUpdate) return;
-            // 监控采样周期为一秒，预留少量调度抖动，避免相邻两次采样相差 999ms 时漏掉整帧。
-            _nextUpdate = Environment.TickCount64 + 900;
-            await _view.InvokeVoidAsync("update", CommunicationGraph.Dashboard(InitialId,
-                RuntimeManager.Runtimes.Select(device => device.GraphSnapshot())));
+
+            // 首帧立即建立计数基线，之后与 WPF 同步按秒采样。串行等待浏览器确认，慢连接不堆积快照。
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+            while (!token.IsCancellationRequested)
+            {
+                try
+                {
+                    await _view.InvokeVoidAsync("update", token, CommunicationGraph.Dashboard(InitialId,
+                        RuntimeManager.Runtimes.Select(device => device.GraphSnapshot())));
+                }
+                catch (JSDisconnectedException) { /* 电路暂时断开，保留窗口，下一次采样继续尝试。 */ }
+                if (!await timer.WaitForNextTickAsync(token)) break;
+            }
         }
-        catch (JSDisconnectedException) { /* 页面断开后由电路回收组件。 */ }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (JSDisconnectedException) { /* 初始化期间断开，由电路回收浏览器引用。 */ }
         catch (JSException ex)
         {
             // 脚本加载或渲染失败仅关闭当前弹窗，控制台和已有采集任务仍然可用。
@@ -71,13 +80,18 @@
         _view = null;
         if (view is null) return;
         try { await view.InvokeVoidAsync("dispose"); }
+        catch (JSDisconnectedException) { /* 页面已离线，无需继续操作 DOM。 */ }
+        catch (JSException ex) { Logger.LogDebug(ex, "图谱页面已卸载，无法解除监听"); }
         finally { await view.DisposeAsync(); }
     }
 
     /// <summary>释放浏览器端引用和回调。弹窗 DOM 由 Blazor 移除，浏览器恢复原按钮焦点。</summary>
     public async ValueTask DisposeAsync()
     {
+        if (_disposed) return;
         _disposed = true;
+        _lifetime.Cancel();
+        _lifetime.Dispose();
         _callback?.Dispose();
         try
         {

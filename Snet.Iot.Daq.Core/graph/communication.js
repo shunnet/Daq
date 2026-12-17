@@ -491,13 +491,14 @@ function record(history, snapshot) {
     }
     if (history.alerts.length > 10) history.alerts.length = 10;
     history.active = alarms;
-    // 趋势显示最近十秒内的最新观测，保留固定上限，避免系统时间回拨时无限增长。
-    const bucket = { now, average, rates };
+    // 前两帧分别建立质量与速率基线，始终保留一个实时尾点。
+    // 历史点每十秒固化一次，避免刚打开时同一时间桶里的连续样本反复覆盖，图表只剩一个点。
     const list = history.series;
-    if (list.length && Math.floor(list.at(-1).now / 10000) === Math.floor(now / 10000))
-        list[list.length - 1] = bucket;
-    else list.push(bucket);
-    while (list.length > 181 || (list.length && now - list[0].now > 1800000)) list.shift();
+    const point = { now, average, rates };
+    if (list.length >= 3 && list.at(-1).now - list.at(-2).now < 10000)
+        list[list.length - 1] = point;
+    else list.push(point);
+    while (list.length > 183 || now - list[0].now > 1800000) list.shift();
 }
 
 // 坐标取自真实采样时间，断开时不连接缺失值。只有一个观测时只画一个点。

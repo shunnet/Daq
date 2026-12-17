@@ -72,6 +72,21 @@ test('任一发送失败可见，持续异常不重复，恢复后可再次告�
     assert.equal(history.alerts[0].severity, 3);
 });
 
+test('打开图谱后第二帧显示实测速率，第三帧即可绘制连续趋势，零增量显示零', () => {
+    const { tick, history } = session();
+    tick(device('a', 10));
+    tick(device('a', 30));
+    tick(device('a', 55));
+    assert.deepEqual(history.series.map(row => row.rates.get('mq')), [null, 20, 25]);
+    assert.equal(history.series[0].average, 100);
+    tick(device('a', 55));
+    assert.equal(history.series.at(-1).rates.get('mq'), 0);
+    assert.equal(history.series.length, 3);
+    for (let i = 0; i < 12; i++) tick(device('a', 55 + i));
+    assert.equal(history.series.length, 4);
+    assert.equal(history.series.at(-1).rates.get('mq'), 1);
+});
+
 test('吞吐波动使用两个观测窗口，趋势滚动保留半小时，未采集点不触发异常', () => {
     const { tick, history } = session();
     for (let i = 0; i < 1850; i++) tick(device('a', i * 20));
