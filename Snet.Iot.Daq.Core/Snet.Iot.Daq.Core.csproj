@@ -29,6 +29,7 @@
 	</ItemGroup>
 
 	<ItemGroup>
+		<EmbeddedResource Include="graph\communication.js" />
 		<EmbeddedResource Update="Language.resx">
 			<Generator>PublicResXFileCodeGenerator</Generator>
 			<LastGenOutput>Language.Designer.cs</LastGenOutput>

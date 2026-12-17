@@ -1,0 +1,46 @@
+<uis:FluentWindow
+    x:Class="Snet.Iot.Daq.view.DeviceGraphWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:uis="http://schemas.lepo.co/wpfui/2022/xaml"
+    xmlns:wv="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
+    Width="1500"
+    Height="844"
+    Background="#071323"
+    ExtendsContentIntoTitleBar="True"
+    ResizeMode="NoResize"
+    ShowInTaskbar="False"
+    WindowStartupLocation="CenterOwner"
+    WindowStyle="None">
+    <uis:FluentWindow.Template>
+        <ControlTemplate TargetType="{x:Type uis:FluentWindow}">
+            <Border Background="{TemplateBinding Background}">
+                <ContentPresenter />
+            </Border>
+        </ControlTemplate>
+    </uis:FluentWindow.Template>
+    <Grid>
+        <!-- 图谱就绪前不依赖网页操作，冷启动或加载失败时也能立即退出。 -->
+        <Grid x:Name="Loading">
+            <TextBlock
+                x:Name="LoadingText"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center"
+                Foreground="#A7C6D2" />
+            <uis:Button
+                x:Name="CloseButton"
+                Width="32"
+                Height="29"
+                MinHeight="0"
+                Margin="0,7,10,0"
+                Padding="0"
+                HorizontalAlignment="Right"
+                VerticalAlignment="Top"
+                Appearance="Transparent"
+                Foreground="#A7C6D2"
+                Icon="{uis:SymbolIcon Symbol=Dismiss16}"
+                IsCancel="True" />
+        </Grid>
+        <wv:WebView2 x:Name="Surface" DefaultBackgroundColor="#071323" Visibility="Hidden" />
+    </Grid>
+</uis:FluentWindow>

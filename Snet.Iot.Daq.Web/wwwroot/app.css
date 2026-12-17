@@ -1606,6 +1606,41 @@ select.pagebar-size, select.form-select {
     color: var(--primary);
     font-size: 15px;
 }
+.device-head .device-graph {
+    flex: none;
+    color: var(--primary);
+    background: transparent;
+    border-color: transparent;
+}
+.device-head .device-graph:hover { background: var(--primary-soft); }
+
+/* 图谱窗口只保留绘图区，按钮及图形由两个宿主共用的渲染器绘制。 */
+dialog.device-graph-window {
+    width: min(1500px, 94vw);
+    height: min(844px, 90dvh);
+    max-width: none;
+    max-height: none;
+    margin: auto;
+    padding: 0;
+    border: 1px solid #233c54;
+    border-radius: 10px;
+    background: #071323;
+    overflow: hidden;
+}
+dialog.device-graph-window::backdrop { background: rgb(3 9 13 / 65%); }
+:root[data-theme="light"] dialog.device-graph-window {
+    background: #ebf2f9;
+    border-color: #d6e3ef;
+}
+:root[data-theme="light"] dialog.device-graph-window::backdrop { background: rgb(28 49 68 / 32%); }
+dialog.device-graph-window.maximized {
+    width: 100vw;
+    height: 100dvh;
+    border: 0;
+    border-radius: 0;
+}
+.device-graph-window > div { height: 100%; }
+
 .device-name {
     flex: 1;
     font-weight: 600;

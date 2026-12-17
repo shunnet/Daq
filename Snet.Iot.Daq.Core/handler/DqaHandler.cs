@@ -109,35 +109,13 @@ namespace Snet.Iot.Daq.Core.handler
             catch (Exception ex) { completion.SetException(ex); }
         }
 
-        /// <summary>
-        /// 数据事件回调：将底层 IDaq 的数据事件转发到上层
-        /// </summary>
-        /// <param name="sender">事件发送者</param>
-        /// <param name="e">数据事件结果</param>
-        /// <param name="guid">触发事件的设备 guid</param>
-        private async Task Operate_OnDataEventAsync(object? sender, EventDataResult e, string guid)
-        {
-            await OnDataEventHandlerAsync(guid, e);
-        }
-
-        /// <summary>
-        /// 信息事件回调：将底层 IDaq 的信息事件转发到上层
-        /// </summary>
-        /// <param name="sender">事件发送者</param>
-        /// <param name="e">信息事件结果</param>
-        /// <param name="guid">触发事件的设备 guid</param>
-        private async Task Operate_OnInfoEventAsync(object? sender, EventInfoResult e, string guid)
-        {
-            await OnInfoEventHandlerAsync(guid, e);
-        }
-
         /// <summary>连接创建与释放共用的异步门，不能在处理器释放后留下迟到的新连接。</summary>
         private readonly SemaphoreSlim _openGate = new(1, 1);
 
         /// <summary>
         /// 打开或获取指定 guid 的 DAQ 实例<br/>
         /// 1. 若缓存中不存在则通过插件工厂创建新实例<br/>
-        /// 2. 检查连接状态，未连接时注册事件并执行打开操作<br/>
+        /// 2. 绑定信息与数据事件，检查连接状态，仅在未连接时执行打开操作<br/>
         /// 3. 使用 per-guid 字典管理事件委托，确保多设备场景下事件正确注册和注销
         /// </summary>
         /// <param name="guid">设备唯一标识符</param>
@@ -171,33 +149,24 @@ namespace Snet.Iot.Daq.Core.handler
                     return (default, OperateResult.CreateFailureResult("插件尚未加载".GetLanguageValue(Core.LanguageOperate)));
                 }
 
-                // 获取驱动状态
-                OperateResult result = await operate.GetStatusAsync();
-
-                // 未连接时执行事件注册和打开操作
-                if (!result.Status)
+                // 驱动可能在首次检查时已连接。事件绑定随实例建立，不依赖连接状态；
+                // 同一实例重连时保留原委托，避免重复订阅或在退订窗口丢失异常。
+                // 创建和释放均受 _openGate 保护，释放时按 guid 取回原委托解除订阅。
+                if (!_dataHandlers.ContainsKey(guid))
                 {
-                    // 注销该 guid 旧的数据事件处理程序，避免重复订阅
-                    if (_dataHandlers.TryRemove(guid, out var oldDataHandler))
-                        operate.OnDataEventAsync -= oldDataHandler;
-
-                    // 创建并缓存该 guid 专属的数据事件委托
-                    EventHandlerAsync<EventDataResult> newDataHandler = async (sender, e) => await Operate_OnDataEventAsync(sender, e, guid);
-                    _dataHandlers[guid] = newDataHandler;
-                    operate.OnDataEventAsync += newDataHandler;
-
-                    // 注销该 guid 旧的信息事件处理程序，避免重复订阅
-                    if (_infoHandlers.TryRemove(guid, out var oldInfoHandler))
-                        operate.OnInfoEventAsync -= oldInfoHandler;
-
-                    // 创建并缓存该 guid 专属的信息事件委托
-                    EventHandlerAsync<EventInfoResult> newInfoHandler = async (sender, e) => await Operate_OnInfoEventAsync(sender, e, guid);
-                    _infoHandlers[guid] = newInfoHandler;
-                    operate.OnInfoEventAsync += newInfoHandler;
-
-                    // 执行打开操作
-                    result = await operate.OnAsync();
+                    EventHandlerAsync<EventDataResult> data = (_, e) => OnDataEventHandlerAsync(guid, e);
+                    operate.OnDataEventAsync += data;
+                    _dataHandlers[guid] = data;
                 }
+                if (!_infoHandlers.ContainsKey(guid))
+                {
+                    EventHandlerAsync<EventInfoResult> info = (_, e) => OnInfoEventHandlerAsync(guid, e);
+                    operate.OnInfoEventAsync += info;
+                    _infoHandlers[guid] = info;
+                }
+
+                OperateResult result = await operate.GetStatusAsync();
+                if (!result.Status) result = await operate.OnAsync();
                 return (operate, result);
             }
             finally { _openGate.Release(); }

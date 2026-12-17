@@ -1,0 +1,88 @@
+@implements IAsyncDisposable
+@using Snet.Iot.Daq.Core.graph
+@inject IJSRuntime JS
+@inject DeviceRuntimeManager RuntimeManager
+@inject LocalizationService Localization
+@inject ToastService Toast
+@inject ILogger<DeviceGraph> Logger
+
+<dialog class="device-graph-window" aria-label="@Localization.T("通信图谱")" @ref="_dialog">
+    <div @ref="_surface"></div>
+</dialog>
+
+@code {
+    /// <summary>初次打开的设备标识，空值表示全部设备。</summary>
+    [Parameter] public string? InitialId { get; set; }
+
+    /// <summary>按钮或 Escape 关闭时通知控制台移除组件。</summary>
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private ElementReference _dialog;
+    private ElementReference _surface;
+    private DotNetObjectReference<DeviceGraph>? _callback;
+    private IJSObjectReference? _view;
+    private long _nextUpdate;
+    private bool _disposed;
+
+    /// <summary>仅在弹窗打开后加载共用渲染器。复用控制台的监控刷新，日志和采样突发时限制跨电路传输频率。</summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_disposed) return;
+        try
+        {
+            if (firstRender)
+            {
+                await using var module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/communication.js");
+                if (_disposed) return;
+                _callback = DotNetObjectReference.Create(this);
+                _view = await module.InvokeAsync<IJSObjectReference>("openDialog", _dialog, _surface,
+                    CommunicationGraph.Labels(Localization.T), _callback);
+                if (_disposed)
+                {
+                    await ReleaseViewAsync();
+                    return;
+                }
+            }
+            if (_view is null || Environment.TickCount64 < _nextUpdate) return;
+            // 监控采样周期为一秒，预留少量调度抖动，避免相邻两次采样相差 999ms 时漏掉整帧。
+            _nextUpdate = Environment.TickCount64 + 900;
+            await _view.InvokeVoidAsync("update", CommunicationGraph.Dashboard(InitialId,
+                RuntimeManager.Runtimes.Select(device => device.GraphSnapshot())));
+        }
+        catch (JSDisconnectedException) { /* 页面断开后由电路回收组件。 */ }
+        catch (JSException ex)
+        {
+            // 脚本加载或渲染失败仅关闭当前弹窗，控制台和已有采集任务仍然可用。
+            Logger.LogWarning(ex, "图谱加载失败");
+            if (_disposed) return;
+            Toast.Error(Localization.T("图谱加载失败"));
+            await CloseAsync();
+        }
+    }
+
+    /// <summary>关闭只作用于当前浏览器电路中的图谱，不操作设备。</summary>
+    [JSInvokable]
+    public Task CloseAsync() => _disposed ? Task.CompletedTask : OnClose.InvokeAsync();
+
+    /// <summary>导航离开或页面初始化期间被关闭时，先解除图谱监听，再释放 JS 对象引用。</summary>
+    private async ValueTask ReleaseViewAsync()
+    {
+        var view = _view;
+        _view = null;
+        if (view is null) return;
+        try { await view.InvokeVoidAsync("dispose"); }
+        finally { await view.DisposeAsync(); }
+    }
+
+    /// <summary>释放浏览器端引用和回调。弹窗 DOM 由 Blazor 移除，浏览器恢复原按钮焦点。</summary>
+    public async ValueTask DisposeAsync()
+    {
+        _disposed = true;
+        _callback?.Dispose();
+        try
+        {
+            await ReleaseViewAsync();
+        }
+        catch (JSDisconnectedException) { }
+    }
+}

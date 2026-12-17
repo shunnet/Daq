@@ -1,0 +1,377 @@
+using Snet.Iot.Daq.Core.data;
+using Snet.Iot.Daq.Core.handler;
+using Snet.Iot.Daq.Core.@interface;
+using Snet.Model.data;
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+
+namespace Snet.Iot.Daq.Core.graph;
+
+/// <summary>
+/// 单台设备的通信图谱。配置变更时整体替换，采集线程只记录计数，打开图谱时才生成展示数据。
+/// 仅读取现有订阅和转发结果，不额外连接设备或查询 Broker。
+/// </summary>
+public sealed class CommunicationGraph
+{
+    /// <summary>打开两端共用的离线图谱模块。调用者负责释放独立的资源流。</summary>
+    public static Stream OpenScript() => typeof(CommunicationGraph).Assembly
+        .GetManifestResourceStream("Snet.Iot.Daq.Core.graph.communication.js")
+        ?? throw new InvalidOperationException("Missing communication.js");
+
+    /// <summary>运行时用于识别采集设备的配置标识；同名设备不按显示名合并。</summary>
+    public string Id { get; }
+
+    private readonly string _name;
+    private readonly string _plugin;
+    private readonly bool _blocked;
+    private readonly double _configuredHz;
+    private readonly (string Guid, string Name, string Plugin)[] _targets;
+
+    // 地址表仅由本设备的单个消费循环更新。界面只读取计数，不与采集线程争用集合锁。
+    private readonly Dictionary<string, (long Samples, long Good, bool Valid, int Band)> _quality;
+    // 本次运行每个点的累计成功率分档，未采集的点不计入任何档位。
+    private readonly int[] _bands = new int[4];
+    // 采集回调时间以 Unix 毫秒传输，宿主不预先格式化本地时区。
+    private long _updated;
+    private int _valid;
+    private int _sampled;
+    private long _previousBatch;
+    private double _observedHz;
+
+    /// <summary>根据运行时已解析的绑定建立拓扑。一个 MQ 配置绑定多个点位时只生成一条分支。</summary>
+    /// <param name="name">控制台卡片上的项目设备名称。同一采集配置允许在不同项目设备上复用。</param>
+    /// <param name="device">采集插件实例，参数只用于提取采集周期。</param>
+    /// <param name="addresses">该设备全部采集地址以及每个地址实际绑定的转发配置。</param>
+    /// <param name="blocked">设备路径冲突时，显示暂停转发的分支。</param>
+    public CommunicationGraph(string name, PluginConfigModel device, ConcurrentDictionary<IAddressModel, List<PluginConfigModel>> addresses, bool blocked)
+    {
+        Id = device.Guid;
+        _name = name;
+        _plugin = device.Name;
+        _blocked = blocked;
+        _configuredHz = ReadFrequency(device.Param);
+        _quality = new(addresses.Count, StringComparer.Ordinal);
+        foreach (var point in addresses.Keys)
+            if (!string.IsNullOrWhiteSpace(point.Address)) _quality.TryAdd(point.Address, default);
+
+        _targets = addresses.Values.SelectMany(list => list)
+            .DistinctBy(target => target.Guid)
+            .OrderBy(target => target.Index).ThenBy(target => target.Guid, StringComparer.Ordinal)
+            .Select(target => (target.Guid, string.IsNullOrWhiteSpace(target.SN) ? target.Name : target.GetObjSn(), target.Name)).ToArray();
+    }
+
+    // 信息事件可与采样并发。插件状态独立于点位质量，不在回调线程遍历或改写点位。
+    private readonly Lock _infoLock = new();
+    private volatile string? _pluginError;
+    private int _incidents;
+    private long _lastIncident;
+
+    /// <summary>控制台显示当前最需要处理的状态，插件恢复后仍须检查已上报的逻辑点。</summary>
+    public string CollectionStatus
+    {
+        get
+        {
+            var sampled = Volatile.Read(ref _sampled);
+            var valid = Volatile.Read(ref _valid);
+            if (_pluginError is { } error) return error;
+            if (sampled == 0) return _quality.Count == 0 ? "正常" : "未采集";
+            if (valid == 0) return "异常";
+            return valid < sampled ? "告警" : "正常";
+        }
+    }
+
+    // 使用单调时钟计算异常持续时间，避免系统校时影响控制台恢复日志。
+    private long? _abnormalSince;
+
+    /// <summary>一次读取采集状态并结算恢复耗时。信息与数据回调并发时，仅首次恢复返回时长。</summary>
+    /// <param name="recovery">从首次异常到全部恢复的时间。初次启动、持续异常及重复通知返回空。</param>
+    public string ObserveStatus(out TimeSpan? recovery)
+    {
+        lock (_infoLock)
+        {
+            var status = CollectionStatus;
+            recovery = null;
+            if (status is "异常" or "告警" or "重连中")
+                _abnormalSince ??= Stopwatch.GetTimestamp();
+            else if (status == "正常" && _abnormalSince is long start)
+            {
+                recovery = Stopwatch.GetElapsedTime(start);
+                _abnormalSince = null;
+            }
+            return status;
+        }
+    }
+
+    /// <summary>控制台日志统一使用累计小时，跨天后仍能直接读出完整耗时。</summary>
+    public static string RecoveryMessage(string device, string label, TimeSpan elapsed)
+        => $"{device} · {label} {(long)elapsed.TotalHours:00}:{elapsed.Minutes:00}:{elapsed.Seconds:00}.{elapsed.Milliseconds:000}";
+
+    /// <summary>按设备记录驱动信息。一次持续故障只计一次，普通成功通知不能提前结束重连。</summary>
+    /// <param name="info">采集插件的信息事件。只识别驱动的重连阶段，原始错误详情留在宿主日志。</param>
+    public void RecordInfo(EventInfoResult info)
+    {
+        lock (_infoLock)
+        {
+            if (info.Status)
+            {
+                if (_pluginError != "重连中" || info.Message?.Contains("重连成功", StringComparison.Ordinal) == true)
+                    _pluginError = null;
+                return;
+            }
+            if (_pluginError is null)
+            {
+                _incidents++;
+                _lastIncident = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            }
+            _pluginError = info.Message?.Contains("重连中", StringComparison.Ordinal) == true ? "重连中" : "异常";
+        }
+    }
+
+    /// <summary>记录原始点位的质量并返回是否可继续处理。组包成功的点位在解包后单独记账。</summary>
+    /// <param name="address">订阅结果中的逻辑地址。</param>
+    /// <param name="value">批次成功后返回的点位，仅 Normal 质量允许继续转发。</param>
+    public bool RecordSample(string address, AddressValue value)
+    {
+        var good = value.Quality == Snet.Model.@enum.QualityType.Normal;
+        RecordSample(address, value.AddressExtendParam, good);
+        return good;
+    }
+
+    /// <summary>每次订阅回调只计一次，避免把同一批中的多个点位误算成多次采集。</summary>
+    public void RecordBatch()
+    {
+        Interlocked.Exchange(ref _updated, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        if (_configuredHz > 0) return;
+        var now = Stopwatch.GetTimestamp();
+        var previous = Interlocked.Exchange(ref _previousBatch, now);
+        if (previous != 0 && now > previous)
+            Volatile.Write(ref _observedHz, (double)Stopwatch.Frequency / (now - previous));
+    }
+
+    /// <summary>普通地址直接记录，自动组包只在解包后计数。整包采集失败时使其中所有逻辑点位失效。</summary>
+    /// <param name="address">本次采集回调的地址。</param>
+    /// <param name="parameters">驱动携带的组包映射或自定义扩展参数。</param>
+    /// <param name="good">本次采集质量是否正常。</param>
+    public void RecordSample(string address, object? parameters, bool good)
+    {
+        // 扩展参数既可以是组包列表，也可以是待解析的 JSON 或文件路径。
+        // 成功回调等解包完成再统计，解析失败由宿主对逻辑地址单独记一次坏值。
+        if (good && parameters is not null) return;
+        if (parameters is List<BytesModel> batch)
+        {
+            foreach (var point in batch) RecordPoint(point.Address, false);
+            return;
+        }
+        RecordPoint(address, good);
+    }
+
+    /// <summary>按逻辑地址记录最近一次质量。变化上报时保留其他点位的上次结果，忽略组包临时地址。</summary>
+    /// <param name="address">项目地址名称。</param>
+    /// <param name="good">本次采样或解包是否成功。</param>
+    public void RecordPoint(string address, bool good)
+    {
+        if (address is null) return;
+        // 初始化后键集合固定，消费线程独占写入。直接更新值，避免高频采样重复查表和分配对象。
+        ref var point = ref CollectionsMarshal.GetValueRefOrNullRef(_quality, address);
+        if (System.Runtime.CompilerServices.Unsafe.IsNullRef(ref point)) return;
+        if (point.Valid != good) Interlocked.Add(ref _valid, good ? 1 : -1);
+        point.Valid = good;
+        point.Samples++;
+        if (good) point.Good++;
+
+        // 使用千分比整数比较，恰好处于 99.9%、99% 和 95% 时归入较高档。
+        var scaled = point.Good * 1000;
+        var band = scaled >= point.Samples * 999 ? 0 : scaled >= point.Samples * 990 ? 1
+            : scaled >= point.Samples * 950 ? 2 : 3;
+        if (point.Samples == 1 || point.Band != band)
+        {
+            if (point.Samples == 1) Interlocked.Increment(ref _sampled);
+            else Interlocked.Decrement(ref _bands[point.Band]);
+            Interlocked.Increment(ref _bands[band]);
+            point.Band = band;
+        }
+    }
+
+    /// <summary>驱动报告整批采集失败时，不再展示失败前的有效点位或转发流光。按逻辑点计入本次失败。</summary>
+    public void RecordFailure()
+    {
+        Interlocked.Exchange(ref _updated, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        foreach (var address in _quality.Keys) RecordPoint(address, false);
+    }
+
+    /// <summary>重置所有点位，确保重启后首个坏值也能从“未采集”切换到零有效点。</summary>
+    private void ResetQuality()
+    {
+        foreach (var key in _quality.Keys) _quality[key] = default;
+        Array.Clear(_bands);
+        Volatile.Write(ref _sampled, 0);
+        Interlocked.Exchange(ref _updated, 0);
+        Volatile.Write(ref _valid, 0);
+    }
+
+    /// <summary>旧消费循环退出后清空上次运行的观测值，保留设备及分支布局。</summary>
+    public void Reset()
+    {
+        lock (_infoLock)
+        {
+            _pluginError = null;
+            _abnormalSince = null;
+            _incidents = 0;
+            _lastIncident = 0;
+        }
+        ResetQuality();
+        Interlocked.Exchange(ref _previousBatch, 0);
+        Volatile.Write(ref _observedHz, 0);
+    }
+
+    /// <summary>只输出图谱需要的名称与指标，插件参数、凭据和采集值都留在宿主内。</summary>
+    /// <param name="running">设备当前是否在采集。</param>
+    /// <param name="connections">该设备独占的转发处理器，以配置 GUID 精确关联发送结果。</param>
+    /// <param name="uptime">宿主已统计的采集时长，单位为秒。</param>
+    /// <returns>供 Web 与 WebView2 共用的只读显示快照。首次采样前有效数为空。</returns>
+    public object Snapshot(bool running, ConcurrentDictionary<string, MqHandler> connections, int uptime = 0)
+    {
+        // 先读已采集数量，避免首批采集过程中把未上报的地址判作坏点。
+        var sampled = running ? Volatile.Read(ref _sampled) : 0;
+        // 快照仅传递分类、次数和发生时间，避免向浏览器泄露异常中的连接参数。
+        string? error;
+        int incidents;
+        long lastIncident;
+        lock (_infoLock)
+        {
+            error = running ? _pluginError : null;
+            incidents = running ? _incidents : 0;
+            lastIncident = running ? _lastIncident : 0;
+        }
+        var hz = _configuredHz > 0 ? _configuredHz : Volatile.Read(ref _observedHz);
+        return new
+        {
+            id = Id,
+            name = _name,
+            uptime = running ? uptime : 0,
+            updated = running ? Interlocked.Read(ref _updated) : 0,
+            bands = running ? new[] { Volatile.Read(ref _bands[0]), Volatile.Read(ref _bands[1]),
+                Volatile.Read(ref _bands[2]), Volatile.Read(ref _bands[3]) } : new int[4],
+            plugin = _plugin,
+            points = _quality.Count,
+            sampled,
+            valid = sampled == 0 ? (int?)null : Math.Min(sampled, Volatile.Read(ref _valid)),
+            frequency = running ? Math.Round(hz, 3) : 0,
+            running,
+            pluginFailed = error is not null,
+            reconnecting = error == "重连中",
+            incidents,
+            lastIncident,
+            blocked = _blocked,
+            targets = _targets.Select(target =>
+            {
+                connections.TryGetValue(target.Guid, out var handler);
+                return new
+                {
+                    id = target.Guid,
+                    name = target.Name,
+                    updated = running ? handler?.LastAttempt ?? 0 : 0,
+                    since = running ? handler?.OnlineSince ?? 0 : 0,
+                    delay = running ? handler?.LastDurationMs ?? 0 : 0,
+                    plugin = target.Plugin,
+                    success = running ? handler?.LastSendSucceeded : null,
+                    sent = running ? handler?.SentCount ?? 0 : 0
+                };
+            }).ToArray()
+        };
+    }
+
+    /// <summary>组合两端共用的监控大屏数据。只在打开时使用初始标识，后续选择由各窗口独立维护。</summary>
+    /// <param name="initialId">从设备卡片进入时的采集标识，从控制台工具栏进入时为空。</param>
+    /// <param name="devices">当前控制台内每台采集设备的只读图谱快照。</param>
+    public static object Dashboard(string? initialId, IEnumerable<object> devices)
+        => new { initialId, devices = devices.ToArray() };
+
+    /// <summary>OPC UA 使用采样间隔，轮询驱动使用处理间隔，均以毫秒计。事件驱动和旧配置回退到实测频率。</summary>
+    private static double ReadFrequency(string? parameters)
+    {
+        if (string.IsNullOrWhiteSpace(parameters)) return 0;
+        try
+        {
+            using var document = JsonDocument.Parse(parameters);
+            if (document.RootElement.ValueKind != JsonValueKind.Object) return 0;
+            foreach (var key in new[] { "SamplingInterval", "HandleInterval" })
+            {
+                if (document.RootElement.TryGetProperty(key, out var interval)
+                    && int.TryParse(interval.ToString(), out var milliseconds) && milliseconds > 0)
+                    return 1000d / milliseconds;
+            }
+        }
+        catch (JsonException) { /* 插件允许自定义参数格式，图谱仍可按回调估算。 */ }
+        return 0;
+    }
+
+    /// <summary>按宿主当前语言解析图谱词条，英文与中文统一来自 Core 资源文件。</summary>
+    public static object Labels(Func<string, string> translate) => new
+    {
+        title = translate("设备通信图谱"),
+        topology = translate("设备拓扑"),
+        hint = translate("点击采集设备查看详情"),
+        forwarding = translate("数据转发"),
+        maximize = translate("最大化"),
+        restore = translate("还原"),
+        close = translate("关闭"),
+        overview = translate("运行概览"),
+        collector = translate("采集设备"),
+        target = translate("转发设备"),
+        total = translate("点位总数"),
+        average = translate("平均采集质量"),
+        quality = translate("采集质量"),
+        frequency = translate("采集频率"),
+        rateTrend = translate("转发速率趋势"),
+        recent = translate("最近30分钟"),
+        distribution = translate("采集质量分布"),
+        points = translate("点位数量"),
+        valid = translate("有效点位"),
+        online = translate("在线设备比例"),
+        onlineRate = translate("在线率"),
+        running = translate("运行中"),
+        offline = translate("离线"),
+        warning = translate("告警"),
+        fault = translate("故障"),
+        rank = translate("转发吞吐量排行"),
+        realtime = translate("实时"),
+        alerts = translate("实时告警"),
+        history = translate("告警记录"),
+        ok = translate("暂无告警"),
+        table = translate("设备状态表"),
+        number = translate("序号"),
+        name = translate("设备名称"),
+        type = translate("设备类型"),
+        status = translate("运行状态"),
+        rate = translate("转发速率"),
+        uptime = translate("在线时长"),
+        updated = translate("最近更新时间"),
+        detail = translate("设备详情"),
+        back = translate("返回全部设备"),
+        stopped = translate("已停止"),
+        waiting = translate("等待转发"),
+        connected = translate("已连接"),
+        failed = translate("转发失败"),
+        paused = translate("已暂停"),
+        empty = translate("未配置转发设备"),
+        noDevices = translate("暂无采集设备"),
+        noData = translate("暂无数据"),
+        unknown = translate("未采集"),
+        slow = translate("转发延迟升高"),
+        swing = translate("吞吐波动"),
+        plugin = translate("插件"),
+        recovered = translate("已恢复，耗时"),
+        reconnecting = translate("重连中"),
+        pluginError = translate("插件异常"),
+        incidents = translate("插件异常次数"),
+        bad = translate("采集质量异常"),
+        days = translate("天"),
+        bandHint = translate("本次运行各点位的累计采集成功率"),
+        trendHint = translate("从打开图谱开始记录，最多保留最近30分钟"),
+        rateHint = translate("按成功发送数统计，连接状态取自最近一次发送结果"),
+        count = translate("台")
+    };
+}

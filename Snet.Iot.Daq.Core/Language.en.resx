@@ -1747,4 +1747,187 @@
   <data name="配置已被修改，请重新打开编辑窗口" xml:space="preserve">
     <value>The configuration has changed. Reopen the editor to load the latest values.</value>
   </data>
+  <data name="通信图谱" xml:space="preserve">
+    <value>Communication graph</value>
+  </data>
+  <data name="最大化" xml:space="preserve">
+    <value>Maximize</value>
+  </data>
+  <data name="还原" xml:space="preserve">
+    <value>Restore</value>
+  </data>
+  <data name="点位数量" xml:space="preserve">
+    <value>Points</value>
+  </data>
+  <data name="有效点位" xml:space="preserve">
+    <value>Valid points</value>
+  </data>
+  <data name="采集频率" xml:space="preserve">
+    <value>Frequency</value>
+  </data>
+  <data name="采集质量" xml:space="preserve">
+    <value>Quality</value>
+  </data>
+  <data name="已停止" xml:space="preserve">
+    <value>Stopped</value>
+  </data>
+  <data name="转发失败" xml:space="preserve">
+    <value>Failed</value>
+  </data>
+  <data name="已连接" xml:space="preserve">
+    <value>Connected</value>
+  </data>
+  <data name="等待转发" xml:space="preserve">
+    <value>Waiting</value>
+  </data>
+  <data name="已暂停" xml:space="preserve">
+    <value>Paused</value>
+  </data>
+  <data name="未配置转发设备" xml:space="preserve">
+    <value>No forwarding devices configured</value>
+  </data>
+  <data name="图谱加载失败" xml:space="preserve">
+    <value>Could not load the communication graph</value>
+  </data>
+  <data name="工业通信监控大屏" xml:space="preserve">
+    <value>Industrial Communication Monitor</value>
+  </data>
+  <data name="运行概览" xml:space="preserve">
+    <value>Overview</value>
+  </data>
+  <data name="转发设备" xml:space="preserve">
+    <value>Forwarders</value>
+  </data>
+  <data name="点位总数" xml:space="preserve">
+    <value>Total points</value>
+  </data>
+  <data name="平均采集质量" xml:space="preserve">
+    <value>Avg. quality</value>
+  </data>
+  <data name="采集质量趋势" xml:space="preserve">
+    <value>Quality trend</value>
+  </data>
+  <data name="转发速率趋势" xml:space="preserve">
+    <value>Forwarding rate</value>
+  </data>
+  <data name="最近30分钟" xml:space="preserve">
+    <value>Last 30 min</value>
+  </data>
+  <data name="采集质量分布" xml:space="preserve">
+    <value>Point quality</value>
+  </data>
+  <data name="在线设备比例" xml:space="preserve">
+    <value>Device availability</value>
+  </data>
+  <data name="在线率" xml:space="preserve">
+    <value>Online</value>
+  </data>
+  <data name="运行中" xml:space="preserve">
+    <value>Running</value>
+  </data>
+  <data name="离线" xml:space="preserve">
+    <value>Offline</value>
+  </data>
+  <data name="告警" xml:space="preserve">
+    <value>Warning</value>
+  </data>
+  <data name="故障" xml:space="preserve">
+    <value>Fault</value>
+  </data>
+  <data name="转发吞吐量排行" xml:space="preserve">
+    <value>Throughput ranking</value>
+  </data>
+  <data name="实时" xml:space="preserve">
+    <value>Live</value>
+  </data>
+  <data name="实时告警" xml:space="preserve">
+    <value>Live alerts</value>
+  </data>
+  <data name="暂无告警" xml:space="preserve">
+    <value>No alerts</value>
+  </data>
+  <data name="设备状态表" xml:space="preserve">
+    <value>Device status</value>
+  </data>
+  <data name="设备名称" xml:space="preserve">
+    <value>Device</value>
+  </data>
+  <data name="运行状态" xml:space="preserve">
+    <value>Status</value>
+  </data>
+  <data name="转发速率" xml:space="preserve">
+    <value>Rate</value>
+  </data>
+  <data name="在线时长" xml:space="preserve">
+    <value>Uptime</value>
+  </data>
+  <data name="最近更新时间" xml:space="preserve">
+    <value>Last update</value>
+  </data>
+  <data name="设备详情" xml:space="preserve">
+    <value>Device details</value>
+  </data>
+  <data name="全部设备" xml:space="preserve">
+    <value>All devices</value>
+  </data>
+  <data name="返回全部设备" xml:space="preserve">
+    <value>All devices</value>
+  </data>
+  <data name="暂无采集设备" xml:space="preserve">
+    <value>No collectors</value>
+  </data>
+  <data name="暂无数据" xml:space="preserve">
+    <value>No data</value>
+  </data>
+  <data name="转发延迟升高" xml:space="preserve">
+    <value>High forwarding latency</value>
+  </data>
+  <data name="吞吐波动" xml:space="preserve">
+    <value>Throughput fluctuation</value>
+  </data>
+  <data name="采集质量异常" xml:space="preserve">
+    <value>Abnormal quality</value>
+  </data>
+  <data name="天" xml:space="preserve">
+    <value>d</value>
+  </data>
+  <data name="本次运行各点位的累计采集成功率" xml:space="preserve">
+    <value>Per-point success rate since start</value>
+  </data>
+  <data name="从打开图谱开始记录，最多保留最近30分钟" xml:space="preserve">
+    <value>Recorded while open, up to 30 minutes</value>
+  </data>
+  <data name="按成功发送数统计，连接状态取自最近一次发送结果" xml:space="preserve">
+    <value>Rates count successes. Status reflects the last send</value>
+  </data>
+  <data name="台" xml:space="preserve">
+    <value>devices</value>
+  </data>
+  <data name="设备通信图谱" xml:space="preserve">
+    <value>Device communication</value>
+  </data>
+  <data name="设备拓扑" xml:space="preserve">
+    <value>Topology</value>
+  </data>
+  <data name="点击采集设备查看详情" xml:space="preserve">
+    <value>Select a collector for details</value>
+  </data>
+  <data name="数据转发" xml:space="preserve">
+    <value>Forwarding</value>
+  </data>
+  <data name="告警记录" xml:space="preserve">
+    <value>Alert history</value>
+  </data>
+  <data name="重连中" xml:space="preserve">
+    <value>Reconnecting</value>
+  </data>
+  <data name="插件异常" xml:space="preserve">
+    <value>Plugin error</value>
+  </data>
+  <data name="插件异常次数" xml:space="preserve">
+    <value>Plugin incidents</value>
+  </data>
+  <data name="已恢复，耗时" xml:space="preserve">
+    <value>Recovered in</value>
+  </data>
 </root>

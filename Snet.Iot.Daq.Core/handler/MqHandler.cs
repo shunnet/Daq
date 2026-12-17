@@ -7,6 +7,7 @@ using Snet.Model.@event;
 using Snet.Model.@interface;
 using Snet.Utility;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 
 namespace Snet.Iot.Daq.Core.handler
 {
@@ -219,6 +220,26 @@ namespace Snet.Iot.Daq.Core.handler
             finally { _openGate.Release(); }
         }
 
+        /// <summary>该设备本次连接成功提交给插件的消息总数，供图谱按观察间隔计算实际速率。</summary>
+        public long SentCount => Interlocked.Read(ref _sentCount);
+        private long _sentCount;
+
+        /// <summary>最近一次发送的结果。尚未尝试时为空，连接失败或插件抛出异常时为 false。</summary>
+        public bool? LastSendSucceeded => Volatile.Read(ref _lastSend) switch { 0 => null, 1 => true, _ => false };
+        private int _lastSend;
+        private long _lastAttempt;
+        private long _onlineSince;
+        private long _lastDurationMs;
+
+        /// <summary>最近一次发送完成时间，使用 Unix 毫秒，零表示尚未发送。</summary>
+        internal long LastAttempt => Interlocked.Read(ref _lastAttempt);
+
+        /// <summary>连续发送成功的起始时间，失败时清零。仅依据插件返回值，不主动探测 Broker。</summary>
+        internal long OnlineSince => Interlocked.Read(ref _onlineSince);
+
+        /// <summary>最近一次调用的端到端耗时（毫秒），包含按需连接、序列化和插件发送。</summary>
+        internal long LastDurationMs => Interlocked.Read(ref _lastDurationMs);
+
         /// <summary>
         /// 向指定主题生产单条消息<br/>
         /// 根据地址配置决定是否精简数据，序列化后发送
@@ -230,20 +251,29 @@ namespace Snet.Iot.Daq.Core.handler
         /// <returns>操作结果，包含生产成功/失败状态</returns>
         public async Task<OperateResult> ProduceAsync(string guid, IAddressModel address, AddressValue value, string? deviceSnPrefix = null)
         {
-            //打开
-            (IMq operate, OperateResult result) open = await OpenAsync(guid);
-
-            //状态
-            if (!open.result.Status)
+            var started = Stopwatch.GetTimestamp();
+            var success = false;
+            try
             {
-                return open.result;
+                var open = await OpenAsync(guid);
+                if (!open.result.Status) return open.result;
+
+                string content = SerializeValue(address, value, deviceSnPrefix);
+                var result = await open.operate.ProduceAsync(address.Topic, content, address.EncodingType.GetEncoding());
+                success = result.Status;
+                if (success) Interlocked.Increment(ref _sentCount);
+                return result;
             }
-
-            //传输的内容
-            string content = SerializeValue(address, value, deviceSnPrefix);
-
-            //生产数据
-            return await open.operate.ProduceAsync(address.Topic, content, address.EncodingType.GetEncoding());
+            finally
+            {
+                // 不拦截驱动异常，调用方仍按原有路径记录失败原因。
+                var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                Interlocked.Exchange(ref _lastAttempt, now);
+                Interlocked.Exchange(ref _lastDurationMs, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                if (success) Interlocked.CompareExchange(ref _onlineSince, now, 0);
+                else Interlocked.Exchange(ref _onlineSince, 0);
+                Volatile.Write(ref _lastSend, success ? 1 : -1);
+            }
         }
 
         /// <summary>构造发送快照，只替换消息 SN。原采样对象可能同时被其他订阅者使用，不允许修改。</summary>

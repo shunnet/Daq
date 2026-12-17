@@ -25,26 +25,42 @@
         Margin="5"
         Padding="0"
         ui:ElevationAssist.Elevation="Dp2"
-        ui:GroupBoxAssist.HeaderPadding="7"
+        ui:GroupBoxAssist.HeaderPadding="0"
         Header="{Binding}"
         Style="{StaticResource MaterialDesignCardGroupBox}">
         <GroupBox.HeaderTemplate>
             <DataTemplate>
-                <StackPanel
-                    HorizontalAlignment="Left"
-                    VerticalAlignment="Center"
-                    Orientation="Horizontal">
-                    <ui:PackIcon
-                        HorizontalAlignment="Center"
-                        VerticalAlignment="Center"
-                        Kind="Devices" />
+                <!-- 标题内边距只留在图标左侧，右侧操作的悬浮背景贴合卡片边缘。 -->
+                <Grid Width="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=GroupBox}}" Height="34">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <ui:PackIcon Margin="7,0,0,0" VerticalAlignment="Center" Kind="Devices" />
                     <TextBlock
-                        Margin="5,0,0,0"
-                        HorizontalAlignment="Center"
+                        x:Name="DeviceTitle"
+                        Grid.Column="1"
+                        Margin="5,0,4,0"
                         VerticalAlignment="Center"
                         Text="{Binding DeviceName}"
-                        TextAlignment="Center" />
-                </StackPanel>
+                        TextTrimming="CharacterEllipsis"
+                        ToolTip="{Binding DeviceName}" />
+                    <uis:Button
+                        Grid.Column="2"
+                        Width="40"
+                        Height="Auto"
+                        VerticalAlignment="Stretch"
+                        Padding="0"
+                        ui:ButtonAssist.CornerRadius="0,5,0,0"
+                        Foreground="{Binding Foreground, ElementName=DeviceTitle}"
+                        Style="{StaticResource MaterialDesignFlatSecondaryButton}"
+                        AutomationProperties.Name="{snet:Loc 通信图谱}"
+                        Click="OpenGraph"
+                        ToolTip="{snet:Loc 通信图谱}">
+                        <ui:PackIcon Width="17" Height="17" Kind="Sitemap" />
+                    </uis:Button>
+                </Grid>
             </DataTemplate>
         </GroupBox.HeaderTemplate>
         <Grid>

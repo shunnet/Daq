@@ -34,10 +34,13 @@
 <div class="card console-devices">
     <div class="card-header page-card-header">
         <h1 class="card-title"><i class="bi bi-activity me-2"></i>@T("控制台")</h1>
-        @if (_isAdmin)
-        {
-            <button class="btn btn-sm" @onclick="RefreshAsync"><i class="bi bi-arrow-clockwise"></i>@T("刷新")</button>
-        }
+        <div class="d-flex gap-2">
+            <button class="btn btn-sm" @onclick="() => OpenGraph(null)"><i class="bi bi-diagram-3"></i>@T("通信图谱")</button>
+            @if (_isAdmin)
+            {
+                <button class="btn btn-sm" @onclick="RefreshAsync"><i class="bi bi-arrow-clockwise"></i>@T("刷新")</button>
+            }
+        </div>
     </div>
 
     <div class="device-wall">
@@ -56,10 +59,12 @@
             @foreach (var rt in RuntimeManager.Runtimes)
             {
                 // 设备卡结构对齐 WPF ConsoleDevice.xaml：头=名称 / 采集操作行+分隔线 / 信息六行 / 底部=LED+操作菜单
-                <div class="device-card card">
+                <div @key="rt" class="device-card card">
                     <div class="device-head">
                         <i class="bi bi-hdd-stack"></i>
                         <span class="device-name">@rt.DeviceName</span>
+                        <button class="btn btn-icon device-graph" title="@T("通信图谱")" aria-label="@T("通信图谱")"
+                                @onclick="() => OpenGraph(rt.Guid)"><i class="bi bi-diagram-3"></i></button>
                     </div>
                     @if (_isAdmin)
                     {
@@ -188,6 +193,11 @@
 </div>
 </div>
 
+@if (_graphOpen)
+{
+    <DeviceGraph InitialId="@_initialGraphId" OnClose="() => _graphOpen = false" />
+}
+
 @if (_editServerKind is not null)
 {
     <ModalDialog Title="@T("修改服务配置")" TitleIcon="bi-gear" OnClose="CloseServerConfig">
@@ -206,6 +216,16 @@
 
     <Toast />
 @code {
+    private bool _graphOpen;
+    private string? _initialGraphId;
+
+    /// <summary>只传入首次定位所需的设备标识，后续切换由共享图谱处理，不持有已释放的设备。</summary>
+    private void OpenGraph(string? deviceId)
+    {
+        _initialGraphId = deviceId;
+        _graphOpen = true;
+    }
+
     private double _cpu;
     private double _ramMb;
     private double _totalRamMb;
@@ -231,7 +251,9 @@
     /// <summary>感知更新：快照同步由 DeviceRuntimeManager 订阅 EntityChanged 完成（不依赖本电路在线），这里只负责重渲染</summary>
     private void OnEntityChanged(AppStateService.ChangeKind kind) => InvokeAsync(StateHasChanged);
 
+    /// <summary>重新读取最新拓扑，选中的设备移除时共用视图自动返回总览。</summary>
     private void OnRuntimesChanged() => InvokeAsync(StateHasChanged);
+
     private void OnRuntimeStateChanged(DeviceRuntime rt) => InvokeAsync(StateHasChanged);
     private void OnSample(MonitorSampler.MonitorSample sample)
     {

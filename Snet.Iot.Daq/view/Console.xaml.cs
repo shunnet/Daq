@@ -1,6 +1,7 @@
 ﻿using Snet.Utility;
 using Snet.Windows.Controls.edit;
 using Snet.Windows.Controls.handler;
+using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 
@@ -18,6 +19,12 @@ namespace Snet.Iot.Daq.view
         {
             InitializeComponent();
             new EditHandler(edit, App.EditModels, color: ("#454545", "#FEFEFE"));
+        }
+
+        /// <summary>从控制台工具栏进入全部设备视图，不触发任何设备启停操作。</summary>
+        private void OpenOverview(object sender, RoutedEventArgs e)
+        {
+            if (sender is FrameworkElement button) DeviceGraphWindow.Open(button);
         }
 
         /// <summary>

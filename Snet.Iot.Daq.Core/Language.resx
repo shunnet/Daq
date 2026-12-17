@@ -1747,4 +1747,187 @@
   <data name="配置已被修改，请重新打开编辑窗口" xml:space="preserve">
     <value>配置已被修改，请重新打开编辑窗口</value>
   </data>
+  <data name="通信图谱" xml:space="preserve">
+    <value>通信图谱</value>
+  </data>
+  <data name="最大化" xml:space="preserve">
+    <value>最大化</value>
+  </data>
+  <data name="还原" xml:space="preserve">
+    <value>还原</value>
+  </data>
+  <data name="点位数量" xml:space="preserve">
+    <value>点位数量</value>
+  </data>
+  <data name="有效点位" xml:space="preserve">
+    <value>有效点位</value>
+  </data>
+  <data name="采集频率" xml:space="preserve">
+    <value>采集频率</value>
+  </data>
+  <data name="采集质量" xml:space="preserve">
+    <value>采集质量</value>
+  </data>
+  <data name="已停止" xml:space="preserve">
+    <value>已停止</value>
+  </data>
+  <data name="转发失败" xml:space="preserve">
+    <value>转发失败</value>
+  </data>
+  <data name="已连接" xml:space="preserve">
+    <value>已连接</value>
+  </data>
+  <data name="等待转发" xml:space="preserve">
+    <value>等待转发</value>
+  </data>
+  <data name="已暂停" xml:space="preserve">
+    <value>已暂停</value>
+  </data>
+  <data name="未配置转发设备" xml:space="preserve">
+    <value>未配置转发设备</value>
+  </data>
+  <data name="图谱加载失败" xml:space="preserve">
+    <value>图谱加载失败</value>
+  </data>
+  <data name="工业通信监控大屏" xml:space="preserve">
+    <value>工业通信监控大屏</value>
+  </data>
+  <data name="运行概览" xml:space="preserve">
+    <value>运行概览</value>
+  </data>
+  <data name="转发设备" xml:space="preserve">
+    <value>转发设备</value>
+  </data>
+  <data name="点位总数" xml:space="preserve">
+    <value>点位总数</value>
+  </data>
+  <data name="平均采集质量" xml:space="preserve">
+    <value>平均采集质量</value>
+  </data>
+  <data name="采集质量趋势" xml:space="preserve">
+    <value>采集质量趋势</value>
+  </data>
+  <data name="转发速率趋势" xml:space="preserve">
+    <value>转发速率趋势</value>
+  </data>
+  <data name="最近30分钟" xml:space="preserve">
+    <value>最近30分钟</value>
+  </data>
+  <data name="采集质量分布" xml:space="preserve">
+    <value>采集质量分布</value>
+  </data>
+  <data name="在线设备比例" xml:space="preserve">
+    <value>在线设备比例</value>
+  </data>
+  <data name="在线率" xml:space="preserve">
+    <value>在线率</value>
+  </data>
+  <data name="运行中" xml:space="preserve">
+    <value>运行中</value>
+  </data>
+  <data name="离线" xml:space="preserve">
+    <value>离线</value>
+  </data>
+  <data name="告警" xml:space="preserve">
+    <value>告警</value>
+  </data>
+  <data name="故障" xml:space="preserve">
+    <value>故障</value>
+  </data>
+  <data name="转发吞吐量排行" xml:space="preserve">
+    <value>转发吞吐量排行</value>
+  </data>
+  <data name="实时" xml:space="preserve">
+    <value>实时</value>
+  </data>
+  <data name="实时告警" xml:space="preserve">
+    <value>实时告警</value>
+  </data>
+  <data name="暂无告警" xml:space="preserve">
+    <value>暂无告警</value>
+  </data>
+  <data name="设备状态表" xml:space="preserve">
+    <value>设备状态表</value>
+  </data>
+  <data name="设备名称" xml:space="preserve">
+    <value>设备名称</value>
+  </data>
+  <data name="运行状态" xml:space="preserve">
+    <value>运行状态</value>
+  </data>
+  <data name="转发速率" xml:space="preserve">
+    <value>转发速率</value>
+  </data>
+  <data name="在线时长" xml:space="preserve">
+    <value>在线时长</value>
+  </data>
+  <data name="最近更新时间" xml:space="preserve">
+    <value>最近更新时间</value>
+  </data>
+  <data name="设备详情" xml:space="preserve">
+    <value>设备详情</value>
+  </data>
+  <data name="全部设备" xml:space="preserve">
+    <value>全部设备</value>
+  </data>
+  <data name="返回全部设备" xml:space="preserve">
+    <value>返回全部设备</value>
+  </data>
+  <data name="暂无采集设备" xml:space="preserve">
+    <value>暂无采集设备</value>
+  </data>
+  <data name="暂无数据" xml:space="preserve">
+    <value>暂无数据</value>
+  </data>
+  <data name="转发延迟升高" xml:space="preserve">
+    <value>转发延迟升高</value>
+  </data>
+  <data name="吞吐波动" xml:space="preserve">
+    <value>吞吐波动</value>
+  </data>
+  <data name="采集质量异常" xml:space="preserve">
+    <value>采集质量异常</value>
+  </data>
+  <data name="天" xml:space="preserve">
+    <value>天</value>
+  </data>
+  <data name="本次运行各点位的累计采集成功率" xml:space="preserve">
+    <value>本次运行各点位的累计采集成功率</value>
+  </data>
+  <data name="从打开图谱开始记录，最多保留最近30分钟" xml:space="preserve">
+    <value>从打开图谱开始记录，最多保留最近30分钟</value>
+  </data>
+  <data name="按成功发送数统计，连接状态取自最近一次发送结果" xml:space="preserve">
+    <value>按成功发送数统计，连接状态取自最近一次发送结果</value>
+  </data>
+  <data name="台" xml:space="preserve">
+    <value>台</value>
+  </data>
+  <data name="设备通信图谱" xml:space="preserve">
+    <value>设备通信图谱</value>
+  </data>
+  <data name="设备拓扑" xml:space="preserve">
+    <value>设备拓扑</value>
+  </data>
+  <data name="点击采集设备查看详情" xml:space="preserve">
+    <value>点击采集设备查看详情</value>
+  </data>
+  <data name="数据转发" xml:space="preserve">
+    <value>数据转发</value>
+  </data>
+  <data name="告警记录" xml:space="preserve">
+    <value>告警记录</value>
+  </data>
+  <data name="重连中" xml:space="preserve">
+    <value>重连中</value>
+  </data>
+  <data name="插件异常" xml:space="preserve">
+    <value>插件异常</value>
+  </data>
+  <data name="插件异常次数" xml:space="preserve">
+    <value>插件异常次数</value>
+  </data>
+  <data name="已恢复，耗时" xml:space="preserve">
+    <value>已恢复，耗时</value>
+  </data>
 </root>

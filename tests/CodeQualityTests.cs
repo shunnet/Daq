@@ -407,6 +407,12 @@ public sealed class CodeQualityTests : IDisposable
         await Send(Snet.Model.data.EventInfoResult.CreateSuccessResult("recovered"));
         Assert.True(runtime.LedGreen);
         Assert.Equal("正常", runtime.CollectStatus);
+        await Send(Snet.Model.data.EventInfoResult.CreateFailureResult("[ 重连中 ]"));
+        await Send(Snet.Model.data.EventInfoResult.CreateSuccessResult("普通通知"));
+        Assert.Equal("重连中", runtime.CollectStatus);
+        Assert.True(runtime.LedRed);
+        await Send(Snet.Model.data.EventInfoResult.CreateSuccessResult("重连成功"));
+        Assert.True(runtime.LedGreen);
         var first = runtime.DisposeAsync().AsTask();
         Assert.Same(first, runtime.DisposeAsync().AsTask());
         await first;

@@ -1,5 +1,6 @@
 ﻿using Snet.Core.handler;
 using Snet.Iot.Daq.Core.data;
+using Snet.Iot.Daq.Core.graph;
 using Snet.Iot.Daq.Core.handler;
 using Snet.Model.data;
 using Snet.Opc.ua.service;
@@ -40,6 +41,12 @@ public class DeviceRuntime : IAsyncDisposable
     private string _mqSnPrefix;
     /// <summary>路径与其他设备重合时停止转发，采集和 WebApi 仍由原逻辑管理。</summary>
     private bool _forwardingBlocked;
+    /// <summary>仅在配置切换时替换整张图，保证打开的弹窗始终读取当前设备。</summary>
+    private volatile CommunicationGraph _graph;
+
+    /// <summary>按需取得当前设备的图谱快照，避免将驱动配置和采集值发送到界面。</summary>
+    internal object GraphSnapshot() => _graph.Snapshot(IsRun, _mqHandlers, CollectTimeSeconds);
+
     private string _settingsSignature = "";
     private readonly Action<string> _pushLog;
     private readonly Action<DeviceRuntime> _pushState;
@@ -55,8 +62,6 @@ public class DeviceRuntime : IAsyncDisposable
     private bool _disposed;
     private readonly object _disposalLock = new();
     private Task? _disposalTask;
-    /// <summary>最近状态：0 未报告，1 成功，-1 失败；并发事件用原子交换避免重复推送。</summary>
-    private int _lastResultStatus;
     private Task? _consumeTask;
     private readonly SemaphoreSlim _collectGate = new(1, 1);
     /// <summary>OPC UA 后台注册任务的占位标志（0 空闲 / 1 进行中），保证同一设备同一时刻只有一个注册流程。</summary>
@@ -119,6 +124,7 @@ public class DeviceRuntime : IAsyncDisposable
             _daqConfig = deviceNode.DaqDetails!;
             _deviceNode = deviceNode;
             _addressDatas = ProjectHandlerCore.ToAddressMqDictionary(deviceNode.Details ?? new());
+            _graph = new CommunicationGraph(deviceNode.Name, _daqConfig, _addressDatas, false);
             foreach (var address in _addressDatas.Keys)
                 _addressIndex[address.Address] = address;
             _forwardingPath = deviceNode.GetHierarchyNames();
@@ -165,6 +171,7 @@ public class DeviceRuntime : IAsyncDisposable
             _settingsSignature = signature;
             if (changed)
             {
+                _graph = new CommunicationGraph(deviceNode.Name, _daqConfig, newDict, forwardingBlocked);
                 _addressDatas = newDict;
                 var newIndex = new ConcurrentDictionary<string, IAddressModel>(StringComparer.Ordinal);
                 foreach (var address in newDict.Keys)
@@ -302,11 +309,8 @@ public class DeviceRuntime : IAsyncDisposable
             }
 
             IsRun = true;
-            CollectStatus = "正常";
-            LedGreen = true;
-            LedRed = false;
             _runtime.Start();
-            _pushState(this);
+            RefreshCollectionStatus(force: true);
             // 日志显示实际订阅数（配了 MQ 的地址）；AddressCount 是全量点位，语义不同
             _pushLog(string.Format(T("[{0}] 启动采集成功，地址数 {1}"), DeviceName, _addressDatas.Count));
 
@@ -378,6 +382,7 @@ public class DeviceRuntime : IAsyncDisposable
             catch (Exception ex) { _pushLog($"[{DeviceName}] MQ 释放异常: {ex.Message}"); }
         }
         _mqHandlers.Clear();
+        _graph.Reset();
         if (_bytesHandler is not null)
         {
             try { await _bytesHandler.DisposeAsync(); }
@@ -463,7 +468,6 @@ public class DeviceRuntime : IAsyncDisposable
             CollectStatus = "未采集";
             LedGreen = false;
             LedRed = false;
-            Interlocked.Exchange(ref _lastResultStatus, 0);
             _pushState(this);
             _pushLog(string.Format(T("[{0}] 停止采集"), DeviceName));
         }
@@ -608,7 +612,7 @@ public class DeviceRuntime : IAsyncDisposable
     private async Task OnDataEvent(object? sender, EventDataResult e)
     {
         var channel = _dataChannel;
-        if (channel is null) return;
+        if (channel is null || sender is string id && id != _daqConfig.Guid) return;
         // BUG 修复：原用 _cts?.Token ?? default——StopAsync 先 Cancel/Dispose/_cts=null 再退订事件，
         // 窗口期回调拿到 default(不可取消) 令牌，通道已满且消费循环已退出时会永久阻塞事件回调。
         // 改为捕获本地令牌：已停止（null）直接丢弃事件，绝不阻塞。
@@ -616,6 +620,7 @@ public class DeviceRuntime : IAsyncDisposable
         if (cts is null) return;
         try
         {
+            if (e.Status) _graph.RecordBatch();
             await channel.Writer.WriteAsync(e, cts.Token);
         }
         catch (OperationCanceledException)
@@ -631,7 +636,9 @@ public class DeviceRuntime : IAsyncDisposable
     /// <summary>信息事件（对齐 WPF DqaHandler_OnInfoEventAsync：驱动错误/连接状态经 ResultMsgAsync 显示到信息栏）</summary>
     private Task OnInfoEvent(object? sender, EventInfoResult e)
     {
-        SetResultStatus(e.Status);
+        if (_disposed || sender is string id && id != _daqConfig.Guid) return Task.CompletedTask;
+        _graph.RecordInfo(e);
+        RefreshCollectionStatus();
         if (!string.IsNullOrWhiteSpace(e.Message))
             ThrottledLog(e.Message, "info:" + e.Message);
         return Task.CompletedTask;
@@ -650,7 +657,8 @@ public class DeviceRuntime : IAsyncDisposable
                 // 失败数据事件上报信息栏（对齐 WPF DataSyncChannelDataEventAsync 的 ResultMsgAsync 分支）
                 if (!e.Status)
                 {
-                    SetResultStatus(false);
+                    _graph.RecordFailure();
+                    RefreshCollectionStatus();
                     if (!string.IsNullOrWhiteSpace(e.Message))
                         ThrottledLog(e.Message, "e:" + e.Message);
                     continue;
@@ -669,6 +677,7 @@ public class DeviceRuntime : IAsyncDisposable
                             await ProcessKeysAsync(d, token);
                         break;
                 }
+                RefreshCollectionStatus();
                 // 对齐 WPF ContentStringFormat：yyyy-MM-dd HH:mm:ss
                 UpdateTime = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
                 // 状态推送节流：数据高频时 500ms 最多推一次（运行时间由控制台 1s 监控采样渲染兜底）
@@ -712,18 +721,14 @@ public class DeviceRuntime : IAsyncDisposable
                 //地址的值
                 AddressValue addressValue = kv.Value;
 
-                // 数据质量异常先上报（不依赖地址是否在索引中）
-                if (kv.Value.Quality != QualityType.Normal)
+                if (!_graph.RecordSample(kv.Key, addressValue))
                 {
-                    SetResultStatus(false);
                     ThrottledLog($"{DeviceHierarchy}, {addressValue.AddressName} - {kv.Value.Message}", "q:" + kv.Key);
                     continue;
                 }
 
                 if (!Volatile.Read(ref _addressIndex).TryGetValue(kv.Key, out var addressModel) ||
                     !_addressDatas.TryGetValue(addressModel, out var pluginConfigs))
-                    continue;
-                if (_forwardingBlocked)
                     continue;
 
                 // 字节处理模型：缓存命中且参数来源未变才复用；组包移除(参数为空)时清除缓存
@@ -732,6 +737,7 @@ public class DeviceRuntime : IAsyncDisposable
                 // 参数存在但解析失败：该地址配置了字节解析但无法获得模型，提示后丢弃，避免每周期刷屏
                 if (bm == null && addressValue.AddressExtendParam != null)
                 {
+                    _graph.RecordPoint(kv.Key, false);
                     if (_failedBytesModels.TryAdd(addressValue.AddressName, 0))
                         ThrottledLog($"{DeviceHierarchy}, {addressValue.AddressName} - {T("扩展参数不正确")}", "bm:" + addressValue.AddressName);
                     continue;
@@ -740,6 +746,7 @@ public class DeviceRuntime : IAsyncDisposable
                 // 无字节模型，直接转发
                 if (bm == null)
                 {
+                    if (_forwardingBlocked) continue;
                     if (_cts is null)
                         return;
                     foreach (var mqConfig in pluginConfigs)
@@ -751,7 +758,6 @@ public class DeviceRuntime : IAsyncDisposable
                             _mqHandlers[mqConfig.Guid] = mq;
                         }
                         var result = await mq.ProduceAsync(mqConfig.Guid, addressModel, addressValue, _mqSnPrefix);
-                        SetResultStatus(result.Status);
                         if (!result.Status)
                             ThrottledLog(string.Format(T("MQ 转发失败 {0}: {1}"), addressModel.Address, result.Message), addressModel.Address);
                     }
@@ -821,6 +827,7 @@ public class DeviceRuntime : IAsyncDisposable
 
         if (addressValue.ResultValue is null)
         {
+            _graph.RecordSample(addressValue.AddressName, bm, false);
             ThrottledLog($"{DeviceHierarchy}, {addressValue.AddressName} - {T("扩展参数不正确")}", "t:" + addressValue.AddressName);
             return;
         }
@@ -828,13 +835,16 @@ public class DeviceRuntime : IAsyncDisposable
         OperateResult result = await _bytesHandler.TransformAsync(addressValue.ResultValue.GetSource<byte[]>(), addressValue.Time, bm, isStringReverseByteWord: _daqConfig.AutoPack?.IsStringReverseByteWord ?? false);
         if (!result.GetDetails(out ConcurrentDictionary<string, AddressValue>? res) || res is null)
         {
-            SetResultStatus(false);
+            _graph.RecordSample(addressValue.AddressName, bm, false);
             ThrottledLog($"{DeviceHierarchy}, {addressValue.AddressName} - {string.Format(T("解包失败：{0}"), result.Message)}", "t:" + addressValue.AddressName);
             return;
         }
 
         foreach (var item in res)
         {
+            _graph.RecordPoint(item.Key, item.Value.Quality == QualityType.Normal);
+            // 路径冲突时仍需显示解包质量，但不得继续转发。
+            if (_forwardingBlocked) continue;
             // 以原始地址名重新查索引与 MQ 配置，避免整批数据共用批次首地址的配置
             Volatile.Read(ref _addressIndex).TryGetValue(item.Key, out var sourceModel);
             _addressDatas.TryGetValue(sourceModel ?? addressModel, out var sourcePlugins);
@@ -862,7 +872,6 @@ public class DeviceRuntime : IAsyncDisposable
                     _mqHandlers[mqConfig.Guid] = mq;
                 }
                 var mqResult = await mq.ProduceAsync(mqConfig.Guid, newModel, item.Value, _mqSnPrefix);
-                SetResultStatus(mqResult.Status);
                 if (!mqResult.Status)
                     ThrottledLog(string.Format(T("MQ 转发失败 {0}: {1}"), item.Key, mqResult.Message), item.Key);
             }
@@ -979,17 +988,19 @@ public class DeviceRuntime : IAsyncDisposable
         GC.SuppressFinalize(this);
     }
 
-    /// <summary>按事件结果更新与 WPF 相同的正常/异常状态，仅在结果翻转时推送界面。</summary>
-    /// <param name="success">本次驱动或转发结果是否成功。</param>
-    private void SetResultStatus(bool success)
+    /// <summary>按整批点位与插件状态刷新采集灯。MQ 结果由转发设备独立显示。</summary>
+    /// <param name="force">首次启动即使状态相同，也需推送启停按钮的变化。</param>
+    private void RefreshCollectionStatus(bool force = false)
     {
         if (_disposed) return;
-        var status = success ? 1 : -1;
-        if (Interlocked.Exchange(ref _lastResultStatus, status) == status) return;
-        LedGreen = success;
-        LedRed = !success;
-        CollectStatus = success ? "正常" : "异常";
+        var status = _graph.ObserveStatus(out var recovery);
+        if (!force && CollectStatus == status && recovery is null) return;
+        CollectStatus = status;
+        LedGreen = status == "正常";
+        LedRed = status is "异常" or "重连中" or "告警";
         _pushState(this);
+        if (recovery is TimeSpan elapsed)
+            _pushLog(CommunicationGraph.RecoveryMessage(DeviceHierarchy, T("已恢复，耗时"), elapsed));
     }
     #endregion
 }

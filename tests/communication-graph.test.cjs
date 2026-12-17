@@ -1,0 +1,175 @@
+// node --test tests/communication-graph.test.cjs
+// 在独立上下文执行两端共用的离线模块，不安装浏览器依赖，也不向生产脚本增加测试接口。
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const source = fs.readFileSync(path.join(__dirname, '../Snet.Iot.Daq.Core/graph/communication.js'), 'utf8');
+const { sample, record, buildMap, topologyLayout, connections } = vm.runInNewContext(source.replace(/^export /gm, '') + '\n({ sample, record, buildMap, topologyLayout, connections })');
+const t = { plugin: '插件', quality: '采集质量', forwarding: '数据转发', warning: '告警', failed: '转发失败', slow: '转发延迟升高', swing: '吞吐波动', bad: '采集质量异常' };
+
+// 为每次调用创建独立快照，模拟宿主传入 JSON 后的对象生命周期。
+function device(id, sent, success = true, delay = 1) {
+    return {
+        id, name: '同名设备', running: true, valid: 1000, sampled: 1000, points: 1000,
+        targets: [{ id: 'mq', name: 'MQTT', sent, success, updated: 1000, since: 1000, delay }]
+    };
+}
+
+// 使用可控时钟模拟每秒刷新。设备顺序、启停或集合变化均以本帧为准。
+function session() {
+    const history = { series: [], windows: new Map(), active: new Map(), alerts: [], t };
+    let previous = new Map();
+    let now = 0;
+    function tick(...devices) {
+        const frame = sample(devices, previous, 1, now += 1000, t);
+        record(history, frame);
+        previous = new Map(devices.map(d => [d.id, d]));
+        return frame;
+    }
+    return { tick, history };
+}
+
+test('共用目标只显示一次，按来源分别算速率，重排、计数回退或移除时不串数据', () => {
+    const { tick, history } = session();
+    assert.equal(tick(device('a', 10), device('b', 50)).targets[0].rate, null);
+    const frame = tick(device('b', 60), device('a', 15));
+    assert.equal(frame.targets.length, 1);
+    assert.equal(frame.targets[0].rate, 15);
+    assert.equal(frame.devices[0].targets[0].rate, 10);
+    assert.equal(frame.devices[1].targets[0].rate, 5);
+    assert.equal(frame.average, 100);
+    assert.equal(tick(device('b', 1)).targets[0].rate, null);
+    assert.equal(tick().targets.length, 0);
+    assert.equal(history.windows.size, 0);
+    assert.equal(history.alerts.length, 0);
+});
+
+test('任一发送失败可见，持续异常不重复，恢复后可再次告警，最多保留十条', () => {
+    const { tick, history } = session();
+    for (let i = 0; i < 5; i++) {
+        const frame = tick(device('a', 0, false), device('b', i));
+        assert.equal(frame.targets[0].status, t.failed);
+        assert.equal(frame.devices[0].targets[0].live, false);
+        assert.equal(frame.devices[1].targets[0].live, true);
+    }
+    assert.equal(history.alerts.length, 1);
+    assert.equal(history.active.size, 1);
+    assert.equal([...history.active.values()][0].now, history.alerts[0].now);
+    tick(device('a', 1));
+    assert.equal(history.active.size, 0);
+    assert.equal(history.alerts.length, 2);
+    assert.equal(history.alerts[0].message, t.forwarding);
+    assert.equal(history.alerts[0].elapsed, 5);
+    assert.equal(history.alerts[0].severity, 0);
+    for (let i = 1; i <= 15; i++) {
+        tick(device('a', i));
+        tick(device('a', i, true, 1000));
+    }
+    assert.equal(history.alerts.length, 10);
+    assert.equal(history.alerts[0].message, t.slow);
+    assert.equal(history.alerts[0].severity, 3);
+});
+
+test('吞吐波动使用两个观测窗口，趋势滚动保留半小时，未采集点不触发异常', () => {
+    const { tick, history } = session();
+    for (let i = 0; i < 1850; i++) tick(device('a', i * 20));
+    assert.ok(history.series.length <= 181);
+    assert.equal(history.alerts.length, 0);
+    for (let i = 0; i < 5; i++) tick(device('a', 37000));
+    assert.equal(history.alerts[0].message, t.swing);
+    assert.equal(history.alerts[0].severity, 2);
+    const pending = { ...device('b', 0), sampled: 0, valid: null };
+    assert.equal(tick(pending).average, null);
+    assert.equal(tick({ ...pending, sampled: 1, valid: 1 }).average, 100);
+    assert.equal(tick({ ...pending, sampled: 1, valid: 0 }).average, 0);
+    assert.equal(history.alerts[0].message, t.bad);
+});
+
+test('立体链路以画布中心对齐，单目标使用大机架，多目标可滚动', () => {
+    for (const count of [0, 1, 2, 4, 12]) {
+        const d = device('a', 1);
+        d.targets = Array.from({ length: count }, (_, i) => ({ ...d.targets[0], id: String(i) }));
+        const box = { scrollWidth: 1050, clientWidth: 1050, clientHeight: 338, scrollHeight: Math.max(338, count * 84) };
+        const layout = topologyLayout(1, count);
+        buildMap(box, [d], d.targets, true, t);
+
+        assert.equal(layout.sourceX, layout.width - layout.targetX);
+        assert.equal(layout.sourceY(0), layout.height / 2);
+        if (count) assert.equal(layout.targetY(0), layout.height - layout.targetY(count - 1));
+        assert.equal(layout.pair, count === 1);
+        assert.equal(box.scrollTop, (box.scrollHeight - box.clientHeight) / 2);
+        assert.equal(box.innerHTML.match(/href="#plc"/g)?.length, 1);
+        assert.equal(box.innerHTML.match(/href="#rack"/g)?.length ?? 0, count);
+        assert.equal(box.innerHTML.match(/class="pulse"/g)?.length ?? 0, count);
+        // 主机始终保留扫描层，单目标才装配立体投影，紧凑机架不重复创建动画。
+        assert.equal(box.innerHTML.match(/class="scan"/g)?.length, 1);
+        assert.equal(box.innerHTML.match(/class="orbit"/g)?.length ?? 0, count === 1 ? 1 : 0);
+    }
+});
+
+test('多台采集设备共用一台转发机架，名称作为文本显示', () => {
+    const sources = [device('a', 2), device('b', 3)];
+    sources[0].name = '<b>opc</b>';
+    const box = { scrollWidth: 1050, clientWidth: 1050 };
+    buildMap(box, sources, sources[0].targets, false, t);
+    assert.equal(box.innerHTML.match(/href="#plc"/g).length, 2);
+    assert.equal(box.innerHTML.match(/href="#rack"/g).length, 1);
+    assert.equal(box.innerHTML.match(/role="button"/g).length, 2);
+    assert.doesNotMatch(box.innerHTML, /class="fx"/);
+    // 两台设备可以共用同一个目标，光脉冲只能沿各自的路径流动。
+    assert.match(box.innerHTML, /id="route-0-0"/);
+    assert.match(box.innerHTML, /id="route-1-0"/);
+    assert.equal(box.innerHTML.match(/class="pulse"/g).length, 2);
+    assert.doesNotMatch(box.innerHTML, /<b>opc/);
+    assert.match(box.innerHTML, /&lt;b&gt;opc/);
+});
+
+test('重连仅停用对应分支，独立统计插件异常和单个坏点，恢复后再按点位判定', () => {
+    const { tick, history } = session();
+    Object.assign(t, { reconnecting: '重连中', pluginError: '插件异常', running: '运行中' });
+    const pair = (n, failed) => tick({ ...device('a', n * 28), name: 'opc' },
+        { ...device('b', n * 26), name: 'opc2', valid: 999, pluginFailed: failed, reconnecting: failed });
+    pair(1, false);
+    const normal = pair(2, false);
+    assert.equal(normal.targets[0].rate, 54);
+    assert.equal(connections(normal.targets[0].edges, false).title, 'opc · 28 msg/s\nopc2 · 26 msg/s');
+    assert.equal(connections(normal.devices[1].targets, true).text, 'MQTT');
+    const failed = pair(3, true);
+    assert.equal(failed.devices[1].status, t.reconnecting);
+    assert.equal(failed.devices[1].quality, 99.9);
+    assert.equal(failed.devices[1].targets[0].live, false);
+    assert.equal(failed.targets[0].rate, 28);
+    assert.equal(failed.targets[0].state, 0);
+    pair(4, true);
+    assert.equal(history.active.size, 2);
+    assert.equal(history.alerts.length, 2);
+    assert.equal(pair(5, false).devices[1].status, t.warning);
+    assert.equal(history.active.size, 1);
+    assert.equal(tick(device('b', 156)).devices[0].status, t.running);
+    assert.equal(history.active.size, 0);
+});
+
+test('重连与质量分别恢复，告警降级不重置持续时间，重复正常帧不追加日志', () => {
+    const { tick, history } = session();
+    const point = (valid, pluginFailed) => ({ ...device('opc', 0), valid, pluginFailed, reconnecting: pluginFailed });
+    tick(point(0, true));
+    tick(point(0, true));
+    tick(point(1, false));
+    assert.equal(history.active.size, 1);
+    assert.equal(history.alerts.find(e => e.severity === 0).elapsed, 2);
+    tick(point(1000, false));
+    tick(point(1000, false));
+    assert.deepEqual(history.alerts.filter(e => e.severity === 0).map(e => e.elapsed), [3, 2]);
+    assert.equal(history.active.size, 0);
+});
+
+test('停机、删除或更换同名来源不会产生恢复记录', () => {
+    for (const next of [[], [device('b', 1)], [{ ...device('a', 0), running: false }]]) {
+        const { tick, history } = session();
+        tick({ ...device('a', 0, false), valid: 0 });
+        tick(...next);
+        assert.equal(history.alerts.some(e => e.severity === 0), false);
+    }
+});

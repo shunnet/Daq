@@ -1,5 +1,6 @@
 ﻿using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Snet.Iot.Daq.Core.graph;
 using Snet.Iot.Daq.Web.Components;
 using Snet.Iot.Daq.Web.Services;
 using System.Security.Claims;
@@ -143,6 +144,10 @@ app.UseRateLimiter();
 app.UseAntiforgery();
 
 app.MapStaticAssets();
+
+// 与 WPF 读取同一内嵌模块，发布与开发环境均不依赖磁盘上的脚本副本。
+app.MapGet("/js/communication.js", () => Results.Stream(CommunicationGraph.OpenScript(), "text/javascript; charset=utf-8"))
+    .RequireAuthorization();
 
 // 登录/退出走服务端 endpoint：Blazor circuit 内无 HttpContext，Cookie 操作必须在请求管道中完成。
 // 登录与改密表单均校验防伪令牌。

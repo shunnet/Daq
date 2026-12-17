@@ -56,6 +56,16 @@
                     VerticalAlignment="Top"
                     Orientation="Horizontal">
 
+                    <!-- 总览和设备卡片使用同一个窗口，入口仅决定首次显示的设备范围。 -->
+                    <uis:Button
+                        Padding="10,0"
+                        Click="OpenOverview"
+                        Style="{StaticResource MaterialDesignFlatSecondaryButton}">
+                        <StackPanel Orientation="Horizontal">
+                            <ui:PackIcon Margin="0,0,8,0" VerticalAlignment="Center" Kind="Sitemap" />
+                            <TextBlock VerticalAlignment="Center" Text="{snet:Loc 通信图谱}" />
+                        </StackPanel>
+                    </uis:Button>
                     <ui:PopupBox Padding="0" PlacementMode="BottomAndAlignCentres">
                         <StackPanel>
                             <Button Command="{Binding MqttServerStart}" Style="{StaticResource MaterialDesignFlatSecondaryButton}">
