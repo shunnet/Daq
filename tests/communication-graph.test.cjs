@@ -120,13 +120,13 @@ test('立体链路以画布中心对齐，单目标使用大机架，多目标�
         assert.equal(box.innerHTML.match(/class="pulse"/g)?.length ?? 0, count);
         // 每台设备保留独立状态，只有一对一拓扑在中央展示速率和有效点位。
         const compact = count === 1 ? 0 : count;
-        assert.equal(box.innerHTML.match(/class="node-mark"/g)?.length ?? 0, compact);
+        assert.equal(box.innerHTML.match(/class="rate-bars"/g)?.length ?? 0, compact);
         assert.equal(box.innerHTML.match(/class="node-status"/g)?.length ?? 0, count + 1);
         assert.equal(box.innerHTML.includes('class="transfer-info"'), count === 1);
         assert.equal(box.innerHTML.match(/class="machine-role"/g).length, count === 1 ? 2 : 1);
-        // 主机始终保留扫描层，单目标才装配立体投影，紧凑机架不重复创建动画。
+        // 主机始终保留扫描层，每个机架复用一套投影，只有紧凑机架显示速率柱。
         assert.equal(box.innerHTML.match(/class="scan"/g)?.length, 1);
-        assert.equal(box.innerHTML.match(/class="orbit"/g)?.length ?? 0, count === 1 ? 1 : 0);
+        assert.equal(box.innerHTML.match(/class="orbit"/g)?.length ?? 0, count);
     }
 });
 
@@ -138,9 +138,10 @@ test('多台采集设备共用一台转发机架，名称作为文本显示', ()
     assert.equal(box.innerHTML.match(/href="#plc"/g).length, 2);
     assert.equal(box.innerHTML.match(/href="#rack"/g).length, 1);
     assert.equal(box.innerHTML.match(/role="button"/g).length, 2);
-    assert.equal(box.innerHTML.match(/class="node-mark"/g).length, 3);
+    assert.equal(box.innerHTML.match(/class="node-mark"/g).length, 2);
     assert.equal(box.innerHTML.match(/class="node-status"/g).length, 3);
-    assert.doesNotMatch(box.innerHTML, /class="fx"/);
+    assert.equal(box.innerHTML.match(/class="orbit"/g).length, 1);
+    assert.equal(box.innerHTML.match(/class="rate-bars"/g).length, 1);
     // 两台设备可以共用同一个目标，光脉冲只能沿各自的路径流动。
     assert.match(box.innerHTML, /id="route-0-0"/);
     assert.match(box.innerHTML, /id="route-1-0"/);

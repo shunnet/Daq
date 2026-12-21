@@ -80,14 +80,14 @@ h2 button:last-child,.hint,h2 b{margin-left:auto}
 /* 设备节点优先保留完整状态，长名称由浏览器省略，悬浮可查看全名。 */
 .node-heading{display:flex;align-items:center;gap:8px;height:28px;pointer-events:none}
 .node-heading .name{font-size:20px;font-weight:600}
-.node-status{flex:none;padding:2px 7px;border-radius:6px;font:600 13px/19px "Segoe UI","Microsoft YaHei UI",sans-serif;
+.node-status{display:flex;align-items:center;gap:4px;flex:none;padding:2px 7px;border-radius:6px;font:600 13px/19px "Segoe UI","Microsoft YaHei UI",sans-serif;
     color:var(--state);background:color-mix(in srgb,currentColor 11%,transparent)}
 /* 大图名称和状态居中排列，优先保留完整状态。中央读数为流光预留通道。 */
 .machine-info,.transfer-info{display:flex;flex-direction:column;align-items:center;justify-content:space-between;height:100%;
     pointer-events:none;font-size:17px;color:var(--dim)}
 .machine-info .node-heading{height:36px;max-width:100%;gap:12px;color:var(--text)}
 .machine-info .name{font-size:26px}
-.machine-info .node-status{display:flex;align-items:center;gap:6px;font-size:16px;padding:5px 10px;border-radius:9px}
+.machine-info .node-status{gap:6px;font-size:16px;padding:5px 10px;border-radius:9px}
 .machine-role,.transfer-info>div{display:flex;align-items:center;gap:8px}
 .machine-role .icon,.transfer-info .icon{width:21px;height:21px;color:var(--cyan)}
 .source .machine-role .icon{color:var(--green)}
@@ -95,16 +95,23 @@ h2 button:last-child,.hint,h2 b{margin-left:auto}
 .transfer-info .throughput{align-items:baseline;font-size:18px;margin-bottom:56px}
 .transfer-info .valid{color:var(--text);font-weight:600}
 .node-mark{color:var(--state);pointer-events:none}
+/* 小机架的柱形仅指示转发活动，实际速率以旁边的读数为准。 */
+.rate-bars{fill:var(--dim)}
+.rate-bars rect{transform:scaleY(.2)}
+.energized .rate-bars,.energized .rate-number{fill:var(--cyan)}
+.rate-number{font-size:22px;font-weight:600}
 .fx{display:none}
 @media(prefers-reduced-motion:no-preference){
-    /* 只对活动的大图设备启用动效。小图复用静态模型，避免节点越多动画负担越重。 */
+    /* 仅有实际流量时才启动小机架的投影和速率柱，避免空闲时误示传输。 */
+    .energized .rate-bars rect{animation:level 1s ease-in-out infinite alternate}
     .energized .fx{display:inline}
-    .scan{animation:sweep 2.8s ease-in-out infinite}
-    .orbit{animation:rotate 4s linear infinite}
-    .hologram{animation:hoverCube 3.2s ease-in-out infinite}
-    .packet{animation:send 2.4s ease-in-out infinite}
-    .rail{animation:travel 3.6s linear infinite}
+    .energized .scan{animation:sweep 2.8s ease-in-out infinite}
+    .energized .orbit{animation:rotate 4s linear infinite}
+    .energized .hologram{animation:hoverCube 3.2s ease-in-out infinite}
+    .energized .packet{animation:send 2.4s ease-in-out infinite}
+    .energized .rail{animation:travel 3.6s linear infinite}
 }
+@keyframes level{from{transform:scaleY(.22)}to{transform:scaleY(1)}}
 @keyframes sweep{
     0%,100%{transform:translateY(0);opacity:0}
     12%,81%{opacity:1}
@@ -805,34 +812,47 @@ function topologyLayout(sourceCount, targetCount) {
 // 与 stateColors 顺序一致，分别用对勾、横线、感叹号和叉号区分状态，避免仅依赖颜色。
 const stateMarks = ['M-5 0l3 3 7-7', 'M-4 0h8', 'M0-5v6M0 5v.1', 'M-4-4l8 8M4-4l-8 8'];
 
+// 组装拓扑时复用两种设备的动效模板，避免逐个机架重复拼接相同路径。
+const collectorEffects = activity(true);
+const forwarderEffects = activity(false);
+
+// 五根柱形以各自的中心线伸缩。模板只生成一次，采样更新时仅替换读数。
+const compactRate = `<g class="rate-bars" transform="translate(-24 15)" aria-hidden="true">
+    ${[0, 3, 1, 4, 2].map((phase, i) =>
+        `<rect x="${i * 5}" y="-9" width="3" height="18" rx="1.5" style="animation-delay:-${phase * .32}s"/>`).join('')}
+</g><text class="rate-reading" x="7" y="22" font-size="15" fill="var(--dim)"><tspan class="rate-number"></tspan><tspan> msg/s</tspan></text>`;
+
 // 设备只有一条链路时展示大图，分支较多时复用同一机架图元和紧凑的状态标签。
 function machine(device, x, y, index, source, large, single, t) {
     const clickable = source && !single;
     const role = clickable ? `role="button" tabindex="0" data-device="${index}" aria-label="${escape(device.name)}"` : '';
     const model = source ? '#plc' : '#rack';
-    // 大图把状态符号放进标签，紧凑节点仍贴在机架右下方，两者共用状态映射。
+    // 紧凑采集端保留原有角标，转发端把状态符号并入标签，为机架投影留出空间。
+    const cornerMark = source && !large;
     const symbol = `<path class="status-symbol" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>`;
     const heading = `<div xmlns="http://www.w3.org/1999/xhtml" class="node-heading">
         <span class="name clip"></span><span class="node-status">
-            ${large ? `<svg width="17" height="17" viewBox="-12 -12 24 24" aria-hidden="true">
+            ${!cornerMark ? `<svg width="17" height="17" viewBox="-12 -12 24 24" aria-hidden="true">
                 <circle r="10" fill="none" stroke="currentColor" stroke-width="1.6"/>${symbol}</svg>` : ''}
             <span class="status-label"></span>
         </span>
     </div>`;
     const body = large
-        ? `<g class="hardware" transform="translate(0 7)"><use href="${model}"/>${activity(source)}</g>
+        ? `<g class="hardware" transform="translate(0 7)"><use href="${model}"/>${source ? collectorEffects : forwarderEffects}</g>
             <foreignObject x="-158" y="88" width="316" height="61">
                 <div xmlns="http://www.w3.org/1999/xhtml" class="machine-info">
                     ${heading}<div class="machine-role">${icon(source ? 'chip' : 'send')}${source ? t.collector : t.target}</div>
                 </div>
             </foreignObject>`
-        : `<use class="hardware" href="${model}" transform="translate(-82 10) scale(.30)"/>
-            <g class="node-mark" transform="translate(-54 28)" aria-hidden="true">
+        : `<g class="hardware" transform="translate(-82 ${source ? 10 : 7}) scale(.30)">
+                <use href="${model}"/>${source ? '' : forwarderEffects}
+            </g>
+            <foreignObject x="-24" y="${source ? -27 : -29}" width="155" height="28">${heading}</foreignObject>
+            ${source ? `<g class="node-mark" transform="translate(-54 28)" aria-hidden="true">
                 <circle r="11" fill="var(--panel)" stroke="var(--panel)" stroke-width="3"/>
                 <circle r="11" fill="currentColor" fill-opacity=".18"/>${symbol}
             </g>
-            <foreignObject x="-24" y="-27" width="155" height="28">${heading}</foreignObject>
-            <text class="value" x="-24" y="21" font-size="16" fill="var(--dim)"></text>`;
+            <text class="value" x="-24" y="21" font-size="16" fill="var(--dim)"></text>` : compactRate}`;
     const w = large ? 166 : 138, h = large ? 152 : 41;
     return `<g class="${source ? 'source' : 'destination'}${clickable ? ' node' : ''}" transform="translate(${x} ${y})"
         text-anchor="${large ? 'middle' : 'start'}" ${role}>
@@ -945,7 +965,18 @@ function refreshMap(box, sources, targets, t) {
             g.style.setProperty('--state', stateColors[device.state]);
             g.querySelector('.status-symbol').setAttribute('d', stateMarks[device.state]);
         }
-        g.classList.toggle('energized', device.state === 0);
+        const reading = g.querySelector('.rate-reading');
+        const active = device.state === 0 && (!reading || device.rate > 0);
+        g.classList.toggle('energized', active);
+        if (reading) {
+            const number = reading.firstElementChild;
+            const text = rateValue(device.rate);
+            if (number.textContent !== text) {
+                setText(number, text);
+                reading.lastElementChild.style.display = device.rate == null ? 'none' : '';
+                fit(reading, 124);
+            }
+        }
         setText(g.querySelector('.name'), device.name);
         setText(g.querySelector('.status-label'), device.status);
         setText(g.querySelector('title'), [device.name, device.plugin, device.status, value].filter(Boolean).join(' · '));
