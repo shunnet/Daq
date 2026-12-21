@@ -77,6 +77,12 @@ h2 button:last-child,.hint,h2 b{margin-left:auto}
 [data-state="2"]{--signal:#ffbe47}
 [data-state="3"]{--signal:#ff6378}
 .hardware{color:var(--signal);pointer-events:none}
+/* 紧凑节点优先保留完整状态，长名称由浏览器省略，悬浮可查看全名。 */
+.node-heading{display:flex;align-items:center;gap:8px;height:28px;pointer-events:none}
+.node-heading .name{font-size:20px;font-weight:600}
+.node-status{flex:none;padding:2px 7px;border-radius:6px;font:600 13px/19px "Segoe UI","Microsoft YaHei UI",sans-serif;
+    color:var(--state);background:color-mix(in srgb,currentColor 11%,transparent)}
+.node-mark{color:var(--state);pointer-events:none}
 .fx{display:none}
 @media(prefers-reduced-motion:no-preference){
     /* 只对活动的大图设备启用动效。小图复用静态模型，避免节点越多动画负担越重。 */
@@ -769,6 +775,9 @@ function topologyLayout(sourceCount, targetCount) {
     };
 }
 
+// 与 stateColors 顺序一致，分别用对勾、横线、感叹号和叉号区分状态，避免仅依赖颜色。
+const stateMarks = ['M-5 0l3 3 7-7', 'M-4 0h8', 'M0-5v6M0 5v.1', 'M-4-4l8 8M4-4l-8 8'];
+
 // 设备只有一条链路时展示大图，分支较多时复用同一机架图元和紧凑的状态标签。
 function machine(device, x, y, index, source, large, single) {
     const clickable = source && !single;
@@ -777,11 +786,19 @@ function machine(device, x, y, index, source, large, single) {
     const body = large
         ? `<g class="hardware" transform="translate(0 7)"><use href="${model}"/>${activity(source)}</g>
             <text class="name" y="111" font-size="26" font-weight="600"></text>
-            <text class="badge" y="141" font-size="17"></text>`
+            <text class="badge" fill="var(--state)" y="141" font-size="17"></text>`
         : `<use class="hardware" href="${model}" transform="translate(-82 10) scale(.30)"/>
-            <circle class="lamp" cx="110" cy="-12" r="5"/>
-            <text class="name" x="-22" y="-6" font-size="21" font-weight="600"></text>
-            <text class="value" x="-22" y="21" font-size="16" fill="var(--dim)"></text>`;
+            <g class="node-mark" transform="translate(-54 28)" aria-hidden="true">
+                <circle r="11" fill="var(--panel)" stroke="var(--panel)" stroke-width="3"/>
+                <circle r="11" fill="currentColor" fill-opacity=".18"/>
+                <path fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+            </g>
+            <foreignObject x="-24" y="-27" width="155" height="28">
+                <div xmlns="http://www.w3.org/1999/xhtml" class="node-heading">
+                    <span class="name clip"></span><span class="node-status"></span>
+                </div>
+            </foreignObject>
+            <text class="value" x="-24" y="21" font-size="16" fill="var(--dim)"></text>`;
     const w = large ? 166 : 138, h = large ? 152 : 41;
     return `<g class="${source ? 'source' : 'destination'}${clickable ? ' node' : ''}" transform="translate(${x} ${y})"
         text-anchor="${large ? 'middle' : 'start'}" ${role}>
@@ -859,7 +876,7 @@ function buildMap(box, sources, targets, single, t) {
     box.scrollLeft = Math.max(0, (box.scrollWidth - box.clientWidth) / 2);
 }
 
-// 限制 SVG 文本占用宽度，避免长设备名覆盖状态灯。
+// 限制 SVG 文本占用宽度，避免大图设备名称和指标超出节点。
 function fit(node, width) {
     node.removeAttribute('textLength');
     if (node.getComputedTextLength() > width) {
@@ -880,25 +897,28 @@ function refreshMap(box, sources, targets, t) {
     const valid = box.querySelector('.valid');
     if (speed) setText(speed, rate(targets[0].rate), 310);
     if (valid) setText(valid, `${t.valid}  ${num(sources[0].valid)} / ${num(sources[0].points)}`, 315);
-    // 大节点直接显示状态，小节点用状态灯节省空间，完整参数保留在悬浮说明和设备表。
+    // 大节点直接显示状态，小节点共用状态标签和角标，完整参数保留在悬浮说明和设备表。
     function updateNode(g, device, type, value) {
         // 停机、等待和故障时不播放传输动画。状态未变时不重建图元或重启动画。
-        if (g.dataset.state !== String(device.state)) g.dataset.state = device.state;
+        if (g.dataset.state !== String(device.state)) {
+            g.dataset.state = device.state;
+            g.style.setProperty('--state', stateColors[device.state]);
+            g.querySelector('.node-mark path')?.setAttribute('d', stateMarks[device.state]);
+        }
         g.classList.toggle('energized', device.state === 0);
         const badge = g.querySelector('.badge');
-        setText(g.querySelector('.name'), device.name, badge ? 310 : 120);
+        setText(g.querySelector('.name'), device.name, badge ? 310 : 0);
         setText(g.querySelector('title'), [device.name, device.plugin, device.status, value].filter(Boolean).join(' · '));
         if (badge) {
-            badge.style.fill = stateColors[device.state];
             setText(badge, type + '   /   ' + device.status, 310);
         } else {
-            g.querySelector('.lamp').style.fill = stateColors[device.state];
+            setText(g.querySelector('.node-status'), device.status);
             setText(g.querySelector('.value'), value, 155);
         }
     }
     box.querySelectorAll('.source').forEach((g, i) => {
         const d = sources[i];
-        updateNode(g, d, t.collector, d.pluginFailed ? d.status : t.points + ' ' + num(d.points) + ' · ' + hz(d.frequency));
+        updateNode(g, d, t.collector, t.points + ' ' + num(d.points) + ' · ' + hz(d.frequency));
     });
     box.querySelectorAll('.destination').forEach((g, i) => {
         updateNode(g, targets[i], t.target, rate(targets[i].rate));
