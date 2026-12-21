@@ -177,8 +177,9 @@ h2>.icon{color:var(--cyan);width:20px;height:20px}
 table{color:var(--text);width:100%;border-collapse:collapse;table-layout:fixed;text-align:left;font-size:15px}
 #collectorTable table{min-width:785px}
 #targetTable table{min-width:650px}
-td,th{display:table-cell;padding:0 7px;height:36px;border-bottom:1px solid var(--grid)}
-th{position:sticky;top:0;background:var(--tile);z-index:1;color:var(--dim);font-weight:400;font-size:14px;height:32px}
+td,th{display:table-cell;padding:0 5px;height:36px;border-bottom:1px solid var(--grid)}
+th{position:sticky;top:0;background:var(--tile);z-index:1;color:var(--dim);font-weight:400;font-size:13px;height:32px}
+th .icon{width:15px;height:15px;margin-right:4px;vertical-align:-3px}
 td:first-child,th:first-child{padding-left:17px}
 td:first-child,td button{color:var(--cyan);font-weight:600}
 td:last-child{color:var(--dim)}
@@ -221,6 +222,10 @@ tr[data-device]:hover,.selected{background:color-mix(in srgb,var(--cyan) 9%,tran
 `;
 // 图标以 32×32 为基准。面板与图谱使用同一套轮廓，不依赖宿主的图标库或网络字体。
 const icons = {
+    device: 'M5 4h22v17H5zM16 21v6M10 27h12',
+    power: 'M16 3v12M9 7a12 12 0 1 0 14 0',
+    clock: 'M16 3a13 13 0 1 0 .01 0M16 9v8l5 3',
+    history: 'M4 14a12 12 0 1 1 2 9M4 6v8h8M16 10v7l5 3',
     topology: 'M11 3h10v8H11zM16 11v6M7 22v-5h18v5M2 22h10v7H2zM20 22h10v7H20z',
     overview: 'M4 4h9v13H4zM19 4h9v7h-9zM4 23h9v5H4zM19 17h9v11h-9z',
     trend: 'M4 4v24h24M8 20l7-8 5 4 8-10M21 6h7v7',
@@ -276,14 +281,20 @@ function escape(value) {
 }
 
 // 列配置同时驱动表头和数据单元格，采集、转发只共享有相同含义的字段。
-const collectorColumns = { name: 14, status: 17, points: 10, frequency: 11, quality: 11, target: 13, uptime: 12, updated: 12 };
-const forwarderColumns = { name: 17, status: 16, collector: 21, rate: 17, uptime: 14, updated: 15 };
+const collectorColumns = { name: 14, status: 14, points: 11, frequency: 12, quality: 11, target: 12, uptime: 12, updated: 14 };
+const forwarderColumns = { name: 17, status: 15, collector: 22, rate: 15, uptime: 14, updated: 17 };
+
+// 按字段复用面板图标，保证两张表的同一指标在中英文界面中使用相同图形。
+const columnIcons = {
+    name: 'device', status: 'power', points: 'layers', frequency: 'wave', quality: 'check',
+    target: 'send', collector: 'chip', rate: 'trend', uptime: 'clock', updated: 'history'
+};
 
 function statusTable(t, source) {
     const key = source ? 'collector' : 'target';
     const columns = source ? collectorColumns : forwarderColumns;
     const headers = Object.entries(columns).map(([name, width]) =>
-        `<th scope="col" style="width:${width}%">${t[name]}</th>`).join('');
+        `<th scope="col" style="width:${width}%">${icon(columnIcons[name])}${t[name]}</th>`).join('');
     return `<section class="panel" id="${key}Table">
         <h2>${icon(source ? 'chip' : 'send')}${t[key]}<small></small></h2>
         <div class="scroll"><table aria-label="${t[key]}"><thead><tr>${headers}</tr></thead><tbody></tbody></table>
