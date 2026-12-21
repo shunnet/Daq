@@ -77,11 +77,23 @@ h2 button:last-child,.hint,h2 b{margin-left:auto}
 [data-state="2"]{--signal:#ffbe47}
 [data-state="3"]{--signal:#ff6378}
 .hardware{color:var(--signal);pointer-events:none}
-/* 紧凑节点优先保留完整状态，长名称由浏览器省略，悬浮可查看全名。 */
+/* 设备节点优先保留完整状态，长名称由浏览器省略，悬浮可查看全名。 */
 .node-heading{display:flex;align-items:center;gap:8px;height:28px;pointer-events:none}
 .node-heading .name{font-size:20px;font-weight:600}
 .node-status{flex:none;padding:2px 7px;border-radius:6px;font:600 13px/19px "Segoe UI","Microsoft YaHei UI",sans-serif;
     color:var(--state);background:color-mix(in srgb,currentColor 11%,transparent)}
+/* 大图名称和状态居中排列，优先保留完整状态。中央读数为流光预留通道。 */
+.machine-info,.transfer-info{display:flex;flex-direction:column;align-items:center;justify-content:space-between;height:100%;
+    pointer-events:none;font-size:17px;color:var(--dim)}
+.machine-info .node-heading{height:36px;max-width:100%;gap:12px;color:var(--text)}
+.machine-info .name{font-size:26px}
+.machine-info .node-status{display:flex;align-items:center;gap:6px;font-size:16px;padding:5px 10px;border-radius:9px}
+.machine-role,.transfer-info>div{display:flex;align-items:center;gap:8px}
+.machine-role .icon,.transfer-info .icon{width:21px;height:21px;color:var(--cyan)}
+.source .machine-role .icon{color:var(--green)}
+.transfer-info .speed{color:var(--cyan);font-size:40px;font-weight:600;line-height:48px}
+.transfer-info .throughput{align-items:baseline;font-size:18px;margin-bottom:56px}
+.transfer-info .valid{color:var(--text);font-weight:600}
 .node-mark{color:var(--state);pointer-events:none}
 .fx{display:none}
 @media(prefers-reduced-motion:no-preference){
@@ -531,21 +543,25 @@ function trend(history, targets) {
     const areaId = quality ? 'qualityArea' : 'rateArea';
     const mainColor = quality ? lines[1] : lines[0];
     const start = rows[0].now;
-    const x = (i) => 59 + (365 * (rows[i].now - start)) / Math.max(1, rows.at(-1).now - start);
+    const span = Math.max(0, rows.at(-1).now - start);
+    const position = (fraction) => 59 + 365 * fraction;
+    const x = (i) => position(span ? (rows[i].now - start) / span : 0);
     const y = (v) => 10 + (h * (max - v)) / (max - min);
     const legend = quality || targets.length === 1
         ? ''
         : `<div class="legend">${targets.map((d, i) => `<span title="${escape(d.name)}" style="--tone:${lines[i]}">${escape(d.name)}</span>`).join('')}</div>`;
-    const span = rows.at(-1).now - start;
+    // 首帧和实时尾点可能紧邻固定采样点。刻度按时间范围等分，曲线仍按真实时间定位。
+    // 不足一秒时只显示起点，避免相邻刻度显示相同的分秒。
+    const tickCount = Math.min(5, rows.length, Math.floor(span / 1000) + 1);
     const axisTime = (ms) => (span < 240000 ? clock(ms).slice(3) : clock(ms).slice(0, 5));
     const axes = Array.from({ length: 5 }, (_, i) => {
         const value = max - ((max - min) * i) / 4;
-        const index = rows.length < 5 ? i : Math.round(((rows.length - 1) * i) / 4);
+        const fraction = i / Math.max(1, tickCount - 1);
         return (
             `<path d="M58 ${y(value)}H425" stroke="var(--grid)"/>
             <text x="50" y="${y(value) + 4}" text-anchor="end">${quality ? pct(value) : num(Math.round(value))}</text>` +
-            (i < Math.min(rows.length, 5)
-                ? `<text x="${x(index)}" y="${h + 30}" text-anchor="middle">${axisTime(rows[index].now)}</text>`
+            (i < tickCount
+                ? `<text x="${position(fraction)}" y="${h + 30}" text-anchor="middle">${axisTime(start + span * fraction)}</text>`
                 : '')
         );
     }).join('');
@@ -790,25 +806,32 @@ function topologyLayout(sourceCount, targetCount) {
 const stateMarks = ['M-5 0l3 3 7-7', 'M-4 0h8', 'M0-5v6M0 5v.1', 'M-4-4l8 8M4-4l-8 8'];
 
 // 设备只有一条链路时展示大图，分支较多时复用同一机架图元和紧凑的状态标签。
-function machine(device, x, y, index, source, large, single) {
+function machine(device, x, y, index, source, large, single, t) {
     const clickable = source && !single;
     const role = clickable ? `role="button" tabindex="0" data-device="${index}" aria-label="${escape(device.name)}"` : '';
     const model = source ? '#plc' : '#rack';
+    // 大图把状态符号放进标签，紧凑节点仍贴在机架右下方，两者共用状态映射。
+    const symbol = `<path class="status-symbol" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>`;
+    const heading = `<div xmlns="http://www.w3.org/1999/xhtml" class="node-heading">
+        <span class="name clip"></span><span class="node-status">
+            ${large ? `<svg width="17" height="17" viewBox="-12 -12 24 24" aria-hidden="true">
+                <circle r="10" fill="none" stroke="currentColor" stroke-width="1.6"/>${symbol}</svg>` : ''}
+            <span class="status-label"></span>
+        </span>
+    </div>`;
     const body = large
         ? `<g class="hardware" transform="translate(0 7)"><use href="${model}"/>${activity(source)}</g>
-            <text class="name" y="111" font-size="26" font-weight="600"></text>
-            <text class="badge" fill="var(--state)" y="141" font-size="17"></text>`
+            <foreignObject x="-158" y="88" width="316" height="61">
+                <div xmlns="http://www.w3.org/1999/xhtml" class="machine-info">
+                    ${heading}<div class="machine-role">${icon(source ? 'chip' : 'send')}${source ? t.collector : t.target}</div>
+                </div>
+            </foreignObject>`
         : `<use class="hardware" href="${model}" transform="translate(-82 10) scale(.30)"/>
             <g class="node-mark" transform="translate(-54 28)" aria-hidden="true">
                 <circle r="11" fill="var(--panel)" stroke="var(--panel)" stroke-width="3"/>
-                <circle r="11" fill="currentColor" fill-opacity=".18"/>
-                <path fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+                <circle r="11" fill="currentColor" fill-opacity=".18"/>${symbol}
             </g>
-            <foreignObject x="-24" y="-27" width="155" height="28">
-                <div xmlns="http://www.w3.org/1999/xhtml" class="node-heading">
-                    <span class="name clip"></span><span class="node-status"></span>
-                </div>
-            </foreignObject>
+            <foreignObject x="-24" y="-27" width="155" height="28">${heading}</foreignObject>
             <text class="value" x="-24" y="21" font-size="16" fill="var(--dim)"></text>`;
     const w = large ? 166 : 138, h = large ? 152 : 41;
     return `<g class="${source ? 'source' : 'destination'}${clickable ? ' node' : ''}" transform="translate(${x} ${y})"
@@ -863,7 +886,7 @@ function buildMap(box, sources, targets, single, t) {
     const mid = width / 2, center = height / 2;
     let nodes = '', links = '';
     sources.forEach((device, i) => {
-        nodes += machine(device, sourceX, sourceY(i), i, true, large, single);
+        nodes += machine(device, sourceX, sourceY(i), i, true, large, single, t);
         device.targets.forEach((edge, j) => {
             const x = sourceX + (large ? 130 : 140);
             const end = targetX - (pair ? 130 : 140);
@@ -872,22 +895,24 @@ function buildMap(box, sources, targets, single, t) {
             links += channel(i, j, x, y, end, last, pair);
         });
     });
-    nodes += targets.map((device, i) => machine(device, targetX, targetY(i), i, false, pair, single)).join('');
+    nodes += targets.map((device, i) => machine(device, targetX, targetY(i), i, false, pair, single, t)).join('');
     if (!targets.length)
         nodes += `<text x="${targetX}" y="${center}" text-anchor="middle" fill="var(--dim)" font-size="20">${t.empty}</text>`;
+    // 一对一链路集中展示转发指标，多目标时速率仍跟随各自的机架。
     if (pair)
-        nodes += `<g transform="translate(${mid} ${center+15})" text-anchor="middle">
-            <text class="speed" y="-29" fill="var(--cyan)" font-size="26" font-weight="600"></text>
-            <text y="42" fill="var(--dim)" font-size="17">${t.forwarding}</text>
-        </g>`;
-    if (pair && single)
-        nodes += `<text class="valid" text-anchor="middle" x="${mid}" y="${center+96}" font-size="16" fill="var(--dim)"></text>`;
+        nodes += `<foreignObject x="${mid-166}" y="${center-84}" width="332" height="158">
+            <div xmlns="http://www.w3.org/1999/xhtml" class="transfer-info">
+                <div>${icon('send')}${t.forwarding}</div>
+                <div class="throughput"><span class="speed"></span><span class="unit">msg/s</span></div>
+                <div>${icon('layers')}${t.valid}<span class="valid"></span></div>
+            </div>
+        </foreignObject>`;
     box.innerHTML = `<svg viewBox="0 0 ${width} ${height}" style="height:${height === 338 ? '100%' : 'auto'}">${defs}${links}${nodes}</svg>`;
     box.scrollTop = single ? Math.max(0, (box.scrollHeight - box.clientHeight) / 2) : 0;
     box.scrollLeft = Math.max(0, (box.scrollWidth - box.clientWidth) / 2);
 }
 
-// 限制 SVG 文本占用宽度，避免大图设备名称和指标超出节点。
+// 限制 SVG 文本占用宽度，避免紧凑节点的指标超出可用空间。
 function fit(node, width) {
     node.removeAttribute('textLength');
     if (node.getComputedTextLength() > width) {
@@ -905,34 +930,34 @@ function setText(node, value, width) {
 // 仅更新测量值和边状态，避免重启动画和丢失当前焦点。
 function refreshMap(box, sources, targets, t) {
     const speed = box.querySelector('.speed');
-    const valid = box.querySelector('.valid');
-    if (speed) setText(speed, rate(targets[0].rate), 310);
-    if (valid) setText(valid, `${t.valid}  ${num(sources[0].valid)} / ${num(sources[0].points)}`, 315);
-    // 大节点直接显示状态，小节点共用状态标签和角标，完整参数保留在悬浮说明和设备表。
-    function updateNode(g, device, type, value) {
+    if (speed) {
+        const current = targets[0].rate;
+        setText(speed, rateValue(current));
+        const unit = box.querySelector('.unit');
+        if (unit.hidden !== (current == null)) unit.hidden = current == null;
+        setText(box.querySelector('.valid'), `${num(sources[0].valid)} / ${num(sources[0].points)}`);
+    }
+    // 保留完整的设备名称和参数供悬浮查看。
+    function updateNode(g, device, value) {
         // 停机、等待和故障时不播放传输动画。状态未变时不重建图元或重启动画。
         if (g.dataset.state !== String(device.state)) {
             g.dataset.state = device.state;
             g.style.setProperty('--state', stateColors[device.state]);
-            g.querySelector('.node-mark path')?.setAttribute('d', stateMarks[device.state]);
+            g.querySelector('.status-symbol').setAttribute('d', stateMarks[device.state]);
         }
         g.classList.toggle('energized', device.state === 0);
-        const badge = g.querySelector('.badge');
-        setText(g.querySelector('.name'), device.name, badge ? 310 : 0);
+        setText(g.querySelector('.name'), device.name);
+        setText(g.querySelector('.status-label'), device.status);
         setText(g.querySelector('title'), [device.name, device.plugin, device.status, value].filter(Boolean).join(' · '));
-        if (badge) {
-            setText(badge, type + '   /   ' + device.status, 310);
-        } else {
-            setText(g.querySelector('.node-status'), device.status);
-            setText(g.querySelector('.value'), value, 155);
-        }
+        const metric = g.querySelector('.value');
+        if (metric) setText(metric, value, 155);
     }
     box.querySelectorAll('.source').forEach((g, i) => {
         const d = sources[i];
-        updateNode(g, d, t.collector, t.points + ' ' + num(d.points) + ' · ' + hz(d.frequency));
+        updateNode(g, d, t.points + ' ' + num(d.points) + ' · ' + hz(d.frequency));
     });
     box.querySelectorAll('.destination').forEach((g, i) => {
-        updateNode(g, targets[i], t.target, rate(targets[i].rate));
+        updateNode(g, targets[i], rate(targets[i].rate));
     });
     box.querySelectorAll('.edge').forEach((g) => {
         const source = sources[g.dataset.from];

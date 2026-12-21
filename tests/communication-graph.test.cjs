@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const source = fs.readFileSync(path.join(__dirname, '../Snet.Iot.Daq.Core/graph/communication.js'), 'utf8');
-const { sample, record, buildMap, topologyLayout, connections } = vm.runInNewContext(source.replace(/^export /gm, '') + '\n({ sample, record, buildMap, topologyLayout, connections })');
+const { sample, record, trend, buildMap, topologyLayout, connections } = vm.runInNewContext(source.replace(/^export /gm, '') + '\n({ sample, record, trend, buildMap, topologyLayout, connections })');
 const t = { plugin: '插件', quality: '采集质量', forwarding: '数据转发', warning: '告警', failed: '转发失败', slow: '转发延迟升高', swing: '吞吐波动', bad: '采集质量异常' };
 
 // 为每次调用创建独立快照，模拟宿主传入 JSON 后的对象生命周期。
@@ -118,10 +118,12 @@ test('立体链路以画布中心对齐，单目标使用大机架，多目标�
         assert.equal(box.innerHTML.match(/href="#plc"/g)?.length, 1);
         assert.equal(box.innerHTML.match(/href="#rack"/g)?.length ?? 0, count);
         assert.equal(box.innerHTML.match(/class="pulse"/g)?.length ?? 0, count);
-        // 单目标大图沿用设备下方的状态行，多目标分支各自显示角标和文字。
+        // 每台设备保留独立状态，只有一对一拓扑在中央展示速率和有效点位。
         const compact = count === 1 ? 0 : count;
         assert.equal(box.innerHTML.match(/class="node-mark"/g)?.length ?? 0, compact);
-        assert.equal(box.innerHTML.match(/class="node-status"/g)?.length ?? 0, compact);
+        assert.equal(box.innerHTML.match(/class="node-status"/g)?.length ?? 0, count + 1);
+        assert.equal(box.innerHTML.includes('class="transfer-info"'), count === 1);
+        assert.equal(box.innerHTML.match(/class="machine-role"/g).length, count === 1 ? 2 : 1);
         // 主机始终保留扫描层，单目标才装配立体投影，紧凑机架不重复创建动画。
         assert.equal(box.innerHTML.match(/class="scan"/g)?.length, 1);
         assert.equal(box.innerHTML.match(/class="orbit"/g)?.length ?? 0, count === 1 ? 1 : 0);
@@ -192,5 +194,25 @@ test('停机、删除或更换同名来源不会产生恢复记录', () => {
         tick({ ...device('a', 0, false), valid: 0 });
         tick(...next);
         assert.equal(history.alerts.some(e => e.severity === 0), false);
+    }
+});
+
+test('两张趋势图按时间等距标注，首尾密集采样时标签不重叠且保留实际点位', () => {
+    const start = new Date(2026, 11, 21, 10, 39, 57).getTime();
+    for (const offsets of [[0], [0, 0], [0, 1000], [0, 1000, 11000, 21000, 31000, 32000], [0, 1000, 1800000]]) {
+        const series = offsets.map(ms => ({ now: start + ms, average: 100, rates: new Map([['mq', 30]]) }));
+        for (const targets of [undefined, [{ id: 'mq', name: 'mqtt' }]]) {
+            const svg = trend({ series }, targets);
+            const ticks = [...svg.matchAll(/<text x="([^"]+)" [^>]*text-anchor="middle">([^<]+)<\/text>/g)];
+            assert.equal(ticks.length, Math.min(5, new Set(offsets).size));
+            for (let i = 1; i < ticks.length; i++) {
+                assert.ok(Number(ticks[i][1]) - Number(ticks[i - 1][1]) >= 90);
+                assert.notEqual(ticks[i][2], ticks[i - 1][2]);
+            }
+            if (offsets.length === 6) {
+                assert.deepEqual(ticks.map(tick => tick[2]), ['39:57', '40:05', '40:13', '40:21', '40:29']);
+                assert.match(svg, /<circle cx="70.40625"/);
+            }
+        }
     }
 });
