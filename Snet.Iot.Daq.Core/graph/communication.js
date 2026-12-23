@@ -620,6 +620,8 @@ function sample(devices, previous, elapsed, now, t) {
             if (last.blocked && !d.blocked && !failed) recovered.add('blocked:' + d.id);
             if (last.quality != null && last.quality < 100 && d.quality === 100) recovered.add('bad:' + d.id);
         }
+        // 同一个转发插件可供多个采集端使用，详情只累计当前来源的分支增量。
+        let sourceRate = null;
         d.branches = new Map();
         for (const edge of d.targets) {
             d.branches.set(edge.id, edge);
@@ -664,7 +666,10 @@ function sample(devices, previous, elapsed, now, t) {
             }
             edge.sourceName = d.name;
             target.edges.push(edge);
-            if (edge.rate != null) target.rate = (target.rate ?? 0) + edge.rate;
+            if (edge.rate != null) {
+                target.rate = (target.rate ?? 0) + edge.rate;
+                sourceRate = (sourceRate ?? 0) + edge.rate;
+            }
             target.updated = Math.max(target.updated, edge.updated);
             if (!failed && edge.since && (!target.since || edge.since < target.since)) target.since = edge.since;
             if (edge.state === 0 && old?.state === 3)
@@ -676,6 +681,9 @@ function sample(devices, previous, elapsed, now, t) {
             // 按插件调用完成耗时判断高延迟，阈值为一秒，不把消息间隔误当作网络时延。
             if (edge.state === 0 && edge.delay >= latencyLimitMs) alarm('slow:' + edge.id, edge.name, t.slow, 3, now, 't:' + edge.id);
         }
+        // 按设备标识延续历史。仅保存数值，不持有旧快照；移除设备时随快照释放。
+        d.trend = last?.trend ?? [];
+        appendTrend(d.trend, now, d.quality, sourceRate);
     }
     for (const target of targets.values()) {
         // 共享目标有任一分支失败时显示故障，避免被最后一条成功连接掩盖。
@@ -696,6 +704,13 @@ function sample(devices, previous, elapsed, now, t) {
 
 // 两张趋势图固定使用最近三分钟。设备时间线单独保留半小时，不受趋势窗口影响。
 const trendMinutes = 3;
+
+// 全局和单设备共用同一滚动窗口。相同时间戳覆盖末帧，缺测保留为空，实测零值参与统计。
+function appendTrend(list, now, average, total) {
+    if (list.at(-1)?.now === now) list.pop();
+    list.push({ now, average, total });
+    while (list.length > 1801 || now - list[0].now > trendMinutes * 60000) list.shift();
+}
 
 // 吞吐波动使用相邻两个五秒窗口。
 // 每秒只判断一次，低流量、刚启动和停机时不以正常的零值触发波动告警。
@@ -765,11 +780,7 @@ function record(history, snapshot) {
     }
     if (history.alerts.length > 10) history.alerts.length = 10;
     history.active = alarms;
-    // 仅保存每帧的合计和平均值，不再随设备数累积每个通道的历史副本。
-    const list = history.series;
-    if (list.at(-1)?.now === now) list.pop();
-    list.push({ now, average, total });
-    while (list.length > 1801 || now - list[0].now > trendMinutes * 60000) list.shift();
+    appendTrend(history.series, now, average, total);
 }
 
 // 以绝对采样时间定位，滚动窗口移除旧数据后仍能锁定同一个观测。
@@ -875,7 +886,7 @@ function trendPlot(data, key, label) {
 
 
 // 每个图谱独立维护悬浮和锁定状态。指针移动只更新标记与读数，不重绘曲线。
-function createTrends(root, history, t) {
+function createTrends(root, t) {
     const cards = ['quality', 'rate'].map(key => {
         const panel = root.getElementById(key + 'Trend');
         const find = selector => panel.querySelector(selector);
@@ -883,7 +894,7 @@ function createTrends(root, history, t) {
             cursor: find('.cursor'), readout: find('.trend-readout'),
             extreme: find('footer button'), fields: panel.querySelectorAll('footer b') };
     });
-    const rows = history.series;
+    let rows = [];
     let pinned = null, hover = null;
 
     function pointAt(time) {
@@ -992,7 +1003,17 @@ function createTrends(root, history, t) {
     // 窗内最大化、还原及宿主缩放都会改变卡片比例，无须等待下一次采集。
     const resize = new ResizeObserver(draw);
     for (const card of cards) resize.observe(card.chart);
-    return { update: draw, dispose: () => resize.disconnect() };
+    return {
+        // 点击和定时采样共用刷新入口。仅在切换数据源时清除旧游标，缩放和普通刷新保留锁定。
+        update(series) {
+            if (rows !== series) {
+                rows = series;
+                pinned = hover = null;
+            }
+            draw();
+        },
+        dispose: () => resize.disconnect()
+    };
 }
 
 
@@ -1909,7 +1930,7 @@ function createView(surface, t, toggle, close) {
         const record = event.target.closest('[data-trace]');
         if (record) timeline.locate(record);
     };
-    const trends = createTrends(root, history, t);
+    const trends = createTrends(root, t);
     let snapshot, selected, layoutKey, lastTime;
     const observer = new ResizeObserver(() => {
         const w = surface.clientWidth,
@@ -1930,6 +1951,8 @@ function createView(surface, t, toggle, close) {
     function draw(rebuild, resetTable = false) {
         const { devices, targets } = snapshot;
         const device = devices.find((d) => d.id === selected);
+        // 拓扑、表格选中和两张趋势卡使用同一设备，删除当前设备或返回时恢复全局历史。
+        trends.update(device ? device.trend : history.series);
         const sources = device ? [device] : devices;
         const ends = device ? device.targets : targets;
         // 概览和告警条属于全部设备。详情复用整块画布，返回时立即恢复最新告警。
@@ -2085,14 +2108,16 @@ function createView(surface, t, toggle, close) {
             now = Date.now();
         if (!snapshot) selected = initialId;
         if (!devices.some((d) => d.id === selected)) selected = null;
-        if (snapshot && now < snapshot.now) {
+        // 系统时间回拨时重新建立计数基线，避免新时间轴复用旧帧和错误的速率增量。
+        const resetClock = snapshot && now < snapshot.now;
+        if (resetClock) {
             traces.clear();
             history.series.length = 0;
             history.windows.clear();
             history.active.clear();
             history.alerts.length = 0;
         }
-        const previous = new Map(snapshot?.devices.map((d) => [d.id, d]));
+        const previous = new Map(resetClock ? [] : snapshot?.devices.map((d) => [d.id, d]));
         snapshot = sample(devices, previous, (time - lastTime) / 1000, now, t);
         lastTime = time;
         record(history, snapshot);
@@ -2101,7 +2126,6 @@ function createView(surface, t, toggle, close) {
         const key = JSON.stringify(
             devices.map((d) => [d.id, d.name, d.plugin, d.targets.map((e) => [e.id, e.name, e.plugin])])
         );
-        trends.update();
         draw(key !== layoutKey, key !== layoutKey);
         if (key !== layoutKey && selected) revealRow();
         layoutKey = key;

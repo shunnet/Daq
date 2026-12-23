@@ -402,3 +402,59 @@ test('两张趋势卡固定三分钟，不提供时间或设备选择，时间�
     }
     assert.equal((timelinePanel(t).match(/data-period=/g) || []).length, 4);
 });
+
+// 两个同名来源共享第一条转发通道，第二个来源另有独立通道，重排后仍按原标识累计。
+test('详情趋势立即提供单设备历史，分支合计不混入共享目标的其他来源', () => {
+    const { tick, history } = session();
+    function multi(shared, other, valid) {
+        const d = device('b', shared);
+        d.valid = valid;
+        d.targets.push({ ...d.targets[0], id: 'other', sent: other });
+        return d;
+    }
+    tick(device('a', 0), multi(0, 0, 1000));
+    tick(device('a', 24), multi(30, 23, 750));
+    const [b, a] = tick(multi(40, 43, 500), device('a', 48)).devices;
+    assert.deepEqual([...trendData(b.trend, false).values], [null, 53, 30]);
+    assert.deepEqual([...trendData(b.trend, true).values], [100, 75, 50]);
+    assert.equal(trendData(b.trend, false).mean, 41.5);
+    assert.equal(trendData(b.trend, true).extreme, 2);
+    assert.deepEqual([...trendData(a.trend, false).values], [null, 24, 24]);
+    assert.deepEqual(history.series.map(item => item.total), [null, 77, 54]);
+    assert.deepEqual(history.series.map(item => item.average), [100, 87.5, 75]);
+});
+
+test('详情趋势区分缺测、零值、重置和停机，设备删除重建后不沿用旧曲线', () => {
+    const { tick } = session();
+    const first = device('a', 0);
+    first.targets = [];
+    first.sampled = 0;
+    const rows = tick(first).devices[0].trend;
+    tick(device('a', 8));
+    tick(device('a', 8));
+    tick(device('a', 1));
+    tick({ ...device('a', 2), running: false });
+    tick(device('a', 5));
+    assert.deepEqual([...trendData(rows, false).values], [null, null, 0, null, 0, null]);
+    assert.equal(rows[0].average, null);
+    tick();
+    const fresh = tick(device('a', 50)).devices[0].trend;
+    assert.equal(fresh.length, 1);
+    assert.equal(fresh[0].total, null);
+});
+
+test('千台设备独立滚动三分钟，重复时间戳只保留最后一帧', () => {
+    let previous = new Map();
+    for (let i = 0; i <= 185; i++) {
+        const devices = Array.from({ length: 1000 }, (_, j) => device(String(j), i * j));
+        const frame = sample(devices, previous, 1, i * 1000, t);
+        previous = new Map(frame.devices.map(d => [d.id, d]));
+    }
+    const rows = previous.get('999').trend;
+    assert.equal(rows.length, 181);
+    assert.equal(rows[0].now, 5000);
+    assert.equal(rows.at(-1).total, 999);
+    sample([device('999', 185 * 999 + 10)], previous, 1, 185000, t);
+    assert.equal(rows.length, 181);
+    assert.equal(rows.at(-1).total, 10);
+});
