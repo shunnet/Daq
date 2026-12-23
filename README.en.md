@@ -229,6 +229,16 @@ The system uses a two-tier permission model: Administrator / Regular User.
   <img src="images/w8.png" width="900"/>
 </p>
 
+### 📊 Device Communication Graph (WPF / Web)
+
+<p align="center">
+  <img src="images/g1.png" width="900"/>
+  <img src="images/g2.png" width="900"/>
+  <img src="images/g3.png" width="900"/>
+  <img src="images/g4.png" width="900"/>
+  <img src="images/g5.png" width="900"/>
+</p>
+
 ## 📚 Resources & Community
 
 | Channel | Link |

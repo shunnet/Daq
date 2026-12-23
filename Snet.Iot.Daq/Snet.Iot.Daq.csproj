@@ -25,7 +25,7 @@
 		<PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4402.50" />
 		<PackageReference Include="ScottPlot.WPF" Version="5.1.59" />
 		<PackageReference Include="SkiaSharp.Views.WPF" Version="4.159.0" />
-		<PackageReference Include="Snet.Windows.Controls" Version="26.351.1" />
+		<PackageReference Include="Snet.Windows.Controls" Version="26.357.1" />
 	</ItemGroup>
 
 	<ItemGroup>

@@ -231,6 +231,16 @@ cd Daq
   <img src="images/w8.png" width="900"/>
 </p>
 
+### 📊 设备通信图谱（WPF / Web）
+
+<p align="center">
+  <img src="images/g1.png" width="900"/>
+  <img src="images/g2.png" width="900"/>
+  <img src="images/g3.png" width="900"/>
+  <img src="images/g4.png" width="900"/>
+  <img src="images/g5.png" width="900"/>
+</p>
+
 ## 📚 资源与社区
 
 | 渠道 | 链接 |
