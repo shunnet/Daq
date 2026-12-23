@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const source = fs.readFileSync(path.join(__dirname, '../Snet.Iot.Daq.Core/graph/communication.js'), 'utf8');
-const { sample, record, trendData, trendPlot, closestSample, metricCards, buildMap, refreshCoverage, topologyLayout, connections } = vm.runInNewContext(source.replace(/^export /gm, '') + '\n({ sample, record, trendData, trendPlot, closestSample, metricCards, buildMap, refreshCoverage, topologyLayout, connections })');
+const { sample, record, recordTimeline, traceSample, traceSelection, timelinePanel, trendData, trendPlot, closestSample, metricCards, buildMap, refreshCoverage, topologyLayout, connections } = vm.runInNewContext(source.replace(/^export /gm, '') + '\n({ sample, record, recordTimeline, traceSample, traceSelection, timelinePanel, trendData, trendPlot, closestSample, metricCards, buildMap, refreshCoverage, topologyLayout, connections })');
 const t = { plugin: '插件', quality: '采集质量', forwarding: '数据转发', warning: '告警', failed: '转发失败', slow: '转发延迟升高', swing: '吞吐波动', bad: '采集质量异常' };
 
 // 为每次调用创建独立快照，模拟宿主传入 JSON 后的对象生命周期。
@@ -294,4 +294,102 @@ test('缺测和长时间中断不跨段连线，密集样本在相同像素内�
     const dense = Array.from({ length: 1801 }, (_, i) => ({ now: 1000 + i * 1000, total: i === 2 ? 100 : 1 }));
     const data = trendData(dense, false);
     assert.ok(trendPlot(data, 'rate', '峰值').includes('L' + data.x(2) + ' ' + data.y(100).toFixed(2)));
+});
+
+test('时间线按设备角色和标识隔离，同名目标告警及恢复定位同一转发端', () => {
+    const { tick, history } = session();
+    const rows = new Map();
+    const a = device('mq', 0, false);
+    a.name = 'MQTT';
+    recordTimeline(rows, tick(a, device('b', 3)));
+    assert.equal(rows.size, 3);
+    assert.equal(rows.get('s:mq').code, 2);
+    assert.equal(rows.get('t:mq').code, 8);
+    assert.equal(history.alerts[0].trace, 't:mq');
+    recordTimeline(rows, tick(device('b', 3), device('mq', 0)));
+    assert.equal(history.alerts[0].trace, 't:mq');
+    assert.equal(history.alerts[0].severity, 0);
+    const row = rows.get('t:mq');
+    assert.equal(row.code, 3);
+    assert.equal(traceSample(row, 1, 2).code, 8);
+    assert.equal(traceSample(row, 2, 1).value, 0);
+    recordTimeline(rows, tick());
+    assert.equal(rows.size, 0);
+});
+
+test('时间线保留格内短暂重连和真实零值，缺测、跨半小时覆盖、回拨不会复用过期状态', () => {
+    const rows = new Map();
+    const push = (second, failed = false) => {
+        const d = { ...device('a', 0), pluginFailed: failed, reconnecting: failed, valid: failed ? 0 : 1000 };
+        recordTimeline(rows, sample([d], new Map(), 1, second * 1000, t));
+        return rows.get('s:a');
+    };
+    let row = push(1799, true);
+    push(1799.5);
+    assert.equal(row.code, 2);
+    assert.equal(traceSample(row, 1799, 1).code, 10);
+    push(1802);
+    assert.equal(traceSample(row, 1799, 4).value, 0);
+    assert.ok(Number.isNaN(traceSample(row, 1800, 2).value));
+    push(3599);
+    assert.equal(traceSample(row, 3599, 1).code, 2);
+    assert.equal(traceSample(row, 1802, 1).value, 1000);
+    push(5400);
+    assert.equal(traceSample(row, 3601, 1799).code, 0);
+    row = push(4000);
+    assert.equal(traceSample(row, 2201, 1799).code, 0);
+});
+
+test('千台采集设备共享转发端，历史容量固定，删除与重建不继承旧观测', () => {
+    const rows = new Map();
+    const batch = Array.from({ length: 1000 }, (_, i) => device('d' + i, i));
+    const frame = sample(batch, new Map(), 1, 60000, t);
+    recordTimeline(rows, frame);
+    assert.equal(rows.size, 1001);
+    assert.equal(rows.get('s:d0').states.length, 1800);
+    recordTimeline(rows, sample([], new Map(), 1, 60000, t));
+    assert.equal(rows.size, 0);
+    recordTimeline(rows, sample([device('d0', 0)], new Map(), 1, 61000, t));
+    assert.equal(traceSample(rows.get('s:d0'), 60, 1).code, 0);
+});
+
+test('宽屏、窄屏趋势坐标跟随实际视口，禁止非等比字体拉伸', () => {
+    const series = [{ now: 1000, average: 98 }, { now: 11000, average: 100 }];
+    for (const [width, height] of [[300, 150], [720, 92], [460, 122]]) {
+        const data = trendData(series, true, null, width, height);
+        assert.equal(data.x(1), width - 26);
+        assert.equal(data.y(98), height - 26);
+        assert.equal(data.y(100), 10);
+        assert.ok(trendPlot(data, 'quality', '最低').includes('H' + (width - 26)));
+    }
+    assert.doesNotMatch(source, /preserveAspectRatio="none"|spacingAndGlyphs/);
+});
+
+test('概览分栏按角色独立统计，异常、搜索与同名告警定位互不串线', () => {
+    const traces = new Map();
+    const { tick } = session();
+    const source = device('mq', 0, false);
+    source.name = 'MQTT';
+    recordTimeline(traces, tick(source, device('other', 1)));
+    assert.equal(traceSelection(traces, true).count, 2);
+    assert.equal(traceSelection(traces, false).count, 1);
+    assert.equal(traceSelection(traces, true, 'mqtt').rows[0].key, 's:mq');
+    assert.equal(traceSelection(traces, true, '', true).rows.length, 0);
+    const targets = traceSelection(traces, false, '', true);
+    assert.equal(targets.issues, 1);
+    assert.equal(targets.rows[0].key, 't:mq');
+    assert.equal(traceSelection(traces, true, '', false, 't:mq').rows.length, 0);
+    assert.equal(traceSelection(traces, false, '', false, 't:mq').rows.length, 1);
+    assert.equal(traceSelection(traces, false, 'missing').rows.length, 0);
+});
+
+test('两侧入口独立且只展示对应指标，展开后只保留全部与异常两项筛选', () => {
+    const labels = { sourceTimeline: '采集时间线', targetTimeline: '转发时间线', valid: '有效点位', rate: '转发速率' };
+    const left = timelinePanel(labels, true);
+    const right = timelinePanel(labels, false);
+    assert.match(left, /采集时间线.*有效点位/s);
+    assert.match(right, /转发时间线.*转发速率/s);
+    assert.doesNotMatch(left, /转发速率/);
+    assert.doesNotMatch(right, /有效点位/);
+    assert.equal((timelinePanel(labels).match(/data-filter=/g) || []).length, 2);
 });

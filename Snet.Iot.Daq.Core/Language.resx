@@ -1795,6 +1795,75 @@
   <data name="工业通信监控大屏" xml:space="preserve">
     <value>工业通信监控大屏</value>
   </data>
+  <data name="运行健康度" xml:space="preserve">
+    <value>运行健康度</value>
+  </data>
+  <data name="优质点位" xml:space="preserve">
+    <value>优质点位</value>
+  </data>
+  <data name="在线设备" xml:space="preserve">
+    <value>在线设备</value>
+  </data>
+  <data name="转发通道" xml:space="preserve">
+    <value>转发通道</value>
+  </data>
+  <data name="占比" xml:space="preserve">
+    <value>占比</value>
+  </data>
+  <data name="告警与恢复" xml:space="preserve">
+    <value>告警与恢复</value>
+  </data>
+  <data name="异常设备" xml:space="preserve">
+    <value>异常设备</value>
+  </data>
+  <data name="点击记录定位" xml:space="preserve">
+    <value>点击记录定位</value>
+  </data>
+  <data name="采集时间线" xml:space="preserve">
+    <value>采集时间线</value>
+  </data>
+  <data name="返回概览" xml:space="preserve">
+    <value>返回概览</value>
+  </data>
+  <data name="转发" xml:space="preserve">
+    <value>转发</value>
+  </data>
+  <data name="搜索设备名称" xml:space="preserve">
+    <value>搜索设备名称</value>
+  </data>
+  <data name="最近" xml:space="preserve">
+    <value>最近</value>
+  </data>
+  <data name="每格" xml:space="preserve">
+    <value>每格</value>
+  </data>
+  <data name="秒" xml:space="preserve">
+    <value>秒</value>
+  </data>
+  <data name="显示" xml:space="preserve">
+    <value>显示</value>
+  </data>
+  <data name="缺测" xml:space="preserve">
+    <value>缺测</value>
+  </data>
+  <data name="采集正常" xml:space="preserve">
+    <value>采集正常</value>
+  </data>
+  <data name="转发正常" xml:space="preserve">
+    <value>转发正常</value>
+  </data>
+  <data name="无匹配设备" xml:space="preserve">
+    <value>无匹配设备</value>
+  </data>
+  <data name="转发时间线" xml:space="preserve">
+    <value>转发时间线</value>
+  </data>
+  <data name="设备已移除" xml:space="preserve">
+    <value>设备已移除</value>
+  </data>
+  <data name="运行正常" xml:space="preserve">
+    <value>运行正常</value>
+  </data>
   <data name="运行概览" xml:space="preserve">
     <value>运行概览</value>
   </data>

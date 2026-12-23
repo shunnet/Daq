@@ -188,8 +188,7 @@ aside{display:grid;grid-template-rows:repeat(2,minmax(0,1fr));min-width:0;gap:18
 .chart{flex:1;container-type:size;position:relative;min-height:0;cursor:crosshair;touch-action:pan-y}
 .chart:focus-visible{outline:2px solid var(--cyan);border-radius:4px}
 .chart svg{display:block;width:100%;height:100%;fill:currentColor;font-size:13px}
-@container (height < 110px){.chart svg{font-size:14px}}
-@container (height < 98px){.chart svg{font-size:15px}}
+@container (height < 110px){.chart svg{font-size:12px}}
 .chart .empty{position:absolute;inset:0}
 .chart .marker{fill:var(--tone);stroke:var(--panel);stroke-width:1.5}
 .chart .focus-point{fill:var(--text)}
@@ -217,16 +216,19 @@ aside{display:grid;grid-template-rows:repeat(2,minmax(0,1fr));min-width:0;gap:18
 time{white-space:nowrap}
 #notice time,.alert time{margin-left:auto;color:var(--dim);font-size:14px}
 /* 概览与拓扑共用主面板。分隔线区分统计区和明细区，不叠加卡片背景。 */
-#summary{position:absolute;inset:0;display:grid;grid-template-columns:1.08fr 1fr;
-    grid-template-rows:56px minmax(0,1.12fr) minmax(0,1fr);background:var(--panel);overflow:auto}
-#summary>h2{grid-column:1/-1;border-bottom:1px solid var(--grid)}
-#summary section{display:flex;flex-direction:column;min-height:0;min-width:0;padding:10px 22px 14px}
-#summary section:nth-of-type(even){border-left:1px solid var(--grid)}
-#summary section:nth-of-type(n+3){border-top:1px solid var(--grid)}
-#summary section h2{font-size:16px;padding:0;min-height:32px;margin-bottom:5px}
-#summary section .icon,#overview .icon,#dismiss .icon{width:18px;height:18px;color:var(--cyan)}
-#summary section h2 small{margin-left:auto}
-#summary .scroll{flex:1}
+#summary{position:absolute;inset:0;display:grid;grid-template-rows:50px minmax(242px,1.6fr) minmax(146px,1fr);background:var(--panel);overflow:auto;container:summary / inline-size}
+#summary.expanded{grid-template-rows:50px minmax(0,1fr)}
+#summary>h2{min-height:0;border-bottom:1px solid var(--grid)}
+#summaryStats{display:grid;grid-template-columns:27% 40% 33%;min-height:0}
+#summaryStats section{display:flex;flex-direction:column;padding:10px 16px;min-width:0;min-height:0}
+#summaryStats section+section{border-left:1px solid var(--grid)}
+#summary section h2{font-size:15px;padding:0;min-height:24px;gap:6px}
+#summary section .icon,#overview .icon,#dismiss .icon{width:17px;height:17px;color:var(--cyan)}
+#summary section h2 small{margin-left:auto;font-size:12px;white-space:nowrap}
+#summary .scroll{flex:1;overflow-x:hidden}
+#summary.expanded #summaryStats,#summary.expanded #tracePair,#summary:not(.expanded) #timeline{display:none}
+#collapseTrace{margin-left:auto}
+
 #overview,#dismiss{margin-left:auto;color:var(--cyan);gap:6px;font-size:15px}
 #overview{margin-left:0;background:var(--tile)}
 #overview:hover{background:var(--grid)}
@@ -239,35 +241,117 @@ time{white-space:nowrap}
 #deviceCoverage svg{grid-row:1/3;width:34px;height:34px}
 #deviceCoverage .valid{margin-left:12px;font-size:16px}
 #deviceCoverage .segments{grid-column:2;width:100%;height:5px}
-#distribution{display:grid;align-content:space-evenly;gap:5px}
-.band,.rank{display:grid;grid-template-columns:110px 1fr 54px 68px;gap:10px;align-items:center;font-size:14px}
-.band span,.rank span,.states span{color:var(--dim)}
-.band b,.band span,.rank strong{text-align:right;font-variant-numeric:tabular-nums}
-.band i,.rank i{display:block;height:6px;background:var(--grid);border-radius:6px;overflow:hidden}
-.band i:before,.rank i:before{content:"";display:block;width:var(--value);height:100%;border-radius:inherit;background:var(--tone)}
-#online{display:flex;align-items:center;justify-content:space-around;gap:20px}
-.ring{display:grid;place-content:center;text-align:center;flex:none;position:relative;width:120px;aspect-ratio:1;
-    border-radius:50%;background:var(--segments)}
-.ring:before{content:"";position:absolute;inset:7px;border-radius:50%;background:var(--panel);box-shadow:inset 0 0 0 5px var(--panel),inset 0 0 0 6px var(--grid)}
-.ring b,.ring span{position:relative;font-size:23px}
-.ring span{font-size:13px;color:var(--dim)}
-.states{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 20px}
-.states div{display:grid;grid-template-columns:auto 1fr;gap:3px 8px;align-items:baseline}
-.states label{grid-column:1/-1;color:var(--dim);font-size:14px}
-.states label:before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--tone);margin-right:7px}
-.states b{font-size:20px}
-.states span{font-size:13px}
-.rank{grid-template-columns:25px minmax(70px,1fr) 1.3fr 98px;min-height:39px}
-.rank span{text-align:left;font:14px Consolas,monospace}
-.rank strong{font-size:15px;font-weight:500}
-.rank i:before{background:linear-gradient(90deg,var(--plot-b),var(--cyan))}
-.alert{position:relative;display:flex;align-items:center;gap:12px;padding:9px 0 9px 3px;min-height:40px;font-size:15px}
-.alert:before{content:"";width:8px;height:8px;flex:none;border-radius:50%;background:var(--tone);box-shadow:0 0 0 3px color-mix(in srgb,var(--tone) 14%,transparent)}
-.alert:not(:last-child):after{content:"";position:absolute;left:6px;top:calc(50% + 8px);height:calc(100% - 16px);border-left:1px solid var(--grid)}
+/* 三环对应优质点位、正常设备和可用转发通道，空分母保留底轨。 */
+#health{flex:1;display:flex;flex-direction:column;min-height:0}
+.health-rings{position:relative;min-height:0;flex:1;display:grid;place-items:center;margin:4px}
+.health-rings svg{position:absolute;width:100%;height:100%;transform:rotate(-90deg);fill:none;stroke-width:8}
+.health-rings circle{stroke:var(--grid)}
+.health-rings .arc{stroke:var(--tone);transition:stroke-dasharray .45s}
+.health-rings div{text-align:center;font-size:12px;color:var(--dim)}
+.health-rings b{display:block;font-size:17px;color:var(--text)}
+.measure,.band,.rank{display:grid;gap:6px;align-items:center;min-height:20px;font-size:12px}
+.measure{grid-template-columns:auto 1fr auto;height:10%;min-height:22px}
+.measure:before,.trace-legend span:before,.band label:before,.rank b:before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--tone)}
+.band label:before,.rank b:before,.trace-legend span:before{margin-right:5px}
+#distribution{display:grid;align-content:space-around;flex:1;overflow:auto}
+.band{grid-template-columns:89px 1fr auto 47px;min-height:16px}
+.band b{min-width:40px}
+.band i{display:block;height:5px;background:var(--grid);border-radius:6px;overflow:hidden}
+.band i:before{content:"";display:block;width:var(--value);height:100%;border-radius:inherit;background:var(--tone)}
+.band span,.rank span,.trace-axis,.trace-legend,.trace-name small{color:var(--dim)}
+.band b,.band span,.rank span,.trace-row>span:last-child{text-align:right}
+#summary #rankTitle{border-top:1px solid var(--grid);padding-top:5px;margin-top:4px}
+#shares{display:flex;gap:2px;height:6px;border-radius:3px;overflow:hidden;background:var(--grid);margin:5px 0}
+.rank{grid-template-columns:minmax(0,1fr) 88px 60px}
+.rank span:first-child{text-align:left}
+.rank b{text-align:left;font-weight:500}
+#ranking .rank{height:21px}
+#issues{margin:7px 0;padding:6px 9px;display:flex;align-items:center;gap:7px;border-radius:7px;background:color-mix(in srgb,var(--tone) 10%,transparent);color:var(--tone);font-size:13px}
+#issues small{margin-left:auto;color:var(--dim);font-size:12px}
+#summary #issues .icon,#summary .alert .icon{color:var(--tone)}
+.alert{position:relative;width:100%;gap:6px;text-align:left;min-height:35px;font-size:13px}
+.alert:not(:last-child):after{content:"";position:absolute;left:8px;top:calc(50% + 10px);height:calc(100% - 20px);border-left:1px solid var(--grid)}
 .alert b{color:var(--tone);font-weight:500}
-.alert span{color:var(--tone);font-size:14px;flex:none;white-space:nowrap;font-variant-numeric:tabular-nums}
-.alert time{font-size:13px}
-#alerts .empty .icon{color:var(--green);width:25px;height:25px}
+.alert time{font-size:12px}
+.row-space{position:relative;overflow-anchor:none;overflow:clip}
+.row-layer{position:absolute;inset:0 0 auto}
+/* 两个独立视口使用相同的时间窗。窄屏纵向排列，避免压缩设备名和时间格。 */
+#tracePair .trace-panel+section{border-left:1px solid var(--grid)}
+#tracePair .expand-trace{margin-left:auto;color:var(--cyan)}
+#summary #tracePair .trace-count{background:color-mix(in srgb,var(--tone) 12%,transparent);color:var(--tone)}
+#tracePair .trace-row{grid-template-columns:22% minmax(0,1fr) 82px;gap:6px}
+#tracePair .trace-track{gap:1px}
+#tracePair .trace-name small{min-width:16px}
+#tracePair .trace-name{gap:4px}
+#tracePair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));min-height:0}
+.trace-panel{display:flex;flex-direction:column;min-height:0;padding:0 16px;border-top:1px solid var(--grid);font-size:12px}
+.trace-tools,#filters,#ranges,.trace-name,.trace-track,.trace-legend,.trace-ticks{display:flex;align-items:center}
+.trace-tools{gap:9px;padding:5px 0;flex-wrap:wrap}
+#summary .trace-count{background:var(--tile);padding:1px 5px;border-radius:5px;color:var(--cyan)}
+.trace-panel small{font-size:12px}
+#ranges,#filters{margin-left:auto;border:1px solid var(--grid);border-radius:8px;padding:2px}
+.trace-panel button{font-size:12px;gap:4px;padding:3px 7px;white-space:nowrap}
+#timeline button[aria-pressed=true],.expand-trace{background:color-mix(in srgb,var(--cyan) 14%,transparent);color:var(--cyan)}
+#traceSearch{background:var(--bg);border:1px solid var(--grid);color:var(--text);border-radius:6px;font:inherit;padding:5px;width:130px}
+.trace-legend{gap:15px;flex-wrap:wrap;padding:6px 0 9px;color:var(--dim);border-bottom:1px solid var(--grid)}
+#bucketSize{margin-left:auto}
+.trace-body{position:relative;flex:1;min-height:0;container-type:size;display:grid;grid-template-columns:minmax(0,1fr);align-items:center}
+.trace-rows{--row:21px;min-width:0}
+.expanded .trace-rows{--row:27px}
+@supports(height:round(down,100cqh,21px)){
+    .trace-body .trace-rows{height:round(down,100cqh,var(--row))}
+}
+.trace-empty{position:absolute;inset:0;display:grid;place-content:center;color:var(--dim)}
+.trace-rows{height:100%;overflow:auto;scrollbar-gutter:stable}
+.trace-row{display:grid;grid-template-columns:19% minmax(0,1fr) 116px;gap:12px;align-items:center;height:21px}
+.expanded .trace-row{height:27px;grid-template-columns:19% minmax(0,1fr) 12% 116px;font-size:13px}
+.trace-name{gap:6px;min-width:0}
+.trace-name small{min-width:23px}
+#summary .trace-name .icon{width:15px;height:15px}
+.trace-row[data-index]:hover,.expanded .trace-row[data-index]:nth-child(even){background:var(--tile)}
+.trace-state{color:var(--tone);text-align:center}
+.trace-value{color:var(--tone);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.trace-track{gap:min(2px,.28cqw);height:100%}
+.trace-track i{flex:1;min-width:0;height:49%;border-radius:2px}
+.trace-track i:hover{outline:1px solid var(--text)}
+.trace-ticks{justify-content:space-between}
+.trace-panel .trace-axis{font-size:11px;white-space:nowrap;overflow:hidden;scrollbar-gutter:stable}
+@container summary (max-width:900px){
+    #summaryStats section{padding-inline:8px}
+    .trace-tools{gap:4px}
+    .trace-panel button{padding-inline:4px}
+    #summary #rankTitle,#summary section h2{font-size:14px}
+    #tracePair .trace-panel{padding-inline:8px}
+    #tracePair .trace-tools>small{display:none}
+    #tracePair .trace-name small{display:none}
+    #timeline .trace-tools{gap:3px}
+    .band{grid-template-columns:84px 1fr auto 45px;gap:3px}
+    .trace-track{gap:1px}
+}
+@container summary (max-width:740px){
+    #summaryStats{grid-template-columns:1fr;grid-template-rows:repeat(3,240px);overflow:auto}
+    #summaryStats section+section{border-top:1px solid var(--grid);border-left:none}
+    #summary section h2{font-size:13px}
+    .trace-panel{padding-inline:8px}
+    .trace-tools{gap:4px}
+    .trace-legend{gap:6px}
+    #tracePair{grid-template-columns:1fr;grid-template-rows:repeat(2,minmax(120px,1fr));overflow:auto}
+    #tracePair .trace-panel+section{border-left:0}
+    #tracePair .trace-tools>small{display:inline}
+    #summary #timeline #ranges{margin-left:0}
+    .trace-tools{justify-content:space-between}
+    #timeline #traceSearch{width:100px}
+    .trace-track{gap:1px}
+    .trace-name small,#summary .trace-name .icon,.trace-ticks span:not(:first-child):not(:last-child){display:none}
+    #tracePair .trace-ticks span:not(:first-child):not(:last-child){display:inline}
+    .trace-row,.expanded .trace-row{font-size:11px;gap:4px;grid-template-columns:24% 1fr 90px}
+    .expanded .trace-row{grid-template-columns:21% 1fr 17% 90px}
+    #summary .trace-panel .trace-axis{font-size:10px;white-space:normal}
+    #summary .trace-panel button{font-size:11px}
+    #summary #timeline h2{margin-right:auto}
+    #summary #timeline #filters{margin-left:0}
+    #summary .health-rings b{font-size:16px}
+}
 /* 底部两表高度一致，表头固定，独立滚动。左侧多两项采集指标，分配更宽的空间。 */
 #status{display:grid;grid-template-columns:1.19fr 1fr;gap:18px;min-height:0;min-width:0}
 #status h2{min-height:46px;padding:0 16px;font-size:17px}
@@ -293,15 +377,16 @@ tr[data-device]:hover,.selected{background:color-mix(in srgb,var(--cyan) 9%,tran
 .related td:first-child{color:var(--plot-b)}
 .compact #status{grid-template-columns:minmax(0,1fr);grid-template-rows:repeat(2,210px);gap:12px}
 .english h2 small{font-size:13px}
+.compact.english:not(.narrow) header code{display:none}
 .compact header{position:sticky;top:0;z-index:3;background:var(--bg)}
 .compact main{flex:none;grid-template-columns:minmax(0,1fr);grid-template-rows:auto 460px auto auto;gap:12px;padding:12px}
 .compact .metrics{grid-template-columns:repeat(3,minmax(0,1fr));grid-auto-rows:84px;gap:10px}
 .compact aside{grid-template-columns:1fr 1fr;grid-template-rows:230px;gap:12px}
 .compact .tile{padding:0 14px}
 .compact .tile b{font-size:23px}
-.compact .ring{width:100px} .compact .states{gap:6px 12px} .compact .band{grid-template-columns:95px 1fr 40px 55px;gap:6px}
-.compact #summary{grid-template-rows:50px repeat(2,197px)}
 .narrow main{grid-template-rows:auto 350px auto auto}
+.narrow main:has(#summary:not([hidden]):not(.expanded)){grid-template-rows:auto 540px auto auto}
+.narrow #summary:not(.expanded){grid-template-rows:50px minmax(240px,1fr) 244px}
 .narrow header{gap:8px;padding:0 12px;height:55px}
 .narrow strong{font-size:17px}.narrow.english header time{display:none}.narrow nav{margin-left:auto}
 .narrow code,.narrow .live-label,.narrow .hint,.narrow header>.logo{display:none}
@@ -311,9 +396,6 @@ tr[data-device]:hover,.selected{background:color-mix(in srgb,var(--cyan) 9%,tran
 .narrow h2{padding:0 12px;gap:6px;font-size:16px}
 .narrow h2 b{font-size:16px}
 .narrow #map>svg{min-width:0}
-.narrow #summary{grid-template-columns:1fr;grid-template-rows:50px repeat(4,192px);padding:0}
-.narrow #summary section:nth-of-type(even){border-left:0;border-top:1px solid var(--grid)}
-.narrow #summary>h2{position:sticky;top:0;z-index:1;background:var(--panel)}
 .narrow #topology>h2{flex-wrap:wrap;min-height:52px;padding-block:6px}
 .narrow #topology>h2:has(#deviceCoverage:not([hidden])){grid-template-columns:minmax(0,1fr) auto}
 .narrow #deviceCoverage{grid-area:2/1/3/-1;justify-self:center}
@@ -324,6 +406,8 @@ tr[data-device]:hover,.selected{background:color-mix(in srgb,var(--cyan) 9%,tran
 `;
 // 图标以 32×32 为基准。面板与图谱使用同一套轮廓，不依赖宿主的图标库或网络字体。
 const icons = {
+    search: 'M23 14a10 10 0 1 0-20 0 10 10 0 1 0 20 0M21 21l8 8',
+    expand: 'M4 11V4h7M21 4h7v7M4 21v7h7M21 28h7v-7',
     device: 'M5 4h22v17H5zM16 21v6M10 27h12',
     power: 'M16 3v12M9 7a12 12 0 1 0 14 0',
     clock: 'M16 3a13 13 0 1 0 .01 0M16 9v8l5 3',
@@ -452,7 +536,7 @@ function trendCard(key, label, t) {
             <div class="trend-readout"></div>
         </div>
         <div class="chart" tabindex="0" aria-label="${label} · ${t.cursorHint}">
-            <svg viewBox="0 0 450 122" preserveAspectRatio="none" aria-hidden="true">
+            <svg viewBox="0 0 450 122" aria-hidden="true">
                 <defs><linearGradient id="${key}Area" x2="0" y2="1">
                     <stop stop-color="var(--tone)" stop-opacity=".3"/><stop offset="1" stop-color="var(--tone)" stop-opacity=".015"/>
                 </linearGradient></defs>
@@ -474,8 +558,6 @@ function trendCard(key, label, t) {
 // 初始化静态面板和表头，后续刷新只更新动态区域。
 function layout(t) {
     // 默认保留完整的链路画布，分布、排行与告警历史按需在原位展开。
-    const panel = (name, id, symbol, hint = '') =>
-        `<section><h2 title="${hint}">${icon(symbol)}${name}<small></small></h2><div id="${id}" class="scroll"></div></section>`;
     return `<style>${styles}</style><div id="screen">
         <header><img class="logo" alt=""/><strong>${t.title}</strong><code>SNET / DAQ</code>
             <span class="live-label">${t.realtime}</span><time></time>
@@ -490,11 +572,21 @@ function layout(t) {
             <div id="map"></div>
             <button id="notice" aria-controls="summary" aria-expanded="false"></button>
             <div id="summary" hidden>
-                <h2>${icon('overview')}${t.overview}<button id="dismiss">${icon('arrow')}${t.topology}</button></h2>
-                ${panel(t.distribution, 'distribution', 'layers', t.bandHint)}
-                ${panel(t.online, 'online', 'link')}
-                ${panel(t.rank, 'ranking', 'wave', t.rateHint)}
-                ${panel(t.history, 'alerts', 'bell')}
+                <h2>${icon('overview')}${t.overview}<button id="collapseTrace" hidden>${icon('arrow')}${t.returnSummary}</button>
+                    <button id="dismiss">${icon('arrow')}${t.topology}</button></h2>
+                <div id="summaryStats">
+                    <section><h2>${icon('overview')}${t.health}</h2><div id="health">${healthPanel(t)}</div></section>
+                    <section><h2 title="${t.bandHint}">${icon('layers')}${t.distribution}<small></small></h2>
+                        <div id="distribution"></div>
+                        <h2 id="rankTitle" title="${t.rateHint}">${icon('wave')}${t.rank}<small></small></h2>
+                        <div id="shares"></div><div class="rank"><span>${t.target}</span><span>msg/s</span><span>${t.share}</span></div>
+                        <div id="noTargets" hidden>${t.empty}</div><div id="ranking" class="scroll" tabindex="0"></div>
+                    </section>
+                    <section><h2>${icon('bell')}${t.events}<small id="eventCount"></small></h2>
+                        <div id="issues"></div><div id="alerts" class="scroll"></div></section>
+                </div>
+                <div id="tracePair">${timelinePanel(t,true)}${timelinePanel(t,false)}</div>
+                ${timelinePanel(t)}
             </div>
         </section>
         <aside>${trendCard('quality', t.quality, t)}${trendCard('rate', t.rateTrend, t)}</aside>
@@ -508,7 +600,9 @@ function sample(devices, previous, elapsed, now, t) {
     const alarms = new Map();
     // 只检查上帧仍告警的对象。缺少样本、停机、删除和暂停都不能作为恢复依据。
     const recovered = new Set();
-    const alarm = (key, name, message, severity = 3, time = now) => alarms.set(key, { name, message, severity, now: time });
+    // 告警按角色和原始标识定位；共享目标的分支告警仍保留来源和目标的完整名称。
+    const alarm = (key, name, message, severity = 3, time = now, trace = 's:' + key.slice(key.indexOf(':') + 1)) =>
+        alarms.set(key, { name, message, severity, now: time, trace });
     // 仅计算已收到结果的逻辑点；首批数据尚未处理完时，未上报点既不算失败也不触发告警。
     for (const d of devices) {
         d.quality = d.valid == null || !d.sampled ? null : (100 * d.valid) / d.sampled;
@@ -592,9 +686,9 @@ function sample(devices, previous, elapsed, now, t) {
             if (edge.state === 0 && old?.delay >= latencyLimitMs && edge.delay < latencyLimitMs)
                 recovered.add('slow:' + edge.id);
             if (edge.state === 3)
-                alarm('failed:' + JSON.stringify([d.id, edge.id]), d.name + ' → ' + edge.name, t.failed);
+                alarm('failed:' + JSON.stringify([d.id, edge.id]), d.name + ' → ' + edge.name, t.failed, 3, now, 't:' + edge.id);
             // 按插件调用完成耗时判断高延迟，阈值为一秒，不把消息间隔误当作网络时延。
-            if (edge.state === 0 && edge.delay >= latencyLimitMs) alarm('slow:' + edge.id, edge.name, t.slow);
+            if (edge.state === 0 && edge.delay >= latencyLimitMs) alarm('slow:' + edge.id, edge.name, t.slow, 3, now, 't:' + edge.id);
         }
     }
     for (const target of targets.values()) {
@@ -632,6 +726,7 @@ function record(history, snapshot) {
             if (before >= 10 && Math.abs(after - before) >= before * 0.5)
                 alarms.set('swing:' + target.id, {
                     name: target.name,
+                    trace: 't:' + target.id,
                     message: history.t.swing,
                     severity: 2,
                     now
@@ -661,7 +756,7 @@ function record(history, snapshot) {
         const message = kind === 'plugin' ? history.t.plugin : kind === 'bad' ? history.t.quality
             : kind === 'swing' ? history.t.rate : history.t.forwarding;
         history.alerts.unshift({
-            name: previous.name, message, severity: 0, now,
+            name: previous.name, trace: previous.trace, message, severity: 0, now,
             elapsed: Math.max(0, Math.floor((now - previous.started) / 1000))
         });
     }
@@ -700,7 +795,7 @@ function closestSample(rows, time) {
 }
 
 // 质量取最低点，转发速率取最高点。数值相同时保留首次发生时间；缺测不参与平均。
-function trendData(rows, quality, channel) {
+function trendData(rows, quality, channel, width = 450, height = 122) {
     const values = rows.map(row => quality ? row.average : channel == null ? row.total : row.rates.get(channel));
     let low = -1, high = -1, sum = 0, count = 0;
     values.forEach((v, i) => {
@@ -713,14 +808,16 @@ function trendData(rows, quality, channel) {
     const min = quality ? Math.min(99, Math.floor(values[low] ?? 99)) : 0;
     const max = quality ? 100 : Math.ceil(Math.max(1, values[high] ?? 1) * 1.1 / 2) * 2;
     const start = rows[0].now, span = rows.at(-1).now - start;
-    const x = i => 59 + (span ? Math.round(36500 * (rows[i].now - start) / span) / 100 : 0);
-    const y = v => 10 + 86 * (max - v) / (max - min);
-    return { rows, values, x, y, min, max, span, mean: count ? sum / count : null,
+    // 图表视口与 CSS 内容区同尺寸，只改变坐标范围，宽屏和竖屏均保持字形比例。
+    const right = width - 26, bottom = height - 26;
+    const x = i => 59 + (span ? Math.round((right - 59) * 100 * (rows[i].now - start) / span) / 100 : 0);
+    const y = v => 10 + (bottom - 10) * (max - v) / (max - min);
+    return { rows, values, x, y, min, max, span, width, right, bottom, mean: count ? sum / count : null,
         extreme: quality ? low : high, other: values[quality ? high : low], format: quality ? pct : rateValue };
 }
 
 // 同一横向像素只保留首尾和局部极值，按原时间排序，缩放不丢尖峰。缺测或长时间中断处断开。
-function trendPath({ rows, values, x, y }, areaId) {
+function trendPath({ rows, values, x, y, bottom }, areaId) {
     let path = '', area = '', first = -1, last = -1, begin, low, high, column = -1;
     const flush = () => {
         if (column < 0) return;
@@ -736,7 +833,7 @@ function trendPath({ rows, values, x, y }, areaId) {
         flush();
         if (first < 0) return;
         area += first === last ? `<circle cx="${x(first)}" cy="${y(values[first])}" r="3" fill="var(--tone)"/>`
-            : `<path d="${path}V96H${x(first)}Z" fill="url(#${areaId})"/><path d="${path}" fill="none" stroke="var(--tone)" stroke-width="2.2" stroke-linejoin="round"/>`;
+            : `<path d="${path}V${bottom}H${x(first)}Z" fill="url(#${areaId})"/><path d="${path}" fill="none" stroke="var(--tone)" stroke-width="2.2" stroke-linejoin="round"/>`;
         first = last = -1;
         path = '';
     };
@@ -757,19 +854,19 @@ function trendPath({ rows, values, x, y }, areaId) {
 
 // 刻度按时间等分，首尾密集采样不影响标签间距。
 function trendPlot(data, key, label) {
-    const { rows, values, min, max, span, format, x, y, extreme } = data;
+    const { rows, values, min, max, span, format, x, y, extreme, right, bottom } = data;
     if (extreme < 0) return '';
     const ticks = Math.min(3, rows.length, Math.floor(span / 1000) + 1);
     let svg = '';
     for (let i = 0; i < 3; i++) {
         const v = max - (max - min) * i / 2;
         const text = format(v);
-        svg += `<path d="M59 ${y(v)}H424" stroke="var(--grid)" stroke-dasharray="3 4"/>
-            <text x="52" y="${y(v)+4}" ${text.length > 6 ? 'textLength="50" lengthAdjust="spacingAndGlyphs"' : ''} text-anchor="end">${text}</text>`;
+        svg += `<path d="M59 ${y(v)}H${right}" stroke="var(--grid)" stroke-dasharray="3 4"/>
+            <text x="52" y="${y(v)+4}" ${text.length > 6 ? 'font-size="' + Math.min(12, 78/text.length) + '"' : ''} text-anchor="end">${text}</text>`;
         if (i < ticks) {
             const f = i / Math.max(1, ticks - 1);
             const time = clock(rows[0].now + span * f);
-            svg += `<text x="${59+365*f}" y="117" text-anchor="middle">${span < 240000 ? time.slice(3) : time.slice(0,5)}</text>`;
+            svg += `<text x="${59+(right-59)*f}" y="${bottom+20}" text-anchor="middle">${span < 240000 ? time.slice(3) : time.slice(0,5)}</text>`;
         }
     }
     svg += trendPath(data, key + 'Area');
@@ -777,9 +874,9 @@ function trendPlot(data, key, label) {
         const px = x(extreme), py = y(values[extreme]);
         const title = label + ' ' + format(values[extreme]);
         const w = Math.max(92, title.length * 8 + 16);
-        const left = Math.max(59, Math.min(424-w, px-w/2));
+        const left = Math.max(59, Math.min(right-w, px-w/2));
         svg += `<circle cx="${px}" cy="${py}" r="4" fill="var(--yellow)" stroke="var(--panel)"/>
-            <g class="callout" font-size="13" transform="translate(${left} ${py + (py > 53 ? -34 : 10)})">
+            <g class="callout" font-size="13" transform="translate(${left} ${py + (py > (bottom+10)/2 ? -34 : 10)})">
                 <rect width="${w}" height="23" rx="6" fill="var(--panel)" stroke="var(--grid)"/>
                 <text x="${w/2}" y="16" text-anchor="middle" fill="var(--yellow)">${title}</text>
             </g>`;
@@ -831,7 +928,10 @@ function createTrends(root, history, t) {
         for (const card of cards) {
             const { key, panel, plot, latest, extreme, fields } = card;
             const quality = key === 'quality';
-            const data = card.data = trendData(rows, quality, channel);
+            const width = card.chart.clientWidth || 450, height = card.chart.clientHeight || 122;
+            const data = card.data = trendData(rows, quality, channel, width, height);
+            plot.ownerSVGElement.setAttribute('viewBox', `0 0 ${width} ${height}`);
+            card.cursor.firstElementChild.setAttribute('d', 'M0 4V' + data.bottom);
             const { values, format, x, y } = data;
             const current = values.at(-1);
             setText(panel.querySelector('h2 b span'), format(current));
@@ -882,7 +982,7 @@ function createTrends(root, history, t) {
         // 将屏幕坐标换算到共用 SVG 视口，不受桌面缩放和窗口最大化影响。
         const timeAt = event => {
             const rect = chart.getBoundingClientRect();
-            const fraction = ((event.clientX - rect.left) * 450 / rect.width - 59) / 365;
+            const fraction = ((event.clientX - rect.left) * card.data.width / rect.width - 59) / (card.data.right - 59);
             return rows[closestSample(rows, rows[0].now + fraction * card.data.span)].now;
         };
         chart.onpointermove = event => {
@@ -924,7 +1024,10 @@ function createTrends(root, history, t) {
         }
     });
 
-    return (targets, changed) => {
+    // 窗内最大化、还原及宿主缩放都会改变卡片比例，无须等待下一次采集。
+    const resize = new ResizeObserver(draw);
+    for (const card of cards) resize.observe(card.chart);
+    function update(targets, changed) {
         if (!changed) return draw();
         channels = targets.map(({ id, name }) => ({ id, name }));
         const names = [t.combined, ...channels.map(d => d.name)];
@@ -943,7 +1046,8 @@ function createTrends(root, history, t) {
             }
         });
         choose(channels.findIndex(d => d.id === channel));
-    };
+    }
+    return { update, dispose: () => resize.disconnect() };
 }
 
 
@@ -951,33 +1055,391 @@ function createTrends(root, history, t) {
 function distribution(items, total) {
     return items.map(([name, count, color]) => {
         const share = total ? 100 * count / total : 0;
-        return `<div class="band">${escape(name)}<i style="--tone:${color};--value:${share}%"></i>
+        return `<div class="band"><label style="--tone:${color}">${escape(name)}</label><i style="--tone:${color};--value:${share}%"></i>
             <b>${num(count)}</b><span>${pct(share)}</span></div>`;
     }).join('');
 }
 
-// 在线率保留一个环图，右侧按运行状态列出设备数量和占比。
-function availability(items, total, value, label) {
-    let start = 0;
-    const parts = [], states = [];
-    for (const [name, count, color] of items) {
-        const share = total ? 100 * count / total : 0;
-        parts.push(`${color} ${start}% ${start + share}%`);
-        start += share;
-        states.push(`<div style="--tone:${color}"><label>${escape(name)}</label>
-            <b>${num(count)}</b><span>${pct(share)}</span></div>`);
-    }
-    return `<div class="ring" style="--segments:conic-gradient(${parts.join(',')},var(--grid) 0)">
-        <b>${value}</b><span>${label}</span></div><div class="states">${states.join('')}</div>`;
+// 环图只初始化一次，刷新时改变弧长，保持过渡连续。图例顺序由外向内。
+function healthPanel(t) {
+    const tones = [colors[0], colors[1], 'var(--plot-d)'];
+    const circles = tones.map((tone,i) => {
+        const shape = `cx="60" cy="60" r="${55-11*i}"`;
+        return `<circle ${shape}/><circle ${shape} class="arc" pathLength="100" style="--tone:${tone}"/>`;
+    });
+    return `<div class="health-rings"><svg viewBox="0 0 120 120" aria-hidden="true">${circles.join('')}</svg>
+        <div><b></b>${t.onlineRate}</div></div>` +
+        [t.excellent,t.onlineDevices,t.channels].map((label,i) =>
+            `<div class="measure" style="--tone:${tones[i]}">${label}<b></b></div>`).join('');
 }
 
-// 排行条使用最高实际吞吐量作基准，零速率不补最小宽度。
-function ranking(targets, t) {
-    const top = targets[0]?.rate || 1;
-    return targets.map((d, i) => `<div class="rank"><span>${pad(i + 1)}</span>
-        <b class="clip" title="${escape(d.name)}">${escape(d.name)}</b>
-        <i style="--value:${100 * (d.rate ?? 0) / top}%"></i><strong>${rate(d.rate)}</strong></div>`).join('')
-        || `<div class="empty">${t.empty}</div>`;
+// 概览可见时才进行排行排序。占比分母包含所有已测速通道，零吞吐与尚未得到基线分开显示。
+function createRanking(get, t) {
+    let total;
+    const tones = [colors[1], 'var(--plot-d)', 'var(--plot-b)', colors[4]];
+    const tone = i => tones[Math.min(i, 3)];
+    const viewport = virtualRows(get('ranking'), 21, (d,i) => `<div class="rank" style="--tone:${tone(i)}">
+        <b class="clip" title="${escape(d.name)}">${escape(d.name)}</b><span>${rateValue(d.rate)}</span>
+        <span>${d.rate == null || !total ? dash : pct(100*d.rate/total)}</span></div>`);
+    return {
+        update(targets, sum) {
+            total = sum;
+            const ranked = [...targets].sort((a,b) => (b.rate ?? -1) - (a.rate ?? -1));
+            setText(get('rankTitle').querySelector('small'), rate(total));
+            // 进度条最多展示前三名及其余合计，完整占比由虚拟列表提供。
+            const shares = ranked.slice(0,3).map(d => d.rate || 0);
+            const rest = total - shares.reduce((a,b) => a+b,0);
+            if (rest > 0) shares.push(rest);
+            get('shares').innerHTML = shares.map((value,i) => value > 0 ?
+                `<i style="flex:${value};background:${tone(i)}"></i>` : '').join('');
+            get('noTargets').hidden = targets.length > 0;
+            viewport.update(ranked);
+        },
+        dispose: viewport.dispose
+    };
+}
+
+// 每个设备只保留半小时的秒级状态与读数。按角色隔离标识，避免同名设备或共用转发端串线。
+// 状态码按严重程度排列；同一时间格内优先展示最严重的观测，行末始终显示最新状态。
+const historySeconds = 1800;
+const traceColors = ['var(--grid)', colors[4], colors[0], colors[1], colors[2], colors[2], colors[2],
+    colors[3], colors[3], colors[3], colors[3]];
+
+function traceCode(device, source, alarms) {
+    if (device.state === 1) return 1;
+    if (device.state === 3) {
+        if (!source) return 8;
+        if (device.reconnecting) return 10;
+        return device.pluginFailed ? 9 : 7;
+    }
+    if (device.state === 2) {
+        if (!source && alarms.has('swing:' + device.id)) return 6;
+        if (!source && alarms.has('slow:' + device.id)) return 5;
+        return 4;
+    }
+    return source ? 2 : 3;
+}
+
+// 秒槽采用环形覆盖。刷新暂停时清空跨过的槽位，系统时间回拨时整体重置。
+function recordTimeline(traces, snapshot) {
+    const second = Math.floor(snapshot.now / 1000);
+    // 用独立帧标记识别同一毫秒内的设备删除，不保留整份历史快照。
+    const frame = Symbol();
+    let affected = 0;
+    const append = (d, source) => {
+        const key = (source ? 's:' : 't:') + d.id;
+        let row = traces.get(key);
+        if (!row) {
+            row = { key, source, states: new Uint8Array(historySeconds), values: new Float64Array(historySeconds) };
+            traces.set(key, row);
+        }
+        if (row.second > second || second - row.second >= historySeconds) row.states.fill(0);
+        else if (row.second + 1 < second) {
+            const from = (row.second + 1) % historySeconds, to = second % historySeconds;
+            if (from > to) row.states.fill(0, from);
+            row.states.fill(0, from > to ? 0 : from, to);
+        }
+        row.frame = frame;
+        row.device = d;
+        row.code = traceCode(d, source, snapshot.alarms);
+        if (row.code >= 4) affected++;
+        const index = second % historySeconds;
+        // 同秒重复推送不抹掉已经观察到的异常，但行末状态仍取最新帧。
+        if (row.second !== second || row.code >= row.states[index]) {
+            row.states[index] = row.code;
+            row.values[index] = (source ? d.valid : d.rate) ?? NaN;
+        }
+        row.second = second;
+    };
+    for (const device of snapshot.devices) append(device, true);
+    for (const target of snapshot.targets) append(target, false);
+    for (const [key, row] of traces) if (row.frame !== frame) traces.delete(key);
+    return affected;
+}
+
+// 时间范围固定分为 60 格，分钟数恰好等于每格的秒数。缺测槽没有读数，不用零补齐。
+function traceSample(row, start, seconds) {
+    let code = 0, at = start;
+    for (let s = Math.max(0,start); s < start + seconds; s++) {
+        const state = row.states[s % historySeconds];
+        if (state >= code) {
+            code = state;
+            at = s;
+        }
+    }
+    return { code, at, value: code ? row.values[at % historySeconds] : NaN };
+}
+
+// 时间线和排行共用虚拟窗口。只在跨行或尺寸变化时重绘可见区，滚动不遍历全部设备。
+function virtualRows(box, height, render, onRange) {
+    const space = document.createElement('div');
+    const layer = document.createElement('div');
+    space.className = 'row-space';
+    layer.className = 'row-layer';
+    space.append(layer);
+    box.append(space);
+    let items = [], first = -1, pending = 0, previous = '';
+    function paint(force = false) {
+        if (!box.clientHeight) return;
+        const start = Math.max(0, Math.floor((box.scrollTop + 0.5) / height));
+        if (!force && first === start) return;
+        first = start;
+        const end = Math.min(items.length, start + Math.ceil(box.clientHeight / height) + 1);
+        layer.style.transform = 'translateY(' + start * height + 'px)';
+        // 相同的可见内容沿用原节点，让悬浮详情不被每秒一次的宿主刷新打断。
+        const markup = items.slice(start, end).map((item, i) => render(item, start + i)).join('');
+        if (markup !== previous) {
+            layer.innerHTML = markup;
+            previous = markup;
+        }
+        onRange?.(start, Math.min(items.length, start + Math.floor(box.clientHeight / height)), items.length);
+    }
+    const observer = new ResizeObserver(() => paint(true));
+    observer.observe(box);
+    box.onscroll = () => {
+        if (!pending) pending = requestAnimationFrame(() => {
+            pending = 0;
+            paint();
+        });
+    };
+    return {
+        update(list, rowHeight = height, reset = false) {
+            const anchor = reset ? 0 : box.scrollTop / height;
+            height = rowHeight;
+            items = list;
+            space.style.height = list.length * height + 'px';
+            if (reset || box.scrollTop !== anchor * height) box.scrollTop = anchor * height;
+            paint(true);
+        },
+        dispose() {
+            observer.disconnect();
+            cancelAnimationFrame(pending);
+            box.onscroll = null;
+        }
+    };
+}
+
+// 静态控件与动态行分离，实时刷新不替换搜索框、筛选按钮和固定时间刻度。
+const tracePeriods = [3, 10, 15, 30];
+function timelinePanel(t, source) {
+    const detail = source === undefined;
+    const id = detail ? 'timeline' : source ? 'sourceTrace' : 'targetTrace';
+    const title = detail ? '' : source ? t.sourceTimeline : t.targetTimeline;
+    const buttons = (labels, group) => labels.map((label, i) =>
+        `<button data-${group}="${i}" aria-pressed="${group === 'filter' ? !i : i === 1}">${label}${group === 'filter' ? '<span></span>' : ''}</button>`).join('');
+    const controls = detail ? `
+        <div id="ranges" role="group" aria-label="${t.period}">${buttons(tracePeriods.map(m => m + ' ' + t.minutes), 'period')}</div>
+        <div id="filters" role="group" aria-label="${t.type}">${buttons([t.all,t.abnormal], 'filter')}</div>
+        <input id="traceSearch" type="search" autocomplete="off" placeholder="${t.searchName}" aria-label="${t.searchName}">` :
+        `<small>${t.recent} 10 ${t.minutes}</small>
+        <button class="expand-trace" aria-controls="timeline" aria-label="${t.expand} · ${title}">${icon('expand')}${t.expand}</button>`;
+    return `<section id="${id}" class="trace-panel" style="--tone:${source ? colors[0] : colors[1]}">
+        <div class="trace-tools">
+            <h2>${icon(detail ? 'history' : source ? 'chip' : 'send')}<span class="trace-title">${title}</span><small class="trace-count"></small></h2>
+            ${controls}
+        </div>
+        ${detail ? '<div class="trace-legend"></div>' : ''}
+        <div class="trace-body"><div class="trace-rows" tabindex="0" aria-label="${title}"></div><div class="trace-empty" hidden></div></div>
+        <div class="trace-row trace-axis"><span class="trace-range"></span><span class="trace-ticks"></span>${detail ? '<span class="trace-state">' + t.status + '</span>' : ''}<span class="trace-unit">${source ? t.valid : t.rate}</span></div>
+    </section>`;
+}
+
+// 概览始终显示完整的同一时间窗。明细只筛选所属角色，按稳定标识定位同名设备。
+function traceSelection(traces, source, query = '', issuesOnly = false, located = null) {
+    const rows = [];
+    let count = 0, issues = 0;
+    for (const row of traces.values()) {
+        if (row.source !== source) continue;
+        count++;
+        if (row.code >= 4) issues++;
+        if (located ? row.key === located : (!issuesOnly || row.code >= 4) &&
+            (!query || row.device.name.toLowerCase().includes(query))) rows.push(row);
+    }
+    return { rows, count, issues };
+}
+
+// 三个视口仅保存可见行及其索引，直接引用同一份设备历史，切换视图不复制秒级数据。
+function createTimeline(get, traces, t, onCollapse) {
+    const summary = get('summary'), search = get('traceSearch'), detail = get('timeline');
+    const filters = get('filters'), periods = get('ranges');
+    const labels = [t.unobserved, t.offline, t.normalSource, t.normalTarget, t.warning, t.slow, t.swing, t.bad, t.failed, t.pluginError, t.reconnecting];
+    let active = null, second = 0, trigger, summaryTop;
+    const reading = (source, value) => !Number.isFinite(value) ? dash : source ? num(value) + ' ' + t.pointUnit : rate(value);
+    function render(row, index, minutes, expanded, second) {
+        const d = row.device;
+        const status = row.code === 5 || row.code === 6 ? labels[row.code] : d.status;
+        const cells = [];
+        for (let i = 0; i < 60; i++) {
+            const start = second + 1 - (60 - i) * minutes;
+            const { code } = traceSample(row, start, minutes);
+            cells.push(`<i data-slot="${i}" style="background:${traceColors[code]}"></i>`);
+        }
+        const value = row.source ? (d.valid == null ? dash : num(d.valid)) + ' / ' + num(d.points) : rate(d.rate);
+        return `<div class="trace-row" data-index="${index}" style="--tone:${traceColors[row.code]}" title="${escape(d.name)} · ${status}">
+            <span class="trace-name"><small>${pad(index+1)}</small>${expanded ? icon(row.source ? 'chip' : 'send') : ''}<b class="clip">${escape(d.name)}</b></span>
+            <span class="trace-track">${cells.join('')}</span>${expanded ? `<span class="trace-state clip">${status}</span>` : ''}
+            <span class="trace-value">${value}</span></div>`;
+    }
+    // 每个视口独立维护滚动偏移；时间刻度和悬浮读数采用同一帧的采样时间。
+    function createView(panel, expanded) {
+        const find = name => panel.querySelector('.trace-' + name);
+        const rows = find('rows'), ticks = find('ticks'), range = find('range'), empty = find('empty'), count = find('count');
+        const height = expanded ? 27 : 21;
+        let list = [], minutes = tracePeriods[1], second = 0;
+        const viewport = virtualRows(rows, height, (row, index) => render(row, index, minutes, expanded, second),
+            (first, last, total) => setText(range, total ? `${t.shown} ${first+1}–${last} / ${total}` : '0'));
+        // 悬浮时才格式化时间和历史读数，避免每秒构造数百个重复提示。
+        rows.onpointerover = event => {
+            const cell = event.target.closest('[data-slot]');
+            if (!cell) return;
+            const row = list[cell.closest('[data-index]').dataset.index];
+            const start = second + 1 - (60 - Number(cell.dataset.slot)) * minutes;
+            const { code, at, value } = traceSample(row, start, minutes);
+            cell.title = row.device.name + ' · ' + clock(start*1000) + ' – ' + clock((start+minutes)*1000) +
+                '\n' + labels[code] + (code ? ' · ' + clock(at*1000) + ' · ' + reading(row.source, value) : '');
+        };
+        return {
+            rows,
+            update(data, time, period, message, reset = false) {
+                list = data.rows;
+                second = time;
+                minutes = period;
+                setText(count, num(data.count));
+                empty.hidden = list.length > 0;
+                setText(empty, message);
+                const steps = expanded ? (minutes === 3 ? 3 : 5) : 2;
+                const times = Array.from({length:steps+1}, (_, i) =>
+                    clock((second - (steps-i)*60*minutes/steps)*1000).slice(0, minutes === 3 ? 8 : 5));
+                const stamp = times.join(',');
+                if (ticks.dataset.stamp !== stamp) {
+                    ticks.dataset.stamp = stamp;
+                    ticks.innerHTML = times.map(value => '<span>' + value + '</span>').join('');
+                }
+                viewport.update(list, height, reset);
+            },
+            // 隐藏时解绑旧帧的行引用，保留滚动占位高度，防止已删除设备的历史常驻。
+            release() {
+                list.length = 0;
+            },
+            dispose: viewport.dispose
+        };
+    }
+
+    const full = createView(detail, true);
+    const sides = [true, false].map(source => {
+        const panel = get(source ? 'sourceTrace' : 'targetTrace');
+        const button = panel.querySelector('.expand-trace');
+        const side = { source, view: createView(panel, false), query: '', filter: 0, minutes: tracePeriods[1], top: 0 };
+        button.onclick = () => open(side, button);
+        return side;
+    });
+
+    // 仅刷新当前可见的列表。告警定位使用一次性筛选，不覆盖手动展开时的查询条件。
+    function refresh(reset = false) {
+        if (summary.hidden) return;
+        if (!active) {
+            for (const side of sides)
+                side.view.update(traceSelection(traces, side.source), second, tracePeriods[1], t.noData);
+            return;
+        }
+        const { source, filter, minutes, located } = active;
+        const query = search.value.trim().toLowerCase();
+        const data = traceSelection(traces, source, query, filter, located);
+        if (located && data.rows.length && search.value !== data.rows[0].device.name) search.value = data.rows[0].device.name;
+        for (const button of filters.children) {
+            const index = Number(button.dataset.filter);
+            setText(button.firstElementChild, num(index ? data.issues : data.count));
+            button.setAttribute('aria-pressed', index === filter);
+        }
+        full.update(data, second, minutes, located ? t.noLonger : query || filter ? t.noMatch : t.noData, reset);
+    }
+
+    // 从哪一栏或哪条告警进入就返回该入口。隐藏拓扑入口，禁止键盘焦点跳到下层。
+    function open(side, button) {
+        active = side;
+        trigger = button;
+        summaryTop = summary.scrollTop;
+        for (const item of sides) item.view.release();
+        summary.classList.add('expanded');
+        get('dismiss').hidden = true;
+        get('collapseTrace').hidden = false;
+        const title = side.source ? t.sourceTimeline : t.targetTimeline;
+        setText(detail.querySelector('.trace-title'), title);
+        setText(detail.querySelector('.trace-unit'), side.source ? t.valid : t.rate);
+        full.rows.setAttribute('aria-label', title);
+        search.value = side.query;
+        detail.querySelector('.trace-legend').innerHTML = [side.source ? 2 : 3, 4, 7, 1, 0].map(code =>
+            `<span style="--tone:${traceColors[code]}">${code === 7 ? t.fault : labels[code]}</span>`).join('') + '<small id="bucketSize"></small>';
+        summary.scrollTop = 0;
+        setPeriod(side.minutes);
+        full.rows.scrollTop = side.top;
+        get('collapseTrace').focus({ preventScroll: true });
+    }
+    function closeDetail() {
+        if (!active) return;
+        active.top = full.rows.scrollTop;
+        full.release();
+        active = null;
+        summary.classList.remove('expanded');
+        get('collapseTrace').hidden = true;
+        get('dismiss').hidden = false;
+        const origin = trigger;
+        trigger = null;
+        if (summary.hidden) return;
+        onCollapse();
+        summary.scrollTop = summaryTop;
+        (origin.isConnected ? origin : get('dismiss')).focus({ preventScroll: true });
+    }
+    function setPeriod(minutes) {
+        active.minutes = minutes;
+        for (const item of periods.children) item.setAttribute('aria-pressed', tracePeriods[item.dataset.period] === minutes);
+        setText(get('bucketSize'), t.perCell + ' ' + minutes + ' ' + t.sec);
+        refresh();
+    }
+    get('collapseTrace').onclick = closeDetail;
+    search.oninput = () => {
+        active.query = search.value;
+        active.located = null;
+        refresh(true);
+    };
+    search.onkeydown = event => {
+        if (event.key !== 'Escape') return;
+        event.preventDefault();
+        event.stopPropagation();
+        search.value = '';
+        search.oninput();
+    };
+    filters.onclick = event => {
+        const button = event.target.closest('button');
+        if (!button) return;
+        active.filter = Number(button.dataset.filter);
+        if (active.located) active.query = search.value = '';
+        active.located = null;
+        refresh(true);
+    };
+    periods.onclick = event => {
+        const button = event.target.closest('button');
+        if (button) setPeriod(tracePeriods[button.dataset.period]);
+    };
+    return {
+        update(now) {
+            second = Math.floor(now / 1000);
+            refresh();
+        },
+        collapse() {
+            closeDetail();
+            for (const side of sides) side.view.release();
+        },
+        locate(button) {
+            const key = button.dataset.trace;
+            open({ source: key.startsWith('s:'), located: key, query: traces.get(key)?.device.name ?? t.noLonger,
+                filter: 0, minutes: tracePeriods[1], top: 0 }, button);
+        },
+        dispose() {
+            full.dispose();
+            for (const side of sides) side.view.dispose();
+        }
+    };
 }
 
 // 本窗口最近十条告警，持续异常只入列一次，恢复后再次发生才追加。
@@ -992,8 +1454,16 @@ function showAlerts(box, notice, history, t) {
     notice.innerHTML = latest
         ? `<b class="clip">${t.alerts} (${history.active.size}) · ${escape(latest.name)} ${latest.message}</b><time>${clock(latest.now)}</time>`
         : icon('check') + t.ok;
-    if (box.closest('[hidden]')) return;
-    box.previousElementSibling.querySelector('small').textContent = num(events.length);
+    if (!box) return;
+    const issues = box.previousElementSibling;
+    const count = history.affected;
+    issues.style.setProperty('--tone', count ? colors[2] : colors[0]);
+    issues.innerHTML = icon(count ? 'bell' : 'check') + (count ? t.issues + ' ' + num(count) : t.healthy) +
+        '<small>' + (events.length ? t.locate : t.ok) + '</small>';
+    setText(issues.previousElementSibling.querySelector('small'), num(events.length));
+    // 持续刷新不替换已有记录按钮，保留滚动位置和键盘焦点。
+    if (box.firstEvent === events[0] && box.childElementCount) return;
+    box.firstEvent = events[0];
     if (!events.length) {
         box.innerHTML = `<div class="empty">${icon('check')}${t.ok}</div>`;
         return;
@@ -1002,8 +1472,8 @@ function showAlerts(box, notice, history, t) {
         .map((event) => {
             const text = escape(event.name) + ' ' + event.message;
             const recovery = event.elapsed == null ? '' : t.recovered + ' ' + duration(event.elapsed, t);
-            return `<div class="alert" style="--tone:${colors[event.severity]}" title="${text} ${recovery}">
-            <b class="clip">${text}</b>${recovery ? '<span>' + recovery + '</span>' : ''}<time>${clock(event.now)}</time></div>`;
+            return `<button class="alert" data-trace="${escape(event.trace)}" style="--tone:${colors[event.severity]}" title="${text} ${recovery}">
+            ${icon(event.severity ? 'bell' : 'check')}<b class="clip">${text} ${recovery}</b><time>${clock(event.now)}</time></button>`;
         })
         .join('');
 }
@@ -1294,22 +1764,15 @@ function buildMap(box, sources, targets, single, t) {
     box.scrollLeft = Math.max(0, (box.scrollWidth - box.clientWidth) / 2);
 }
 
-// 限制 SVG 文本占用宽度，避免紧凑节点的指标超出可用空间。
-function fit(node, width) {
-    node.removeAttribute('textLength');
-    if (node.getComputedTextLength() > width) {
-        node.setAttribute('lengthAdjust', 'spacingAndGlyphs');
-        node.setAttribute('textLength', width);
-    }
-}
-
 // 仅在数值或单位变化时重新测量，采样缺失时保留占位符并隐藏单位。
-function setReading(number, text, unit, width) {
+function setReading(number, text, unit, width, measurements) {
     const suffix = text === dash || !unit ? '' : ' ' + unit;
     if (number.textContent === text && number.nextElementSibling.textContent === suffix) return;
     number.textContent = text;
     number.nextElementSibling.textContent = suffix;
-    fit(number.parentNode, width);
+    const node = number.parentNode;
+    node.removeAttribute('transform');
+    measurements.push({ node, width });
 }
 
 // 值相同则跳过 DOM 写入。
@@ -1363,6 +1826,7 @@ function refreshCoverage(panel, source) {
 function refreshMap(box, sources, targets, t) {
     const panel = box.querySelector('.transfer-info');
     if (panel) refreshTransfer(panel, sources[0], sources[0].targets[0]);
+    const measurements = [];
     // 保留完整的设备名称和参数供悬浮查看。
     function updateNode(g, device, value) {
         // 停机、等待和故障时不播放传输动画。状态未变时不重建图元或重启动画。
@@ -1373,13 +1837,13 @@ function refreshMap(box, sources, targets, t) {
         }
         const rateNumber = g.querySelector('.rate-number');
         g.classList.toggle('energized', device.state === 0 && (!rateNumber || device.rate > 0));
-        if (rateNumber) setReading(rateNumber, rateValue(device.rate), 'msg/s', 124);
+        if (rateNumber) setReading(rateNumber, rateValue(device.rate), 'msg/s', 124, measurements);
         const collection = g.querySelector('.collection-reading');
         if (collection) {
             // 大点数保留图标和完整数字，避免英文单位挤压读数。悬浮说明始终保留指标名称。
             const count = num(device.points);
-            setReading(collection.querySelector('.point-number'), count, count.length > 3 ? '' : t.pointUnit, 52);
-            setReading(collection.querySelector('.frequency-number'), device.frequency ? String(device.frequency) : dash, 'Hz', 52);
+            setReading(collection.querySelector('.point-number'), count, count.length > 3 ? '' : t.pointUnit, 52, measurements);
+            setReading(collection.querySelector('.frequency-number'), device.frequency ? String(device.frequency) : dash, 'Hz', 52, measurements);
         }
         setText(g.querySelector('.name'), device.name);
         setText(g.querySelector('.status-label'), device.status);
@@ -1392,6 +1856,7 @@ function refreshMap(box, sources, targets, t) {
     box.querySelectorAll('.destination').forEach((g, i) => {
         updateNode(g, targets[i], rate(targets[i].rate));
     });
+    const animations = [];
     box.querySelectorAll('.edge').forEach((g) => {
         const source = sources[g.dataset.from];
         const edge = source.targets[g.dataset.to];
@@ -1400,9 +1865,20 @@ function refreshMap(box, sources, targets, t) {
         g.classList.toggle('warning', edge.state === 2);
         if (!edge.live || g.dataset.hz === String(source.frequency)) return;
         g.dataset.hz = source.frequency;
-        // 按实际路径长度计算时长。对数映射使低频和高频设备的流光都清晰可辨。
-        const speed = 36 + Math.log2(1 + source.frequency) * 44;
-        const duration = g.querySelector('defs path').getTotalLength() / speed;
+        animations.push(g);
+    });
+    // 按先写、再读、最后统一应用的顺序批量测量，避免逐节点触发布局。
+    // 长数字绕文字基线起点等比缩小，保持字宽和字高的比例。
+    for (const item of measurements) item.length = item.node.getComputedTextLength();
+    const lengths = animations.map(g => g.querySelector('defs path').getTotalLength());
+    for (const { node, length, width } of measurements) {
+        if (length <= width) continue;
+        const x = node.getAttribute('x'), y = node.getAttribute('y');
+        node.setAttribute('transform', `translate(${x} ${y}) scale(${width/length}) translate(-${x} -${y})`);
+    }
+    animations.forEach((g,i) => {
+        const speed = 36 + Math.log2(1 + Number(g.dataset.hz)) * 44;
+        const duration = lengths[i] / speed;
         // 相邻分支错开起始相位，避免同频设备在交叉处同时闪动。延迟只影响起点，不改变流速。
         const phase = (Number(g.dataset.from) * 0.19 + Number(g.dataset.to) * 0.31) % 0.5;
         g.style.setProperty('--duration', duration.toFixed(2) + 's');
@@ -1431,8 +1907,10 @@ function refreshTable(panel, items, columns, selected, t, rebuild) {
         panel.querySelector('small').textContent = num(items.length);
         panel.querySelector('.empty').hidden = items.length !== 0;
     }
+    const fragment = rebuild ? document.createDocumentFragment() : null;
     items.forEach((d, i) => {
-        const row = body.rows[i] ?? body.insertRow();
+        const row = rebuild ? document.createElement('tr') : body.rows[i];
+        if (fragment) fragment.append(row);
         if (source) row.dataset.device = i;
         row.classList.toggle('selected', source && selected?.id === d.id);
         row.classList.toggle('related', !source && !!selected?.branches.has(d.id));
@@ -1457,6 +1935,7 @@ function refreshTable(panel, items, columns, selected, t, rebuild) {
             else cell.textContent = content;
         });
     });
+    if (fragment) body.append(fragment);
 }
 
 // 每次打开创建独立的选择与趋势状态，Shadow DOM 隔离宿主页面主题。
@@ -1478,7 +1957,14 @@ function createView(surface, t, toggle, close) {
     const english = /^[A-Za-z]/.test(t.title);
     screen.classList.toggle('english', english);
     const history = { series: [], windows: new Map(), active: new Map(), alerts: [], t };
-    const refreshTrends = createTrends(root, history, t);
+    const traces = new Map();
+    const timeline = createTimeline(get, traces, t, updateSummary);
+    const ranking = createRanking(get, t);
+    get('alerts').onclick = event => {
+        const record = event.target.closest('[data-trace]');
+        if (record) timeline.locate(record);
+    };
+    const trends = createTrends(root, history, t);
     let snapshot, selected, layoutKey, lastTime;
     const observer = new ResizeObserver(() => {
         const w = surface.clientWidth,
@@ -1505,16 +1991,21 @@ function createView(surface, t, toggle, close) {
         back.hidden = !device;
         get('overview').hidden = !!device;
         get('notice').hidden = !!device;
-        if (!device) showAlerts(get('alerts'), get('notice'), history, t);
+        if (!device && !box.inert) showAlerts(null, get('notice'), history, t);
         get('hint').hidden = !!device || !sources.length;
         const title = device ? t.detail + ' · ' + device.name : t.topology;
         get('caption').textContent = title;
         get('caption').title = title;
-        if (rebuild) buildMap(box, sources, ends, !!device, t);
+        // 概览覆盖拓扑时暂停不可见的 SVG 动画和测量，返回时补建期间发生变化的拓扑。
+        mapDirty ||= rebuild;
+        if (!box.inert && mapDirty) {
+            buildMap(box, sources, ends, !!device, t);
+            mapDirty = false;
+        }
         // 单目标的仪表随连线显示；无转发或多目标时在标题栏展示一次。
         coverage.hidden = !device || ends.length === 1;
         if (!coverage.hidden) refreshCoverage(coverage, device);
-        refreshMap(box, sources, ends, t);
+        if (!box.inert) refreshMap(box, sources, ends, t);
         refreshTable(get('collectorTable'), devices, collectorColumns, device, t, resetTable);
         refreshTable(get('targetTable'), targets, forwarderColumns, device, t, resetTable);
     }
@@ -1547,44 +2038,51 @@ function createView(surface, t, toggle, close) {
     }
     // 统计面板只在可见时更新，折叠期间无需构造分布圆环和全部排行条。
     function updateSummary() {
-        const { devices, targets, ranked } = snapshot;
-        const all = [...devices, ...targets];
-        const total = devices.reduce((sum, device) => sum + device.points, 0);
+        timeline.update(snapshot.now);
+        if (get('summary').classList.contains('expanded')) return;
+        const { devices, targets } = snapshot;
+        const total = devices.reduce((sum, d) => sum + d.points, 0);
         const bands = ['≥ 99.9%', '99 – 99.9%', '95 – 99%', '< 95%'].map((name, i) => [
-            name,
-            devices.reduce((sum, d) => sum + d.bands[i], 0),
-            colors[i]
+            name, devices.reduce((sum, d) => sum + d.bands[i], 0), colors[i]
         ]);
         const unknown = total - bands.reduce((sum, b) => sum + b[1], 0);
         if (unknown > 0) bands.push([t.unknown, unknown, colors[4]]);
-        get('distribution').innerHTML = distribution(bands, total);
-        get('distribution').previousElementSibling.querySelector('small').textContent = t.total + '  ' + num(total);
-        const states = [t.running, t.offline, t.warning, t.fault].map((name, i) => [
-            name,
-            all.filter((d) => d.state === i).length,
-            stateColors[i]
-        ]);
-        get('online').innerHTML = availability(states, all.length, get('onlineRate').textContent, t.onlineRate);
-        get('ranking').innerHTML = ranking(ranked, t);
-        get('ranking').previousElementSibling.querySelector('small').textContent = t.realtime;
+        const dist = get('distribution');
+        dist.innerHTML = distribution(bands, total);
+        setText(dist.previousElementSibling.querySelector('small'), t.total + '  ' + num(total));
+        // 与顶部在线率采用同一口径。通道是否可用按实际连接判断，性能告警不等同于掉线。
+        const available = targets.filter(d => d.edges.some(e => e.live)).length;
+        const measures = [[bands[0][1],total],[snapshot.online,traces.size],[available,targets.length]];
+        const health = get('health');
+        setText(health.querySelector('.health-rings b'), get('onlineRate').textContent);
+        const arcs = health.querySelectorAll('.arc');
+        health.querySelectorAll('.measure b').forEach((label,i) => {
+            const [count,size] = measures[i];
+            setText(label, num(count) + ' / ' + num(size));
+            arcs[i].setAttribute('stroke-dasharray', (size ? 100*count/size : 0) + ' 100');
+        });
+        ranking.update(targets, history.series.at(-1).total);
+        showAlerts(get('alerts'), get('notice'), history, t);
     }
 
     // 展开时冻结下层交互，避免 Tab 键落到不可见的设备卡片。返回时恢复入口焦点。
-    let summaryTrigger;
+    let summaryTrigger, mapDirty = false;
     function showSummary(visible, trigger) {
         if (!snapshot) return;
         get('summary').hidden = !visible;
+        if (!visible) timeline.collapse();
         box.inert = visible;
+        box.hidden = visible;
         box.previousElementSibling.inert = visible;
         get('notice').inert = visible;
         for (const id of ['overview', 'notice']) get(id).setAttribute('aria-expanded', String(visible));
         if (visible) {
             updateSummary();
-            showAlerts(get('alerts'), get('notice'), history, t);
             summaryTrigger = trigger;
             get('summary').scrollTop = 0;
             get('dismiss').focus();
         } else {
+            draw(false);
             summaryTrigger?.focus({ preventScroll: true });
         }
     }
@@ -1644,18 +2142,22 @@ function createView(surface, t, toggle, close) {
         if (!snapshot) selected = initialId;
         if (!devices.some((d) => d.id === selected)) selected = null;
         if (snapshot && now < snapshot.now) {
+            traces.clear();
             history.series.length = 0;
             history.windows.clear();
+            history.active.clear();
+            history.alerts.length = 0;
         }
         const previous = new Map(snapshot?.devices.map((d) => [d.id, d]));
         snapshot = sample(devices, previous, (time - lastTime) / 1000, now, t);
         lastTime = time;
         record(history, snapshot);
+        history.affected = recordTimeline(traces, snapshot);
         const { targets, average } = snapshot;
         const key = JSON.stringify(
             devices.map((d) => [d.id, d.name, d.plugin, d.targets.map((e) => [e.id, e.name, e.plugin])])
         );
-        refreshTrends(targets, key !== layoutKey);
+        trends.update(targets, key !== layoutKey);
         draw(key !== layoutKey, key !== layoutKey);
         if (key !== layoutKey && selected) revealRow();
         layoutKey = key;
@@ -1672,14 +2174,16 @@ function createView(surface, t, toggle, close) {
         const online = all.reduce((sum, device) => sum + (device.state === 0 ? 1 : 0), 0);
         percentage('average', average);
         percentage('onlineRate', all.length ? (100 * online) / all.length : null);
-        const ranked = [...targets].sort((a, b) => (b.rate ?? -1) - (a.rate ?? -1));
-        snapshot.ranked = ranked;
+        snapshot.online = online;
         if (!get('summary').hidden) updateSummary();
     }
     // Blazor 移除组件时也可能没有 close 事件，宿主可主动解除尺寸监听。
     return {
         update, updateWindow,
         dispose() {
+            trends.dispose();
+            timeline.dispose();
+            ranking.dispose();
             observer.disconnect();
             themeObserver.disconnect();
         }

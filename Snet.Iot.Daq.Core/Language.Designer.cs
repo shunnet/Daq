@@ -853,6 +853,15 @@ namespace Snet.Iot.Daq.Core {
         }
         
         /// <summary>
+        ///   查找类似 优质点位 的本地化字符串。
+        /// </summary>
+        public static string 优质点位 {
+            get {
+                return ResourceManager.GetString("优质点位", resourceCulture);
+            }
+        }
+
+        /// <summary>
         ///   查找类似 传输失败 的本地化字符串。
         /// </summary>
         public static string 传输失败 {
@@ -1186,6 +1195,15 @@ namespace Snet.Iot.Daq.Core {
         }
         
         /// <summary>
+        ///   查找类似 分钟 的本地化字符串。
+        /// </summary>
+        public static string 分钟 {
+            get {
+                return ResourceManager.GetString("分钟", resourceCulture);
+            }
+        }
+
+        /// <summary>
         ///   查找类似 分页 的本地化字符串。
         /// </summary>
         public static string 分页 {
@@ -1294,6 +1312,15 @@ namespace Snet.Iot.Daq.Core {
         }
         
         /// <summary>
+        ///   查找类似 占比 的本地化字符串。
+        /// </summary>
+        public static string 占比 {
+            get {
+                return ResourceManager.GetString("占比", resourceCulture);
+            }
+        }
+
+        /// <summary>
         ///   查找类似 压缩包条目过多 的本地化字符串。
         /// </summary>
         public static string 压缩包条目过多 {
@@ -1392,6 +1419,15 @@ namespace Snet.Iot.Daq.Core {
             }
         }
         
+        /// <summary>
+        ///   查找类似 合计 的本地化字符串。
+        /// </summary>
+        public static string 合计 {
+            get {
+                return ResourceManager.GetString("合计", resourceCulture);
+            }
+        }
+
         /// <summary>
         ///   查找类似 同源 的本地化字符串。
         /// </summary>
@@ -1492,6 +1528,15 @@ namespace Snet.Iot.Daq.Core {
         }
 
         /// <summary>
+        ///   查找类似 告警与恢复 的本地化字符串。
+        /// </summary>
+        public static string 告警与恢复 {
+            get {
+                return ResourceManager.GetString("告警与恢复", resourceCulture);
+            }
+        }
+
+        /// <summary>
         ///   查找类似 告警记录 的本地化字符串。
         /// </summary>
         public static string 告警记录 {
@@ -1542,6 +1587,15 @@ namespace Snet.Iot.Daq.Core {
         public static string 在线率 {
             get {
                 return ResourceManager.GetString("在线率", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   查找类似 在线设备 的本地化字符串。
+        /// </summary>
+        public static string 在线设备 {
+            get {
+                return ResourceManager.GetString("在线设备", resourceCulture);
             }
         }
 
@@ -1861,6 +1915,15 @@ namespace Snet.Iot.Daq.Core {
         }
         
         /// <summary>
+        ///   查找类似 峰值 的本地化字符串。
+        /// </summary>
+        public static string 峰值 {
+            get {
+                return ResourceManager.GetString("峰值", resourceCulture);
+            }
+        }
+
+        /// <summary>
         ///   查找类似 工业通信监控大屏 的本地化字符串。
         /// </summary>
         public static string 工业通信监控大屏 {
@@ -2005,6 +2068,15 @@ namespace Snet.Iot.Daq.Core {
         }
         
         /// <summary>
+        ///   查找类似 平均 的本地化字符串。
+        /// </summary>
+        public static string 平均 {
+            get {
+                return ResourceManager.GetString("平均", resourceCulture);
+            }
+        }
+
+        /// <summary>
         ///   查找类似 平均采集质量 的本地化字符串。
         /// </summary>
         public static string 平均采集质量 {
@@ -2031,6 +2103,15 @@ namespace Snet.Iot.Daq.Core {
             }
         }
         
+        /// <summary>
+        ///   查找类似 异常设备 的本地化字符串。
+        /// </summary>
+        public static string 异常设备 {
+            get {
+                return ResourceManager.GetString("异常设备", resourceCulture);
+            }
+        }
+
         /// <summary>
         ///   查找类似 当前登录 的本地化字符串。
         /// </summary>
@@ -2473,6 +2554,15 @@ namespace Snet.Iot.Daq.Core {
         }
         
         /// <summary>
+        ///   查找类似 搜索设备名称 的本地化字符串。
+        /// </summary>
+        public static string 搜索设备名称 {
+            get {
+                return ResourceManager.GetString("搜索设备名称", resourceCulture);
+            }
+        }
+
+        /// <summary>
         ///   查找类似 操作 的本地化字符串。
         /// </summary>
         public static string 操作 {
@@ -2617,6 +2707,15 @@ namespace Snet.Iot.Daq.Core {
         }
         
         /// <summary>
+        ///   查找类似 无匹配设备 的本地化字符串。
+        /// </summary>
+        public static string 无匹配设备 {
+            get {
+                return ResourceManager.GetString("无匹配设备", resourceCulture);
+            }
+        }
+
+        /// <summary>
         ///   查找类似 无数据 的本地化字符串。
         /// </summary>
         public static string 无数据 {
@@ -2661,6 +2760,24 @@ namespace Snet.Iot.Daq.Core {
             }
         }
         
+        /// <summary>
+        ///   查找类似 时间范围 的本地化字符串。
+        /// </summary>
+        public static string 时间范围 {
+            get {
+                return ResourceManager.GetString("时间范围", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   查找类似 显示 的本地化字符串。
+        /// </summary>
+        public static string 显示 {
+            get {
+                return ResourceManager.GetString("显示", resourceCulture);
+            }
+        }
+
         /// <summary>
         ///   查找类似 显示窗口 的本地化字符串。
         /// </summary>
@@ -2752,6 +2869,15 @@ namespace Snet.Iot.Daq.Core {
         }
         
         /// <summary>
+        ///   查找类似 最低 的本地化字符串。
+        /// </summary>
+        public static string 最低 {
+            get {
+                return ResourceManager.GetString("最低", resourceCulture);
+            }
+        }
+
+        /// <summary>
         ///   查找类似 最后更新时间 的本地化字符串。
         /// </summary>
         public static string 最后更新时间 {
@@ -2770,6 +2896,15 @@ namespace Snet.Iot.Daq.Core {
         }
 
         /// <summary>
+        ///   查找类似 最近 的本地化字符串。
+        /// </summary>
+        public static string 最近 {
+            get {
+                return ResourceManager.GetString("最近", resourceCulture);
+            }
+        }
+
+        /// <summary>
         ///   查找类似 最近30分钟 的本地化字符串。
         /// </summary>
         public static string 最近30分钟 {
@@ -2784,6 +2919,15 @@ namespace Snet.Iot.Daq.Core {
         public static string 最近更新时间 {
             get {
                 return ResourceManager.GetString("最近更新时间", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   查找类似 最高 的本地化字符串。
+        /// </summary>
+        public static string 最高 {
+            get {
+                return ResourceManager.GetString("最高", resourceCulture);
             }
         }
 
@@ -3039,6 +3183,15 @@ namespace Snet.Iot.Daq.Core {
             }
         }
         
+        /// <summary>
+        ///   查找类似 每格 的本地化字符串。
+        /// </summary>
+        public static string 每格 {
+            get {
+                return ResourceManager.GetString("每格", resourceCulture);
+            }
+        }
+
         /// <summary>
         ///   查找类似 没有可注册到 OPC UA 的点位 的本地化字符串。
         /// </summary>
@@ -3310,6 +3463,15 @@ namespace Snet.Iot.Daq.Core {
         }
         
         /// <summary>
+        ///   查找类似 点位 的本地化字符串。
+        /// </summary>
+        public static string 点位 {
+            get {
+                return ResourceManager.GetString("点位", resourceCulture);
+            }
+        }
+
+        /// <summary>
         ///   查找类似 点位总数 的本地化字符串。
         /// </summary>
         public static string 点位总数 {
@@ -3324,6 +3486,15 @@ namespace Snet.Iot.Daq.Core {
         public static string 点位数量 {
             get {
                 return ResourceManager.GetString("点位数量", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   查找类似 点击记录定位 的本地化字符串。
+        /// </summary>
+        public static string 点击记录定位 {
+            get {
+                return ResourceManager.GetString("点击记录定位", resourceCulture);
             }
         }
 
@@ -3580,6 +3751,15 @@ namespace Snet.Iot.Daq.Core {
         }
 
         /// <summary>
+        ///   查找类似 秒 的本地化字符串。
+        /// </summary>
+        public static string 秒 {
+            get {
+                return ResourceManager.GetString("秒", resourceCulture);
+            }
+        }
+
+        /// <summary>
         ///   查找类似 移除 的本地化字符串。
         /// </summary>
         public static string 移除 {
@@ -3823,6 +4003,15 @@ namespace Snet.Iot.Daq.Core {
         }
         
         /// <summary>
+        ///   查找类似 缺测 的本地化字符串。
+        /// </summary>
+        public static string 缺测 {
+            get {
+                return ResourceManager.GetString("缺测", resourceCulture);
+            }
+        }
+
+        /// <summary>
         ///   查找类似 至少 6 位 的本地化字符串。
         /// </summary>
         public static string 至少_6_位 {
@@ -3921,6 +4110,15 @@ namespace Snet.Iot.Daq.Core {
             }
         }
         
+        /// <summary>
+        ///   查找类似 设备已移除 的本地化字符串。
+        /// </summary>
+        public static string 设备已移除 {
+            get {
+                return ResourceManager.GetString("设备已移除", resourceCulture);
+            }
+        }
+
         /// <summary>
         ///   查找类似 设备拓扑 的本地化字符串。
         /// </summary>
@@ -4183,6 +4381,15 @@ namespace Snet.Iot.Daq.Core {
         }
         
         /// <summary>
+        ///   查找类似 转发 的本地化字符串。
+        /// </summary>
+        public static string 转发 {
+            get {
+                return ResourceManager.GetString("转发", resourceCulture);
+            }
+        }
+
+        /// <summary>
         ///   查找类似 转发吞吐量排行 的本地化字符串。
         /// </summary>
         public static string 转发吞吐量排行 {
@@ -4210,11 +4417,38 @@ namespace Snet.Iot.Daq.Core {
         }
 
         /// <summary>
+        ///   查找类似 转发时间线 的本地化字符串。
+        /// </summary>
+        public static string 转发时间线 {
+            get {
+                return ResourceManager.GetString("转发时间线", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   查找类似 转发正常 的本地化字符串。
+        /// </summary>
+        public static string 转发正常 {
+            get {
+                return ResourceManager.GetString("转发正常", resourceCulture);
+            }
+        }
+
+        /// <summary>
         ///   查找类似 转发设备 的本地化字符串。
         /// </summary>
         public static string 转发设备 {
             get {
                 return ResourceManager.GetString("转发设备", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   查找类似 转发通道 的本地化字符串。
+        /// </summary>
+        public static string 转发通道 {
+            get {
+                return ResourceManager.GetString("转发通道", resourceCulture);
             }
         }
 
@@ -4273,11 +4507,29 @@ namespace Snet.Iot.Daq.Core {
         }
 
         /// <summary>
+        ///   查找类似 运行健康度 的本地化字符串。
+        /// </summary>
+        public static string 运行健康度 {
+            get {
+                return ResourceManager.GetString("运行健康度", resourceCulture);
+            }
+        }
+
+        /// <summary>
         ///   查找类似 运行概览 的本地化字符串。
         /// </summary>
         public static string 运行概览 {
             get {
                 return ResourceManager.GetString("运行概览", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   查找类似 运行正常 的本地化字符串。
+        /// </summary>
+        public static string 运行正常 {
+            get {
+                return ResourceManager.GetString("运行正常", resourceCulture);
             }
         }
 
@@ -4296,6 +4548,15 @@ namespace Snet.Iot.Daq.Core {
         public static string 返回全部设备 {
             get {
                 return ResourceManager.GetString("返回全部设备", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   查找类似 返回概览 的本地化字符串。
+        /// </summary>
+        public static string 返回概览 {
+            get {
+                return ResourceManager.GetString("返回概览", resourceCulture);
             }
         }
 
@@ -4434,6 +4695,24 @@ namespace Snet.Iot.Daq.Core {
             }
         }
         
+        /// <summary>
+        ///   查找类似 采集时间线 的本地化字符串。
+        /// </summary>
+        public static string 采集时间线 {
+            get {
+                return ResourceManager.GetString("采集时间线", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   查找类似 采集正常 的本地化字符串。
+        /// </summary>
+        public static string 采集正常 {
+            get {
+                return ResourceManager.GetString("采集正常", resourceCulture);
+            }
+        }
+
         /// <summary>
         ///   查找类似 采集状态 的本地化字符串。
         /// </summary>

@@ -1795,6 +1795,75 @@
   <data name="工业通信监控大屏" xml:space="preserve">
     <value>Industrial Communication Monitor</value>
   </data>
+  <data name="运行健康度" xml:space="preserve">
+    <value>Health</value>
+  </data>
+  <data name="优质点位" xml:space="preserve">
+    <value>High quality</value>
+  </data>
+  <data name="在线设备" xml:space="preserve">
+    <value>Online</value>
+  </data>
+  <data name="转发通道" xml:space="preserve">
+    <value>Forwarders</value>
+  </data>
+  <data name="占比" xml:space="preserve">
+    <value>Share</value>
+  </data>
+  <data name="告警与恢复" xml:space="preserve">
+    <value>Alerts and recovery</value>
+  </data>
+  <data name="异常设备" xml:space="preserve">
+    <value>Affected</value>
+  </data>
+  <data name="点击记录定位" xml:space="preserve">
+    <value>Locate device</value>
+  </data>
+  <data name="采集时间线" xml:space="preserve">
+    <value>Collection timeline</value>
+  </data>
+  <data name="返回概览" xml:space="preserve">
+    <value>Overview</value>
+  </data>
+  <data name="转发" xml:space="preserve">
+    <value>Forward</value>
+  </data>
+  <data name="搜索设备名称" xml:space="preserve">
+    <value>Search devices</value>
+  </data>
+  <data name="最近" xml:space="preserve">
+    <value>Last</value>
+  </data>
+  <data name="每格" xml:space="preserve">
+    <value>Per block</value>
+  </data>
+  <data name="秒" xml:space="preserve">
+    <value>s</value>
+  </data>
+  <data name="显示" xml:space="preserve">
+    <value>Showing</value>
+  </data>
+  <data name="缺测" xml:space="preserve">
+    <value>No sample</value>
+  </data>
+  <data name="采集正常" xml:space="preserve">
+    <value>Collecting</value>
+  </data>
+  <data name="转发正常" xml:space="preserve">
+    <value>Forwarding</value>
+  </data>
+  <data name="无匹配设备" xml:space="preserve">
+    <value>No matches</value>
+  </data>
+  <data name="转发时间线" xml:space="preserve">
+    <value>Forwarding timeline</value>
+  </data>
+  <data name="设备已移除" xml:space="preserve">
+    <value>Device removed</value>
+  </data>
+  <data name="运行正常" xml:space="preserve">
+    <value>Healthy</value>
+  </data>
   <data name="运行概览" xml:space="preserve">
     <value>Overview</value>
   </data>
