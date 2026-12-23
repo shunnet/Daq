@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const source = fs.readFileSync(path.join(__dirname, '../Snet.Iot.Daq.Core/graph/communication.js'), 'utf8');
-const { sample, record, recordTimeline, traceSample, traceSelection, timelinePanel, trendData, trendPlot, closestSample, metricCards, buildMap, refreshCoverage, topologyLayout, connections } = vm.runInNewContext(source.replace(/^export /gm, '') + '\n({ sample, record, recordTimeline, traceSample, traceSelection, timelinePanel, trendData, trendPlot, closestSample, metricCards, buildMap, refreshCoverage, topologyLayout, connections })');
+const { sample, record, recordTimeline, traceSample, traceSelection, timelinePanel, trendData, trendCard, trendPlot, closestSample, metricCards, buildMap, refreshCoverage, topologyLayout, connections } = vm.runInNewContext(source.replace(/^export /gm, '') + '\n({ sample, record, recordTimeline, traceSample, traceSelection, timelinePanel, trendData, trendCard, trendPlot, closestSample, metricCards, buildMap, refreshCoverage, topologyLayout, connections })');
 const t = { plugin: '插件', quality: '采集质量', forwarding: '数据转发', warning: '告警', failed: '转发失败', slow: '转发延迟升高', swing: '吞吐波动', bad: '采集质量异常' };
 
 // 为每次调用创建独立快照，模拟宿主传入 JSON 后的对象生命周期。
@@ -77,20 +77,20 @@ test('打开图谱后第二帧显示实测速率，第三帧即可绘制连续�
     tick(device('a', 10));
     tick(device('a', 30));
     tick(device('a', 55));
-    assert.deepEqual(history.series.map(row => row.rates.get('mq')), [null, 20, 25]);
+    assert.deepEqual(history.series.map(row => row.total), [null, 20, 25]);
     assert.equal(history.series[0].average, 100);
     tick(device('a', 55));
-    assert.equal(history.series.at(-1).rates.get('mq'), 0);
+    assert.equal(history.series.at(-1).total, 0);
     assert.equal(history.series.length, 4);
     for (let i = 0; i < 12; i++) tick(device('a', 55 + i));
     assert.equal(history.series.length, 16);
-    assert.equal(history.series.at(-1).rates.get('mq'), 1);
+    assert.equal(history.series.at(-1).total, 1);
 });
 
-test('吞吐波动使用两个观测窗口，趋势滚动保留半小时，未采集点不触发异常', () => {
+test('吞吐波动使用两个观测窗口，趋势滚动保留三分钟，未采集点不触发异常', () => {
     const { tick, history } = session();
     for (let i = 0; i < 1850; i++) tick(device('a', i * 20));
-    assert.equal(history.series.length, 1801);
+    assert.equal(history.series.length, 181);
     assert.equal(history.alerts.length, 0);
     for (let i = 0; i < 5; i++) tick(device('a', 37000));
     assert.equal(history.alerts[0].message, t.swing);
@@ -204,9 +204,9 @@ test('停机、删除或更换同名来源不会产生恢复记录', () => {
 test('两张趋势图按时间等距标注，首尾密集采样时标签不重叠且保留实际点位', () => {
     const start = new Date(2026, 11, 21, 10, 39, 57).getTime();
     for (const offsets of [[0], [0, 0], [0, 1000], [0, 1000, 11000, 21000, 31000, 32000], [0, 1000, 1800000]]) {
-        const series = offsets.map(ms => ({ now: start + ms, average: 100, rates: new Map([['mq', 30]]) }));
-        for (const targets of [undefined, [{ id: 'mq', name: 'mqtt' }]]) {
-            const svg = trendPlot(trendData(series, !targets, targets?.[0].id), targets ? 'rate' : 'quality', '');
+        const series = offsets.map(ms => ({ now: start + ms, average: 100, total: 30 }));
+        for (const quality of [true, false]) {
+            const svg = trendPlot(trendData(series, quality), quality ? 'quality' : 'rate', '');
             const ticks = [...svg.matchAll(/<text x="([^"]+)" [^>]*text-anchor="middle">([^<]+)<\/text>/g)];
             assert.equal(ticks.length, Math.min(3, new Set(offsets).size));
             for (let i = 1; i < ticks.length; i++) {
@@ -265,7 +265,7 @@ test('顶部六张独立指标卡按业务顺序排列，采集频率紧随点�
     assert.equal(html.match(/class="metric-ring"/g).length, 2);
 });
 
-test('趋势区分合计、单通道、缺测和真实零值，短时峰谷可按时间定位', () => {
+test('趋势固定合计并区分缺测和真实零值，短时峰谷可按时间定位', () => {
     const { tick, history } = session();
     for (const [a, b, valid] of [[0, 0, 1000], [20, 10, 998], [20, 20, 1000], [40, 30, 998]]) {
         const d = device('a', a);
@@ -279,8 +279,8 @@ test('趋势区分合计、单通道、缺测和真实零值，短时峰谷可�
     assert.equal(total.mean, 70 / 3);
     assert.equal(total.extreme, 1);
     assert.equal(trendData(rows, true).extreme, 1);
-    assert.equal(trendData(rows, false, 'mq').other, 0);
-    assert.equal(trendData(rows, false, 'missing').mean, null);
+    assert.equal(trendData([{ now: 1, total: 0 }], false).mean, 0);
+    assert.equal(trendData([{ now: 1, total: null }], false).mean, null);
     assert.equal(closestSample(rows, 2600), 2);
     assert.equal(closestSample(rows, 5000), 3);
     assert.equal(closestSample(rows, 0), 0);
@@ -356,7 +356,7 @@ test('千台采集设备共享转发端，历史容量固定，删除与重建�
 test('宽屏、窄屏趋势坐标跟随实际视口，禁止非等比字体拉伸', () => {
     const series = [{ now: 1000, average: 98 }, { now: 11000, average: 100 }];
     for (const [width, height] of [[300, 150], [720, 92], [460, 122]]) {
-        const data = trendData(series, true, null, width, height);
+        const data = trendData(series, true, width, height);
         assert.equal(data.x(1), width - 26);
         assert.equal(data.y(98), height - 26);
         assert.equal(data.y(100), 10);
@@ -392,4 +392,13 @@ test('两侧入口独立且只展示对应指标，展开后只保留全部与�
     assert.doesNotMatch(left, /转发速率/);
     assert.doesNotMatch(right, /有效点位/);
     assert.equal((timelinePanel(labels).match(/data-filter=/g) || []).length, 2);
+});
+
+test('两张趋势卡固定三分钟，不提供时间或设备选择，时间线仍支持四档切换', () => {
+    for (const key of ['quality', 'rate']) {
+        const card = trendCard(key, key, { recent: '最近', minutes: '分钟' });
+        assert.match(card, /最近 3 分钟/);
+        assert.doesNotMatch(card, /data-period|trend-filter|<select/);
+    }
+    assert.equal((timelinePanel(t).match(/data-period=/g) || []).length, 4);
 });

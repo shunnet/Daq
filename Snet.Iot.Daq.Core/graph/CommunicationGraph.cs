@@ -313,7 +313,6 @@ public sealed class CommunicationGraph
     {
         title = translate("设备通信图谱"),
         topology = translate("设备拓扑"),
-        hint = translate("点击采集设备查看详情"),
         forwarding = translate("数据转发"),
         maximize = translate("最大化"),
         restore = translate("还原"),
@@ -353,7 +352,6 @@ public sealed class CommunicationGraph
         rateTrend = translate("转发速率趋势"),
         minutes = translate("分钟"),
         period = translate("时间范围"),
-        combined = translate("合计"),
         mean = translate("平均"),
         high = translate("最高"),
         low = translate("最低"),
@@ -403,7 +401,6 @@ public sealed class CommunicationGraph
         bad = translate("采集质量异常"),
         days = translate("天"),
         bandHint = translate("本次运行各点位的累计采集成功率"),
-        trendHint = translate("从打开图谱开始记录，最多保留最近30分钟"),
         rateHint = translate("按成功发送数统计，连接状态取自最近一次发送结果"),
         count = translate("台")
     };
