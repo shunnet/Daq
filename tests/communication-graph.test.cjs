@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const source = fs.readFileSync(path.join(__dirname, '../Snet.Iot.Daq.Core/graph/communication.js'), 'utf8');
-const { sample, record, trend, buildMap, topologyLayout, connections } = vm.runInNewContext(source.replace(/^export /gm, '') + '\n({ sample, record, trend, buildMap, topologyLayout, connections })');
+const { sample, record, trendData, trendPlot, closestSample, metricCards, buildMap, refreshCoverage, topologyLayout, connections } = vm.runInNewContext(source.replace(/^export /gm, '') + '\n({ sample, record, trendData, trendPlot, closestSample, metricCards, buildMap, refreshCoverage, topologyLayout, connections })');
 const t = { plugin: '插件', quality: '采集质量', forwarding: '数据转发', warning: '告警', failed: '转发失败', slow: '转发延迟升高', swing: '吞吐波动', bad: '采集质量异常' };
 
 // 为每次调用创建独立快照，模拟宿主传入 JSON 后的对象生命周期。
@@ -81,16 +81,16 @@ test('打开图谱后第二帧显示实测速率，第三帧即可绘制连续�
     assert.equal(history.series[0].average, 100);
     tick(device('a', 55));
     assert.equal(history.series.at(-1).rates.get('mq'), 0);
-    assert.equal(history.series.length, 3);
-    for (let i = 0; i < 12; i++) tick(device('a', 55 + i));
     assert.equal(history.series.length, 4);
+    for (let i = 0; i < 12; i++) tick(device('a', 55 + i));
+    assert.equal(history.series.length, 16);
     assert.equal(history.series.at(-1).rates.get('mq'), 1);
 });
 
 test('吞吐波动使用两个观测窗口，趋势滚动保留半小时，未采集点不触发异常', () => {
     const { tick, history } = session();
     for (let i = 0; i < 1850; i++) tick(device('a', i * 20));
-    assert.ok(history.series.length <= 181);
+    assert.equal(history.series.length, 1801);
     assert.equal(history.alerts.length, 0);
     for (let i = 0; i < 5; i++) tick(device('a', 37000));
     assert.equal(history.alerts[0].message, t.swing);
@@ -119,12 +119,12 @@ test('立体链路以画布中心对齐，单目标使用大机架，多目标�
         assert.equal(box.innerHTML.match(/href="#rack"/g)?.length ?? 0, count);
         assert.equal(box.innerHTML.match(/class="pulse"/g)?.length ?? 0, count);
         // 每台设备保留独立状态，只有一对一拓扑在中央展示速率和有效点位。
-        const compact = count === 1 ? 0 : count;
-        assert.equal(box.innerHTML.match(/class="rate-bars"/g)?.length ?? 0, compact);
+        assert.equal(box.innerHTML.includes('class="spark"'), count === 1);
+        assert.equal(box.innerHTML.match(/class="rate-bars"/g)?.length ?? 0, count);
         assert.equal(box.innerHTML.match(/class="node-status"/g)?.length ?? 0, count + 1);
         assert.equal(box.innerHTML.includes('class="transfer-info"'), count === 1);
         assert.equal(box.innerHTML.match(/class="machine-role"/g).length, count === 1 ? 2 : 1);
-        // 主机始终保留扫描层，每个机架复用一套投影，只有紧凑机架显示速率柱。
+        // 主机始终保留扫描层，每个机架复用一套投影，单目标时速率柱移到中央。
         assert.equal(box.innerHTML.match(/class="scan"/g)?.length, 1);
         assert.equal(box.innerHTML.match(/class="orbit"/g)?.length ?? 0, count);
     }
@@ -138,7 +138,10 @@ test('多台采集设备共用一台转发机架，名称作为文本显示', ()
     assert.equal(box.innerHTML.match(/href="#plc"/g).length, 2);
     assert.equal(box.innerHTML.match(/href="#rack"/g).length, 1);
     assert.equal(box.innerHTML.match(/role="button"/g).length, 2);
-    assert.equal(box.innerHTML.match(/class="node-mark"/g).length, 2);
+    // 两台采集端各有独立扫光及频率波形，状态图标统一放入标签。
+    for (const part of ['collection-reading', 'scan', 'wave-trace', 'point-number', 'frequency-number'])
+        assert.equal(box.innerHTML.split('class="' + part + '"').length - 1, 2);
+    assert.equal(box.innerHTML.match(/class="status-symbol"/g).length, 3);
     assert.equal(box.innerHTML.match(/class="node-status"/g).length, 3);
     assert.equal(box.innerHTML.match(/class="orbit"/g).length, 1);
     assert.equal(box.innerHTML.match(/class="rate-bars"/g).length, 1);
@@ -203,17 +206,92 @@ test('两张趋势图按时间等距标注，首尾密集采样时标签不重�
     for (const offsets of [[0], [0, 0], [0, 1000], [0, 1000, 11000, 21000, 31000, 32000], [0, 1000, 1800000]]) {
         const series = offsets.map(ms => ({ now: start + ms, average: 100, rates: new Map([['mq', 30]]) }));
         for (const targets of [undefined, [{ id: 'mq', name: 'mqtt' }]]) {
-            const svg = trend({ series }, targets);
+            const svg = trendPlot(trendData(series, !targets, targets?.[0].id), targets ? 'rate' : 'quality', '');
             const ticks = [...svg.matchAll(/<text x="([^"]+)" [^>]*text-anchor="middle">([^<]+)<\/text>/g)];
-            assert.equal(ticks.length, Math.min(5, new Set(offsets).size));
+            assert.equal(ticks.length, Math.min(3, new Set(offsets).size));
             for (let i = 1; i < ticks.length; i++) {
                 assert.ok(Number(ticks[i][1]) - Number(ticks[i - 1][1]) >= 90);
                 assert.notEqual(ticks[i][2], ticks[i - 1][2]);
             }
             if (offsets.length === 6) {
-                assert.deepEqual(ticks.map(tick => tick[2]), ['39:57', '40:05', '40:13', '40:21', '40:29']);
-                assert.match(svg, /<circle cx="70.40625"/);
+                assert.deepEqual(ticks.map(tick => tick[2]), ['39:57', '40:13', '40:29']);
+                assert.match(svg, /L70[.]41 /);
             }
         }
     }
+});
+
+test('微趋势按采集来源隔离共享目标，保留真实零值，重连和计数器回退不跨段连线', () => {
+    const { tick } = session();
+    tick(device('a', 0), device('b', 0));
+    const frame = tick(device('b', 20), device('a', 31));
+    assert.equal(frame.targets[0].rate, 51);
+    assert.equal(frame.devices[1].targets[0].recent[0][1], 31);
+    const branch = (sent, success = true) => tick(device('a', sent, success)).devices[0].targets[0];
+    assert.equal(branch(31).recent.at(-1)[1], 0);
+    assert.equal(branch(32, false).recent, undefined);
+    assert.equal(branch(33).recent.length, 1);
+    assert.equal(branch(0).recent, undefined);
+    for (let i = 1; i <= 20; i++) branch(i);
+    assert.equal(branch(21).recent.length, 16);
+    assert.equal(frame.devices[1].targets[0].recent.length, 1);
+});
+
+test('标题栏和单目标仪表使用同一比例，覆盖未采样、部分有效、全部异常和恢复', () => {
+    const props = new Map();
+    const count = { textContent: '' };
+    const meter = {
+        style: { setProperty: (key, value) => props.set(key, value) },
+        querySelector: (selector) => selector === '.valid' ? count : {
+            setAttribute: (key, value) => props.set(key, value)
+        }
+    };
+    for (const [valid, points, percent, color] of [
+        [null, 16, 0, 'dim'], [0, 0, 0, 'dim'], [10, 16, 62.5, 'yellow'], [0, 16, 0, 'red'], [16, 16, 100, 'green']
+    ]) {
+        refreshCoverage(meter, { valid, points });
+        assert.equal(props.get('--portion'), percent + '%');
+        assert.equal(props.get('stroke-dasharray'), percent + ' 100');
+        assert.equal(props.get('--coverage'), 'var(--' + color + ')');
+        assert.equal(count.textContent, (valid ?? '—') + ' / ' + points);
+    }
+});
+
+test('顶部六张独立指标卡按业务顺序排列，采集频率紧随点位总数，两张比例卡在末尾', () => {
+    const keys = ['collector', 'target', 'total', 'frequency', 'average', 'onlineRate'];
+    const html = metricCards(Object.fromEntries(keys.map(key => [key, key])));
+    assert.deepEqual([...html.matchAll(/<b id="(\w+)"/g)].map(match => match[1]), keys);
+    assert.equal(html.match(/class="tile-art"/g).length, 4);
+    assert.equal(html.match(/class="metric-ring"/g).length, 2);
+});
+
+test('趋势区分合计、单通道、缺测和真实零值，短时峰谷可按时间定位', () => {
+    const { tick, history } = session();
+    for (const [a, b, valid] of [[0, 0, 1000], [20, 10, 998], [20, 20, 1000], [40, 30, 998]]) {
+        const d = device('a', a);
+        d.valid = valid;
+        d.targets.push({ ...d.targets[0], id: 'second', sent: b });
+        tick(d);
+    }
+    const rows = history.series;
+    const total = trendData(rows, false);
+    assert.deepEqual([...total.values], [null, 30, 10, 30]);
+    assert.equal(total.mean, 70 / 3);
+    assert.equal(total.extreme, 1);
+    assert.equal(trendData(rows, true).extreme, 1);
+    assert.equal(trendData(rows, false, 'mq').other, 0);
+    assert.equal(trendData(rows, false, 'missing').mean, null);
+    assert.equal(closestSample(rows, 2600), 2);
+    assert.equal(closestSample(rows, 5000), 3);
+    assert.equal(closestSample(rows, 0), 0);
+});
+
+test('缺测和长时间中断不跨段连线，密集样本在相同像素内仍保留峰值', () => {
+    const rows = [0, 1, 2, 3, 4, 5, 20, 21].map((s, i) =>
+        ({ now: 1000 + s * 1000, total: [10, 11, null, 0, 12, 1, 10, 12][i] }));
+    const svg = trendPlot(trendData(rows, false), 'rate', '峰值');
+    assert.equal(svg.match(/stroke-linejoin="round"/g).length, 3);
+    const dense = Array.from({ length: 1801 }, (_, i) => ({ now: 1000 + i * 1000, total: i === 2 ? 100 : 1 }));
+    const data = trendData(dense, false);
+    assert.ok(trendPlot(data, 'rate', '峰值').includes('L' + data.x(2) + ' ' + data.y(100).toFixed(2)));
 });

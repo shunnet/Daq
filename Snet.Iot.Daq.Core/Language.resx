@@ -1756,6 +1756,9 @@
   <data name="还原" xml:space="preserve">
     <value>还原</value>
   </data>
+  <data name="点位" xml:space="preserve">
+    <value>点位</value>
+  </data>
   <data name="点位数量" xml:space="preserve">
     <value>点位数量</value>
   </data>
@@ -1809,6 +1812,30 @@
   </data>
   <data name="转发速率趋势" xml:space="preserve">
     <value>转发速率趋势</value>
+  </data>
+  <data name="分钟" xml:space="preserve">
+    <value>分钟</value>
+  </data>
+  <data name="时间范围" xml:space="preserve">
+    <value>时间范围</value>
+  </data>
+  <data name="合计" xml:space="preserve">
+    <value>合计</value>
+  </data>
+  <data name="平均" xml:space="preserve">
+    <value>平均</value>
+  </data>
+  <data name="最高" xml:space="preserve">
+    <value>最高</value>
+  </data>
+  <data name="最低" xml:space="preserve">
+    <value>最低</value>
+  </data>
+  <data name="峰值" xml:space="preserve">
+    <value>峰值</value>
+  </data>
+  <data name="点击锁定时间，方向键切换采样点，Esc 解除锁定" xml:space="preserve">
+    <value>点击锁定时间，方向键切换采样点，Esc 解除锁定</value>
   </data>
   <data name="最近30分钟" xml:space="preserve">
     <value>最近30分钟</value>

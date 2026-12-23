@@ -1756,6 +1756,9 @@
   <data name="还原" xml:space="preserve">
     <value>Restore</value>
   </data>
+  <data name="点位" xml:space="preserve">
+    <value>Points</value>
+  </data>
   <data name="点位数量" xml:space="preserve">
     <value>Points</value>
   </data>
@@ -1809,6 +1812,30 @@
   </data>
   <data name="转发速率趋势" xml:space="preserve">
     <value>Forwarding rate</value>
+  </data>
+  <data name="分钟" xml:space="preserve">
+    <value>min</value>
+  </data>
+  <data name="时间范围" xml:space="preserve">
+    <value>Time range</value>
+  </data>
+  <data name="合计" xml:space="preserve">
+    <value>Total</value>
+  </data>
+  <data name="平均" xml:space="preserve">
+    <value>Avg</value>
+  </data>
+  <data name="最高" xml:space="preserve">
+    <value>Max</value>
+  </data>
+  <data name="最低" xml:space="preserve">
+    <value>Min</value>
+  </data>
+  <data name="峰值" xml:space="preserve">
+    <value>Peak</value>
+  </data>
+  <data name="点击锁定时间，方向键切换采样点，Esc 解除锁定" xml:space="preserve">
+    <value>Click to pin, use arrow keys to move, press Esc to release</value>
   </data>
   <data name="最近30分钟" xml:space="preserve">
     <value>Last 30 min</value>
