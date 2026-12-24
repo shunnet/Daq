@@ -261,6 +261,7 @@ test('顶部六张独立指标卡按业务顺序排列，采集频率紧随点�
     const keys = ['collector', 'target', 'total', 'frequency', 'average', 'onlineRate'];
     const html = metricCards(Object.fromEntries(keys.map(key => [key, key])));
     assert.deepEqual([...html.matchAll(/<b id="(\w+)"/g)].map(match => match[1]), keys);
+    assert.equal(html.match(/<span><svg class="icon"/g).length, keys.length);
     assert.equal(html.match(/class="tile-art"/g).length, 4);
     assert.equal(html.match(/class="metric-ring"/g).length, 2);
 });

@@ -511,7 +511,7 @@ function metricCards(t) {
                 <path d="${path}"/></svg>`
             : `<div class="metric-ring" aria-hidden="true">${icon(symbol)}</div>`;
         return `<div class="tile${path ? '' : ' gauge'}" style="--tone:var(--${tone})">
-            <span>${path ? icon(symbol) : ''}${t[key]}</span><b id="${key}"></b>${graphic}</div>`;
+            <span>${icon(symbol)}${t[key]}</span><b id="${key}"></b>${graphic}</div>`;
     }).join('');
 }
 
