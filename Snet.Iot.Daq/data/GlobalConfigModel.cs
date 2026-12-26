@@ -126,12 +126,14 @@ namespace Snet.Iot.Daq.data
         /// <summary>
         /// 缓存处理模型
         /// </summary>
-        public static readonly HandlerModel handlerModel = InjectionWpf.GetService<view.Handler>().DataContext.GetSource<HandlerModel>();
+        public static readonly HandlerModel handlerModel = handler.DataContext as HandlerModel
+            ?? throw new InvalidOperationException("视图未绑定 HandlerModel");
 
         /// <summary>
         /// 缓存设备选择视图模型
         /// </summary>
-        public static readonly SelectDeviceModel deviceModel = device.DataContext.GetSource<SelectDeviceModel>();
+        public static readonly SelectDeviceModel deviceModel = device.DataContext as SelectDeviceModel
+            ?? throw new InvalidOperationException("视图未绑定 SelectDeviceModel");
 
         /// <summary>
         /// 缓存地址选择
@@ -140,7 +142,8 @@ namespace Snet.Iot.Daq.data
         /// <summary>
         /// 缓存地址选择视图模型
         /// </summary>
-        public static readonly SelectAddressModel addressModel = address.DataContext.GetSource<SelectAddressModel>();
+        public static readonly SelectAddressModel addressModel = address.DataContext as SelectAddressModel
+            ?? throw new InvalidOperationException("视图未绑定 SelectAddressModel");
 
         /// <summary>
         /// 缓存插件设置视图模型（懒加载单例）<br/>
@@ -210,7 +213,7 @@ namespace Snet.Iot.Daq.data
             {
                 { $"(*.{fileExt})", $"*.{fileExt}" },
             };
-            return Win32Handler.Select(App.LanguageOperate.GetLanguageValue("请选择文件"), false, filters);
+            return Win32Handler.Select(App.Translate("请选择文件"), false, filters);
         }
 
         /// <summary>
@@ -219,7 +222,7 @@ namespace Snet.Iot.Daq.data
         /// <returns>选中的文件夹路径，未选择时返回空字符串</returns>
         public static string SelectFolder()
         {
-            return Win32Handler.Select(App.LanguageOperate.GetLanguageValue("请选择文件夹"), true);
+            return Win32Handler.Select(App.Translate("请选择文件夹"), true);
         }
 
         /// <summary>

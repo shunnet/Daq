@@ -2,6 +2,7 @@
 using Snet.Core.extend;
 using Snet.Iot.Daq.Core.data;
 using Snet.Log;
+using Snet.Utility;
 using System.Collections.Concurrent;
 using System.Net;
 using System.Text.Json;
@@ -23,31 +24,31 @@ namespace Snet.Iot.Daq.Core.handler
         public class NuspecMetadata
         {
             /// <summary>包 ID（唯一标识）</summary>
-            public string Id { get; set; }
+            public string Id { get; set; } = string.Empty;
             /// <summary>版本号</summary>
-            public string Version { get; set; }
+            public string Version { get; set; } = string.Empty;
             /// <summary>显示标题</summary>
-            public string Title { get; set; }
+            public string Title { get; set; } = string.Empty;
             /// <summary>作者</summary>
-            public string Authors { get; set; }
+            public string Authors { get; set; } = string.Empty;
             /// <summary>所有者</summary>
-            public string Owners { get; set; }
+            public string Owners { get; set; } = string.Empty;
             /// <summary>描述信息</summary>
-            public string Description { get; set; }
+            public string Description { get; set; } = string.Empty;
             /// <summary>发行说明</summary>
-            public string ReleaseNotes { get; set; }
+            public string ReleaseNotes { get; set; } = string.Empty;
             /// <summary>摘要</summary>
-            public string Summary { get; set; }
+            public string Summary { get; set; } = string.Empty;
             /// <summary>版权声明</summary>
-            public string Copyright { get; set; }
+            public string Copyright { get; set; } = string.Empty;
             /// <summary>标签（空格分隔）</summary>
-            public string Tags { get; set; }
+            public string Tags { get; set; } = string.Empty;
             /// <summary>项目主页 URL</summary>
-            public string ProjectUrl { get; set; }
+            public string ProjectUrl { get; set; } = string.Empty;
             /// <summary>旧式图标 URL（HTTP/HTTPS）</summary>
-            public string IconUrl { get; set; }
+            public string IconUrl { get; set; } = string.Empty;
             /// <summary>许可证 URL</summary>
-            public string LicenseUrl { get; set; }
+            public string LicenseUrl { get; set; } = string.Empty;
             /// <summary>是否需要接受许可证才能安装</summary>
             public bool RequireLicenseAcceptance { get; set; }
             /// <summary>按目标框架分组的依赖项列表</summary>
@@ -58,7 +59,7 @@ namespace Snet.Iot.Daq.Core.handler
         public class DependencyGroup
         {
             /// <summary>目标框架，例如 ".NETFramework4.7.2" 或 "net6.0"</summary>
-            public string TargetFramework { get; set; }
+            public string TargetFramework { get; set; } = string.Empty;
             /// <summary>该框架下的具体依赖包</summary>
             public List<Dependency> Dependencies { get; set; } = new List<Dependency>();
         }
@@ -67,9 +68,9 @@ namespace Snet.Iot.Daq.Core.handler
         public class Dependency
         {
             /// <summary>依赖包 ID</summary>
-            public string Id { get; set; }
+            public string Id { get; set; } = string.Empty;
             /// <summary>依赖包的版本范围（如 "6.0.0" 或 "[1.0.0, 2.0.0)"）</summary>
-            public string Version { get; set; }
+            public string Version { get; set; } = string.Empty;
         }
 
         #endregion
@@ -148,6 +149,46 @@ namespace Snet.Iot.Daq.Core.handler
         }
 
         #region 核心方法
+
+        /// <summary>读取两端通用的插件列表缓存。失效、缺失或损坏的文件触发重新获取，主动取消由调用方处理。</summary>
+        /// <param name="path">当前端的插件浏览缓存路径。</param>
+        /// <param name="token">页面或窗口的生命周期令牌。</param>
+        /// <returns>有效快照，未命中时返回空列表。</returns>
+        public static async Task<List<PluginBrowseDataGridModel>> ReadCacheAsync(string path, CancellationToken token = default)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!File.Exists(path)) return [];
+            try
+            {
+                var json = await File.ReadAllTextAsync(path, token).ConfigureAwait(false);
+                var cached = json.ToJsonEntity<List<PluginBrowseDataGridModel>>();
+                return IsValidCache(cached) ? cached! : [];
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                System.Diagnostics.Debug.WriteLine($"插件缓存读取失败：{ex.Message}");
+                return [];
+            }
+        }
+
+        /// <summary>仅用有效的非空查询结果更新缓存。网络刷新完全失败或中途取消时保留最后可用版本。</summary>
+        /// <param name="path">当前端的插件浏览缓存路径。</param>
+        /// <param name="data">本次获取的插件元数据快照。</param>
+        /// <param name="token">刷新取消令牌，提交前有效。</param>
+        /// <returns>已更新缓存时返回 true；结果无效时返回 false，调用方应继续展示原有数据。</returns>
+        public static async Task<bool> SaveCacheAsync(string path, List<PluginBrowseDataGridModel> data, CancellationToken token = default)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!IsValidCache(data)) return false;
+            await ProjectHandlerCore.WriteToFileAsync(path, data.ToJson(true), token).ConfigureAwait(false);
+            return true;
+        }
+
+        /// <summary>新旧缓存均须包含可定位到包及确切版本的条目，防止界面搜索时解引用空包名。</summary>
+        private static bool IsValidCache(List<PluginBrowseDataGridModel>? data)
+            => data is { Count: > 0 } && data.All(static item => item is not null
+                && !string.IsNullOrWhiteSpace(item.PackName) && !string.IsNullOrWhiteSpace(item.Version));
+
 
         /// <summary>
         /// 获取所有预定义插件的 nuspec 元数据（最新稳定版或预发行版）
@@ -237,7 +278,7 @@ namespace Snet.Iot.Daq.Core.handler
             // 1. 获取 nuspec 元数据（包含作者、描述、图标等）
             var metadata = await GetNuspecAsync(packageName, version, includePrerelease, cancellationToken);
 
-            // 2. 获取发布时间（利用缓存，GetNuspecAsync 内部已填充）
+            // 2. 单独查询当前版本的发布时间。
             DateTime publishedTime = await GetPublishedTimeAsync(packageName, metadata.Version, cancellationToken);
 
             return new PluginBrowseDataGridModel
@@ -245,7 +286,7 @@ namespace Snet.Iot.Daq.Core.handler
                 Index = index,
                 PackName = metadata.Id,
                 Version = metadata.Version,
-                Describe = metadata.Description ?? metadata.Summary,  // 优先用 Description
+                Describe = string.IsNullOrWhiteSpace(metadata.Description) ? metadata.Summary : metadata.Description,
                 UpdateTime = publishedTime == DateTime.MinValue ? DateTime.Now : publishedTime
             };
         }
@@ -359,23 +400,28 @@ namespace Snet.Iot.Daq.Core.handler
             var elementDict = metadataEl.Elements()
                 .ToDictionary(e => e.Name.LocalName, e => e.Value, StringComparer.OrdinalIgnoreCase);
 
+            // 包名和版本决定下载目标，缺失时不能以空字符串进入 UI 缓存。
+            if (!elementDict.TryGetValue("id", out var id) || string.IsNullOrWhiteSpace(id)
+                || !elementDict.TryGetValue("version", out var version) || string.IsNullOrWhiteSpace(version))
+                throw new FormatException("无效的 .nuspec 文件：包名或版本为空。");
+
             var md = new NuspecMetadata
             {
-                Id = elementDict.GetValueOrDefault("id"),
-                Version = elementDict.GetValueOrDefault("version"),
-                Title = elementDict.GetValueOrDefault("title"),
-                Authors = elementDict.GetValueOrDefault("authors"),
-                Owners = elementDict.GetValueOrDefault("owners"),
-                Description = elementDict.GetValueOrDefault("description"),
-                ReleaseNotes = elementDict.GetValueOrDefault("releaseNotes"),
-                Summary = elementDict.GetValueOrDefault("summary"),
-                Copyright = elementDict.GetValueOrDefault("copyright"),
-                Tags = elementDict.GetValueOrDefault("tags"),
-                ProjectUrl = elementDict.GetValueOrDefault("projectUrl"),
-                IconUrl = elementDict.GetValueOrDefault("iconUrl"),
-                LicenseUrl = elementDict.GetValueOrDefault("licenseUrl"),
+                Id = id,
+                Version = version,
+                Title = elementDict.GetValueOrDefault("title", string.Empty),
+                Authors = elementDict.GetValueOrDefault("authors", string.Empty),
+                Owners = elementDict.GetValueOrDefault("owners", string.Empty),
+                Description = elementDict.GetValueOrDefault("description", string.Empty),
+                ReleaseNotes = elementDict.GetValueOrDefault("releaseNotes", string.Empty),
+                Summary = elementDict.GetValueOrDefault("summary", string.Empty),
+                Copyright = elementDict.GetValueOrDefault("copyright", string.Empty),
+                Tags = elementDict.GetValueOrDefault("tags", string.Empty),
+                ProjectUrl = elementDict.GetValueOrDefault("projectUrl", string.Empty),
+                IconUrl = elementDict.GetValueOrDefault("iconUrl", string.Empty),
+                LicenseUrl = elementDict.GetValueOrDefault("licenseUrl", string.Empty),
                 RequireLicenseAcceptance = string.Equals(
-                    elementDict.GetValueOrDefault("requireLicenseAcceptance"),
+                    elementDict.GetValueOrDefault("requireLicenseAcceptance", string.Empty),
                     "true", StringComparison.OrdinalIgnoreCase)
             };
 
@@ -393,8 +439,8 @@ namespace Snet.Iot.Daq.Core.handler
                     {
                         deps.Add(new Dependency
                         {
-                            Id = depEl.Attribute("id")?.Value,
-                            Version = depEl.Attribute("version")?.Value
+                            Id = depEl.Attribute("id")?.Value ?? string.Empty,
+                            Version = depEl.Attribute("version")?.Value ?? string.Empty
                         });
                     }
                     md.Dependencies.Add(new DependencyGroup { TargetFramework = tfm, Dependencies = deps });
@@ -408,8 +454,8 @@ namespace Snet.Iot.Daq.Core.handler
                 {
                     var deps = flatDeps.Select(d => new Dependency
                     {
-                        Id = d.Attribute("id")?.Value,
-                        Version = d.Attribute("version")?.Value
+                        Id = d.Attribute("id")?.Value ?? string.Empty,
+                        Version = d.Attribute("version")?.Value ?? string.Empty
                     }).ToList();
                     md.Dependencies.Add(new DependencyGroup { TargetFramework = "all", Dependencies = deps });
                 }

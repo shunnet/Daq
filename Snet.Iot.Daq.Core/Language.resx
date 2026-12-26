@@ -116,7 +116,7 @@
     <value>快速搭建数据采集服务终端</value>
   </data>
   <data name="使用 .net10 WPF 终端形式开发全流程配置采集与消息队列转发" xml:space="preserve">
-    <value>使用 .net10 WPF 终端形式开发全流程配置采集与消息队列转发</value>
+    <value>使用 .NET 11 和 WPF 配置数据采集与消息队列转发</value>
   </data>
   <data name="插件列表" xml:space="preserve">
     <value>插件列表</value>
@@ -689,22 +689,61 @@
     <value>图标</value>
   </data>
   <data name="选则插件存储路径" xml:space="preserve">
-    <value>选则插件存储路径</value>
+    <value>选择插件存储路径</value>
   </data>
   <data name="打开插件存储路径" xml:space="preserve">
     <value>打开插件存储路径</value>
   </data>
+  <data name="确定删除以下路径中的 {0} 个插件目录或压缩包吗？" xml:space="preserve">
+    <value>确定删除以下路径中的 {0} 个插件目录或压缩包吗？</value>
+  </data>
+  <data name="没有可清理的插件下载文件" xml:space="preserve">
+    <value>没有可清理的插件下载文件</value>
+  </data>
+  <data name="调整" xml:space="preserve">
+    <value>调整</value>
+  </data>
+  <data name="重置" xml:space="preserve">
+    <value>重置</value>
+  </data>
+  <data name="保存图片" xml:space="preserve">
+    <value>保存图片</value>
+  </data>
+  <data name="复制图片" xml:space="preserve">
+    <value>复制图片</value>
+  </data>
+  <data name="移除数据" xml:space="preserve">
+    <value>移除数据</value>
+  </data>
+  <data name="移除线条" xml:space="preserve">
+    <value>移除线条</value>
+  </data>
+  <data name="线条操作" xml:space="preserve">
+    <value>线条操作</value>
+  </data>
+  <data name="不支持的图像文件格式" xml:space="preserve">
+    <value>不支持的图像文件格式</value>
+  </data>
+  <data name="图像保存失败" xml:space="preserve">
+    <value>图像保存失败</value>
+  </data>
+  <data name="插件参数无效或插件尚未加载" xml:space="preserve">
+    <value>插件参数无效或插件尚未加载</value>
+  </data>
+  <data name="插件参数中缺少 SN" xml:space="preserve">
+    <value>插件参数中缺少 SN</value>
+  </data>
   <data name="清空插件存储路径" xml:space="preserve">
-    <value>清空插件存储路径</value>
+    <value>清理已下载的插件</value>
   </data>
   <data name="已选择插件存储路径：" xml:space="preserve">
     <value>已选择插件存储路径：</value>
   </data>
   <data name="已清空插件存储路径：" xml:space="preserve">
-    <value>已清空插件存储路径：</value>
+    <value>已清理插件下载文件：</value>
   </data>
   <data name="清空插件存储路径失败：" xml:space="preserve">
-    <value>清空插件存储路径失败：</value>
+    <value>清理插件下载文件失败：</value>
   </data>
   <data name="插件存储路径不存在" xml:space="preserve">
     <value>插件存储路径不存在</value>

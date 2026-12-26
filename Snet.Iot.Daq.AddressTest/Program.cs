@@ -1,48 +1,23 @@
 ﻿using Snet.Model.data;
+using Snet.Model.@enum;
 using Snet.Utility;
 
-var list_dbw = new List<BytesModel>();
-var list_dbd_int_1 = new List<BytesModel>();
-var list_dbd_int_2 = new List<BytesModel>();
-var list_dbd_float = new List<BytesModel>();
+// 每个文件描述独立的 400 字节数据块，文件名和点位地址沿用现有示例。
+WriteBlock("short", "DBW", 0, 2, DataType.Int16);
+WriteBlock("int", "DBD", 400, 4, DataType.Int);
+WriteBlock("int", "DBD", 800, 4, DataType.Int);
+WriteBlock("float", "DBD", 1200, 4, DataType.Float);
 
-// DBW 0 - 398
-for (int i = 0; i <= 398; i += 2)
+// 生成一个 S7 组包配置。PLC 地址使用绝对位置，解包偏移从本块的零字节开始。
+static void WriteBlock(string name, string area, int start, ushort width, DataType type)
 {
-    list_dbw.Add(new BytesModel($"DB5.DBW{i}", "0-398数据", i, 2, Snet.Model.@enum.DataType.Int16, dataFormat: Snet.Model.@enum.DataFormat.ABCD));
+    const int blockSize = 400;
+    int end = start + blockSize - width;
+    string description = $"{start}-{end}数据";
+    var points = new List<BytesModel>(blockSize / width);
+    for (int offset = 0; offset < blockSize; offset += width)
+    {
+        points.Add(new BytesModel($"DB5.{area}{start + offset}", description, offset, width, type, dataFormat: DataFormat.ABCD));
+    }
+    File.WriteAllText($"S7-{name}-{start}~{end}.json", points.ToJson(true));
 }
-
-int startBit = 0;
-// DBD 400 - 796
-for (int i = 400; i <= 796; i += 4)
-{
-    list_dbd_int_1.Add(new BytesModel($"DB5.DBD{i}", "400-796数据", startBit, 4, Snet.Model.@enum.DataType.Int, dataFormat: Snet.Model.@enum.DataFormat.ABCD));
-    startBit += 4;
-}
-
-startBit = 0;
-// DBD 800 - 1196
-for (int i = 800; i <= 1196; i += 4)
-{
-    list_dbd_int_2.Add(new BytesModel($"DB5.DBD{i}", "800-1196数据", startBit, 4, Snet.Model.@enum.DataType.Int, dataFormat: Snet.Model.@enum.DataFormat.ABCD));
-    startBit += 4;
-
-}
-
-startBit = 0;
-// DBD 1200 - 1596
-for (int i = 1200; i <= 1596; i += 4)
-{
-    list_dbd_float.Add(new BytesModel($"DB5.DBD{i}", "1200-1596数据", startBit, 4, Snet.Model.@enum.DataType.Float, dataFormat: Snet.Model.@enum.DataFormat.ABCD));
-    startBit += 4;
-}
-
-
-
-File.WriteAllText("S7-short-0~398.json", list_dbw.ToJson(true));
-
-File.WriteAllText("S7-int-400~796.json", list_dbd_int_1.ToJson(true));
-
-File.WriteAllText("S7-int-800~1196.json", list_dbd_int_2.ToJson(true));
-
-File.WriteAllText("S7-float-1200~1596.json", list_dbd_float.ToJson(true));

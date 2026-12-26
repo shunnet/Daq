@@ -87,7 +87,7 @@ namespace Snet.Iot.Daq.Core.data
         /// [InputFilePath(".json", "json files (*.json)|*.json")]  选择文件路径的输入框
         /// [Height(200, 80, double.NaN)]
         [Description("扩展参数")]
-        public virtual string ExpandParam
+        public virtual string? ExpandParam
         {
             get => GetProperty(() => ExpandParam);
             set => SetProperty(() => ExpandParam, value);

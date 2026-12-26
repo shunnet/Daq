@@ -2,7 +2,6 @@
     x:Class="Snet.Iot.Daq.view.PluginSettings"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:c="clr-namespace:Snet.Iot.Daq.handler"
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:i="http://schemas.microsoft.com/xaml/behaviors"
     xmlns:local="clr-namespace:Snet.Iot.Daq.view"
@@ -14,9 +13,6 @@
     xmlns:uis="http://schemas.lepo.co/wpfui/2022/xaml"
     snet:ResxLocalizationProvider.DefaultAssembly="Snet.Iot.Daq.Core"
     snet:ResxLocalizationProvider.DefaultDictionary="Language">
-    <UserControl.Resources>
-        <c:SNConverterHandler x:Key="SNConverter" />
-    </UserControl.Resources>
     <GroupBox
         Margin="5"
         Padding="0"
@@ -783,7 +779,7 @@
                                 Width="*"
                                 snet:ResxLocalizationProvider.DefaultAssembly="Snet.Iot.Daq.Core"
                                 snet:ResxLocalizationProvider.DefaultDictionary="Language"
-                                Binding="{Binding SN, Converter={StaticResource SNConverter}}"
+                                Binding="{Binding DisplaySn, Mode=OneWay}"
                                 CellStyle="{StaticResource DataGridCellStyle}"
                                 HeaderStyle="{StaticResource DataGridColumnHeaderStyle}">
                                 <DataGridTextColumn.Header>

@@ -19,8 +19,8 @@
         <h1 class="card-title"><i class="bi bi-geo-alt me-2"></i>@T("地址设置")</h1>
     </div>
 
-    <SearchBox @bind-Value="_keyword" Placeholder="@T("搜索：地址 / 别名 / 描述")" OnSearch="@LoadAsync">
-        <button class="btn" @onclick="LoadAsync" title="@T("查询")"><i class="bi bi-search"></i></button>
+    <SearchBox @bind-Value="_keyword" Placeholder="@T("搜索：地址 / 别名 / 描述")" OnSearch="@SearchAsync">
+        <button class="btn" @onclick="SearchAsync" title="@T("查询")"><i class="bi bi-search"></i></button>
         <span class="spacer"></span>
         <span class="tree-actions">
             <span class="tree-actions-expand @(IsAddressActionsOpen ? "open" : "")">
@@ -265,15 +265,7 @@
     {
         MenuCoordinator.CloseAllOthers(CloseMenu);
         _addressActionsOpen = !_addressActionsOpen;
-        if (_addressActionsOpen)
-        {
-            _jsRef ??= DotNetObjectReference.Create(this);
-            await JS.InvokeVoidAsync("snet.outsideClick.register", _jsRef, _outsideClickOwner);
-        }
-        else
-        {
-            await JS.InvokeVoidAsync("snet.outsideClick.unregister", _outsideClickOwner);
-        }
+        await OutsideClickHelper.SetOpenAsync(JS, this, ref _jsRef, _outsideClickOwner, _addressActionsOpen);
     }
 
     [JSInvokable]
@@ -325,6 +317,9 @@
         _loading = false;
         return Task.CompletedTask;
     }
+
+    /// <summary>执行新查询和清空筛选时回到首页，数据变更触发的刷新仍保留当前页。</summary>
+    private Task SearchAsync() => OnPageChange(1);
 
     private Task OnPageChange(int page)
     {
@@ -532,7 +527,8 @@
 
     private async Task TriggerImport()
     {
-        await JS.InvokeVoidAsync("snet.clickFileInput");
+        try { await JS.InvokeVoidAsync("snet.clickFileInput"); }
+        catch (JSDisconnectedException) { }
     }
 
     private async Task OnImportAsync(InputFileChangeEventArgs e)

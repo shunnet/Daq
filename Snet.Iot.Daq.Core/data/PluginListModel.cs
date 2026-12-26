@@ -69,7 +69,7 @@ namespace Snet.Iot.Daq.Core.data
         /// <summary>
         /// 插件详情数据
         /// </summary>
-        public PluginModel PluginDetails { get; set; }
+        public PluginModel PluginDetails { get; set; } = new();
 
     }
 }

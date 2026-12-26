@@ -159,8 +159,7 @@ namespace Snet.Iot.Daq.Core.mvvm
 
             // 修正 VB.NET 编译器局部变量前缀
             if (member.MemberType == MemberTypes.Field &&
-                member.Name != null &&
-                member.Name.StartsWith(VbLocalPrefix))
+                member.Name.StartsWith(VbLocalPrefix, StringComparison.Ordinal))
             {
                 return member.Name[VbLocalPrefix.Length..];
             }

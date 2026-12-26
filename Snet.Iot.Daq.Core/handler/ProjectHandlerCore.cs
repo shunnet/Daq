@@ -639,20 +639,51 @@ namespace Snet.Iot.Daq.Core.handler
         /// </summary>
         /// <param name="path">文件路径</param>
         /// <param name="data">待写入的字符串内容</param>
-        public static async Task WriteToFileAsync(string path, string data)
+        public static Task WriteToFileAsync(string path, string data) => WriteToFileAsync(path, data, CancellationToken.None);
+
+        /// <summary>写入同目录的独立临时文件，确认未取消后再替换目标，避免异常中断时留下半份配置。</summary>
+        /// <param name="path">保存路径，自动创建上级目录。</param>
+        /// <param name="data">UTF-8 文本内容。</param>
+        /// <param name="token">提交替换之前可取消的令牌。</param>
+        internal static async Task WriteToFileAsync(string path, string data, CancellationToken token)
         {
+            token.ThrowIfCancellationRequested();
             var destination = Path.GetFullPath(path);
-            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-            var temporary = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            var temporary = PrepareTemporaryPath(destination);
             try
             {
-                await File.WriteAllTextAsync(temporary, data, Encoding.UTF8);
+                await File.WriteAllTextAsync(temporary, data, Encoding.UTF8, token).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
                 File.Move(temporary, destination, overwrite: true);
             }
             finally
             {
                 if (File.Exists(temporary)) File.Delete(temporary);
             }
+        }
+
+        /// <summary>供同步插件配置接口使用。临时文件与目标同目录，写入失败时保留上一版完整配置。</summary>
+        internal static void WriteConfigFile(string path, string data, bool overwrite = true)
+        {
+            var destination = Path.GetFullPath(path);
+            var temporary = PrepareTemporaryPath(destination);
+            try
+            {
+                File.WriteAllText(temporary, data, Encoding.UTF8);
+                File.Move(temporary, destination, overwrite);
+            }
+            finally
+            {
+                if (File.Exists(temporary)) File.Delete(temporary);
+            }
+        }
+
+        /// <summary>创建配置目录，使用不匹配插件监视器的临时文件名，避免长文件名追加扩展名后超长。</summary>
+        private static string PrepareTemporaryPath(string destination)
+        {
+            var directory = Path.GetDirectoryName(destination)!;
+            Directory.CreateDirectory(directory);
+            return Path.Combine(directory, Guid.NewGuid().ToString("N") + ".tmp");
         }
 
         /// <summary>

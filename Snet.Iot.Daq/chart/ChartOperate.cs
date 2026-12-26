@@ -64,14 +64,14 @@ namespace Snet.Iot.Daq.chart
         /// <inheritdoc/>
         public override void Dispose()
         {
-            Off();
+            if (wpfPlot is not null) Off();
             base.Dispose();
         }
         /// <inheritdoc/>
         public override async ValueTask DisposeAsync()
         {
             var refreshTask = AutoRefreshTask;
-            Off();
+            if (wpfPlot is not null) Off();
             try
             {
                 if (refreshTask is not null)
@@ -89,7 +89,7 @@ namespace Snet.Iot.Daq.chart
         /// 注意：对 WpfPlot 的大部分操作必须在 UI 线程执行。<br/>
         /// 如果外部可能从非 UI 线程调用本类方法，建议在调用处或在内部使用 Dispatcher.Invoke/BeginInvoke。
         /// </summary>
-        private WpfPlot wpfPlot;
+        private WpfPlot? wpfPlot;
 
         /// <summary>
         /// 黑夜模式样式缓存（Lazy 延迟创建）<br/>
@@ -143,7 +143,7 @@ namespace Snet.Iot.Daq.chart
         /// <summary>
         /// 十字线
         /// </summary>
-        private ScottPlot.Plottables.Crosshair CH;
+        private ScottPlot.Plottables.Crosshair? CH;
 
         /// <summary>
         /// 自动刷新循环<br/>
@@ -206,6 +206,7 @@ namespace Snet.Iot.Daq.chart
 
             // 调用 ScottPlot 的 Reset 会清除所有图形元素和设置
             wpfPlot.Reset();
+            SetTheme(CurrentSkinType, wpfPlot);
 
             // 根据当前语言设置坐标轴标题与字体
             switch (GetLanguage())
@@ -276,6 +277,9 @@ namespace Snet.Iot.Daq.chart
         /// </summary>
         private void WpfPlot_MouseMove(object sender, System.Windows.Input.MouseEventArgs e)
         {
+            if (wpfPlot is null || CH is null)
+                return;
+
             Point p = e.GetPosition(wpfPlot);
             ScottPlot.Pixel mousePixel = new(p.X * wpfPlot.DisplayScale, p.Y * wpfPlot.DisplayScale);
             ScottPlot.Coordinates coordinates = wpfPlot.Plot.GetCoordinates(mousePixel);
@@ -341,18 +345,24 @@ namespace Snet.Iot.Daq.chart
                 }
                 DataLoggerChartManage.Clear();
 
-                // 清空所有数据（必须在 UI 线程执行）
-                if (wpfPlot != null)
+                // 停止后不再响应全局皮肤、语言和鼠标事件，避免旧图表被静态事件长期持有。
+                OnLanguageEventAsync -= ChartOperate_OnLanguageEventAsync;
+                SkinHandler.OnSkinEvent -= SkinHandler_OnSkinEvent;
+                var plot = wpfPlot;
+                wpfPlot = null;
+                CH = null;
+                legend = null;
+                legendPanel = null;
+                if (plot is not null && !plot.Dispatcher.HasShutdownStarted)
                 {
-                    wpfPlot.Dispatcher.Invoke(() =>
+                    plot.Dispatcher.Invoke(() =>
                     {
-                        try { wpfPlot.Plot.Clear(); } catch { }
-                        try { Reset(wpfPlot.Plot); } catch { }
-                        try { wpfPlot.Plot.PlotControl?.Refresh(); } catch { }
+                        plot.MouseMove -= WpfPlot_MouseMove;
+                        plot.Menu?.Clear();
+                        plot.Plot.Clear();
+                        Reset(plot.Plot);
                     });
                 }
-
-                wpfPlot = null;
 
                 return EndOperate(true);
             }
@@ -370,11 +380,8 @@ namespace Snet.Iot.Daq.chart
             BegOperate();
             try
             {
-                if (wpfPlot != null)
-                {
-                    return EndOperate(true);
-                }
-                return EndOperate(false);
+                // 首次打开前和关闭后均为合法的未就绪状态，仅向调用方返回状态，实际操作失败仍由操作本身记录。
+                return EndOperate(wpfPlot is not null, logOutput: false, consoleOutput: false);
             }
             catch (Exception ex)
             {
@@ -415,7 +422,7 @@ namespace Snet.Iot.Daq.chart
             BegOperate();
             try
             {
-                if (!GetStatus().GetDetails(out string? message))
+                if (!GetStatus().GetDetails(out string? message) || wpfPlot is not { } control)
                 {
                     return EndOperate(false, message);
                 }
@@ -431,39 +438,28 @@ namespace Snet.Iot.Daq.chart
                     return EndOperate(false, LanguageOperate.GetLanguageValue("超过最大实时线条限制，实时线条过多会导致性能大幅度下降"));
                 }
 
-                DataLogger obj = null!;
-
-                // Add.DataLogger 必须在 UI 线程执行
-                wpfPlot.Dispatcher.Invoke(() =>
+                // 创建和设置曲线必须处于同一次界面线程调用，防止刷新时看到半初始化的曲线。
+                var obj = control.Dispatcher.Invoke(() =>
                 {
-                    obj = wpfPlot.Plot.Add.DataLogger();
+                    var logger = control.Plot.Add.DataLogger();
+                    logger.LegendText = GetLanguage() == LanguageType.en ? model.TitleEN ?? string.Empty : model.Title ?? string.Empty;
+                    logger.Color = model.Color is null ? control.Plot.Add.GetNextColor() : new ScottPlot.Color(model.Color);
+                    logger.LineWidth = model.Width;
+                    logger.ViewSlide();
+                    return logger;
                 });
-
-                switch (GetLanguage())
-                {
-                    case Snet.Model.@enum.LanguageType.zh:
-                        obj.LegendText = model.Title ?? string.Empty;
-                        break;
-                    case Snet.Model.@enum.LanguageType.en:
-                        obj.LegendText = model.TitleEN ?? string.Empty;
-                        break;
-                }
-
-                obj.Color = model?.Color == null ? wpfPlot.Plot.Add.GetNextColor() : new ScottPlot.Color(model.Color);
-                obj.LineWidth = model.Width;
-                obj.ViewSlide();
 
                 ChartData.DataLoggerSource source = new()
                 {
                     model = model,
                     logger = obj,
-                    plot = wpfPlot
+                    plot = control
                 };
 
                 if (!DataLoggerChartManage.TryAdd(model.SN, source))
                 {
                     // 如果并发情况下插入失败，则移除刚刚创建的 logger（在 UI 线程）并返回失败
-                    wpfPlot.Dispatcher.Invoke(() => wpfPlot.Plot.Remove(obj));
+                    control.Dispatcher.Invoke(() => control.Plot.Remove(obj));
                     return EndOperate(false, $"{model.SN}{LanguageOperate.GetLanguageValue("已存在")}");
                 }
 
@@ -702,7 +698,7 @@ namespace Snet.Iot.Daq.chart
         {
             if (wpfPlot == null)
                 return Task.CompletedTask;
-            if (e.GetDetails(out string msg, out LanguageType? language))
+            if (e.GetDetails(out string? msg, out LanguageType? language))
             {
                 foreach (var item in DataLoggerChartManage)
                 {
@@ -746,27 +742,27 @@ namespace Snet.Iot.Daq.chart
                 {
                     plot.Menu?.Clear();
 
-                    plot.Menu?.Add(LanguageOperate.GetLanguageValue("调整"), Adjust);
-                    plot.Menu?.Add(LanguageOperate.GetLanguageValue("重置"), Reset);
+                    plot.Menu?.Add(App.Translate("调整"), Adjust);
+                    plot.Menu?.Add(App.Translate("重置"), Reset);
                     plot.Menu?.AddSeparator();
-                    plot.Menu?.Add(LanguageOperate.GetLanguageValue("保存图片"), SaveImage);
-                    plot.Menu?.Add(LanguageOperate.GetLanguageValue("复制图片"), CopyImage);
+                    plot.Menu?.Add(App.Translate("保存图片"), SaveImage);
+                    plot.Menu?.Add(App.Translate("复制图片"), CopyImage);
 
                     if (basics.DataRemove)
                     {
                         plot.Menu?.AddSeparator();
-                        plot.Menu?.Add(App.LanguageOperate.GetLanguageValue("移除数据"), Clear);
+                        plot.Menu?.Add(App.Translate("移除数据"), Clear);
                     }
 
                     if (basics.LineRemove)
                     {
                         plot.Menu?.AddSeparator();
-                        plot.Menu?.Add(LanguageOperate.GetLanguageValue("移除线条"), RemoveLine);
+                        plot.Menu?.Add(App.Translate("移除线条"), RemoveLine);
                     }
                     if (basics.LineAdjust)
                     {
                         plot.Menu?.AddSeparator();
-                        plot.Menu?.Add(LanguageOperate.GetLanguageValue("线条操作"), LineOperate);
+                        plot.Menu?.Add(App.Translate("线条操作"), LineOperate);
                     }
                     return true;
                 }
@@ -811,7 +807,7 @@ namespace Snet.Iot.Daq.chart
                 }
                 catch (ArgumentException)
                 {
-                    MessageBox.Show(LanguageOperate.GetLanguageValue("不支持的图像文件格式"), LanguageOperate.GetLanguageValue("异常"), MessageBoxButton.OK, MessageBoxImage.Error);
+                    MessageBox.Show(App.Translate("不支持的图像文件格式"), App.Translate("异常"), MessageBoxButton.OK, MessageBoxImage.Error);
                     return;
                 }
                 try
@@ -821,7 +817,7 @@ namespace Snet.Iot.Daq.chart
                 }
                 catch (Exception)
                 {
-                    MessageBox.Show(LanguageOperate.GetLanguageValue("图像保存失败"), LanguageOperate.GetLanguageValue("异常"), MessageBoxButton.OK, MessageBoxImage.Error);
+                    MessageBox.Show(App.Translate("图像保存失败"), App.Translate("异常"), MessageBoxButton.OK, MessageBoxImage.Error);
                     return;
                 }
             }
@@ -881,11 +877,7 @@ namespace Snet.Iot.Daq.chart
             Remove();
             Reset(plot);
             // 重新应用当前皮肤样式，避免样式丢失
-            switch (CurrentSkinType)
-            {
-                case SkinType.Dark: wpfPlot?.Plot.SetStyle(dark); break;
-                case SkinType.Light: wpfPlot?.Plot.SetStyle(light); break;
-            }
+            SetTheme(CurrentSkinType);
             plot.PlotControl?.Refresh();
         }
 
@@ -901,11 +893,7 @@ namespace Snet.Iot.Daq.chart
 
             Reset(plot);
             // 重新应用当前皮肤样式，避免样式丢失
-            switch (CurrentSkinType)
-            {
-                case SkinType.Dark: wpfPlot?.Plot.SetStyle(dark); break;
-                case SkinType.Light: wpfPlot?.Plot.SetStyle(light); break;
-            }
+            SetTheme(CurrentSkinType);
             plot.PlotControl?.Refresh();
         }
 
@@ -927,14 +915,14 @@ namespace Snet.Iot.Daq.chart
 
             ChartLine form = new ChartLine()
             {
-                Width = wpfPlot.Plot.Legend.LastRenderSize.Width,
-                Height = wpfPlot.Plot.Legend.LastRenderSize.Height
+                Width = plot.Legend.LastRenderSize.Width,
+                Height = plot.Legend.LastRenderSize.Height
             };
 
             SKElement sKElement = new()
             {
-                Width = wpfPlot.Plot.Legend.LastRenderSize.Width,
-                Height = wpfPlot.Plot.Legend.LastRenderSize.Height
+                Width = plot.Legend.LastRenderSize.Width,
+                Height = plot.Legend.LastRenderSize.Height
             };
             sKElement.PaintSurface += (s, e) => { PaintDetachedLegend((SKElement)s!, e); };
             sKElement.MouseLeftButtonDown += (s, e) => { MouseLeftButtonDown((SKElement)s!, e); };
@@ -942,11 +930,7 @@ namespace Snet.Iot.Daq.chart
             form.Opacity = 0;
             void Loaded(object? sender, DialogOpenedEventArgs eventArgs)
             {
-                switch (CurrentSkinType)
-                {
-                    case SkinType.Dark: wpfPlot?.Plot.SetStyle(dark); break;
-                    case SkinType.Light: wpfPlot?.Plot.SetStyle(light); break;
-                }
+                SetTheme(CurrentSkinType);
                 wpfPlot?.Refresh();
                 form.Opacity = 1;
             }
@@ -958,11 +942,7 @@ namespace Snet.Iot.Daq.chart
                     legend.OutlineWidth = 1;
                 }
 
-                switch (CurrentSkinType)
-                {
-                    case SkinType.Dark: wpfPlot?.Plot.SetStyle(dark); break;
-                    case SkinType.Light: wpfPlot?.Plot.SetStyle(light); break;
-                }
+                SetTheme(CurrentSkinType);
                 wpfPlot?.Refresh();
             }
 
@@ -990,7 +970,7 @@ namespace Snet.Iot.Daq.chart
 
             // 使用图表的 Legend 对象在指定区域绘制图例
             // Alignment.UpperLeft 表示图例绘制在左上角
-            wpfPlot.Plot.Legend.Render(canvas, paint, rect, Alignment.UpperLeft);
+            wpfPlot?.Plot.Legend.Render(canvas, paint, rect, Alignment.UpperLeft);
         }
 
         /// <summary>
@@ -1032,6 +1012,9 @@ namespace Snet.Iot.Daq.chart
             PixelSize size = new(sender.Width, sender.Height);
 
             // 获取图例中的所有项
+            if (wpfPlot is null)
+                return null;
+
             LegendItem[] items = wpfPlot.Plot.Legend.GetItems();
 
             // 创建绘制工具用于布局计算

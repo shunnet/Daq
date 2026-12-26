@@ -78,7 +78,7 @@ namespace Snet.Iot.Daq.Core.@interface
         /// <summary>
         /// 扩展参数
         /// </summary>
-        string ExpandParam { get; set; }
+        string? ExpandParam { get; set; }
 
         /// <summary>
         /// 最后更新时间

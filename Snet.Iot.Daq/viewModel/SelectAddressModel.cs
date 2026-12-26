@@ -1,19 +1,15 @@
 ﻿using CommunityToolkit.Mvvm.Input;
 using Snet.Core.handler;
-using Snet.Iot.Daq.Core.mvvm;
 using Snet.Iot.Daq.data;
 using Snet.Windows.Controls.message;
 using System.Collections.ObjectModel;
-using System.Windows.Controls;
-using System.Windows.Input;
-using System.Windows.Media;
 
 namespace Snet.Iot.Daq.viewModel
 {
     /// <summary>
     /// 选择地址视图模型，提供地址列表的查询、全选/取消、单项选中等交互功能。
     /// </summary>
-    public class SelectAddressModel : BindNotify
+    public class SelectAddressModel : GridViewModel
     {
         #region 属性
         /// <summary>
@@ -96,7 +92,7 @@ namespace Snet.Iot.Daq.viewModel
         {
             await PageIndexChangedExecuteAsync(1);
             if (Total == 0 && !string.IsNullOrWhiteSpace(QueryContent))
-                await MessageBox.Show("未查询到对应内容".GetLanguageValue(App.LanguageOperate), "温馨提示".GetLanguageValue(App.LanguageOperate),
+                await MessageBox.Show(App.Translate("未查询到对应内容"), App.Translate("温馨提示"),
                     Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Asterisk);
         }
 
@@ -130,58 +126,6 @@ namespace Snet.Iot.Daq.viewModel
         #endregion
 
         #region 界面事件
-        /// <summary>
-        /// 内容菜单打开触发
-        /// </summary>
-        public IAsyncRelayCommand DataGrid_ContextMenuOpening => dataGrid_ContextMenuOpening ??= new AsyncRelayCommand<ContextMenuEventArgs>(DataGrid_ContextMenuOpeningAsync);
-        private IAsyncRelayCommand? dataGrid_ContextMenuOpening;
-        private Task DataGrid_ContextMenuOpeningAsync(ContextMenuEventArgs? e)
-        {
-            if (e?.Source is not DataGrid dataGrid)
-                return Task.CompletedTask;
-
-            // 最终裁决：
-            // 只要当前不是”行右键”，就禁止弹出
-            if (dataGrid.SelectedItem == null)
-            {
-                e.Handled = true;
-            }
-            return Task.CompletedTask;
-        }
-
-        /// <summary>
-        /// 鼠标右键点击触发
-        /// </summary>
-        public IAsyncRelayCommand DataGrid_PreviewMouseRightButtonDown => dataGrid_PreviewMouseRightButtonDown ??= new AsyncRelayCommand<MouseButtonEventArgs>(DataGrid_PreviewMouseRightButtonDownAsync);
-        private IAsyncRelayCommand? dataGrid_PreviewMouseRightButtonDown;
-        private Task DataGrid_PreviewMouseRightButtonDownAsync(MouseButtonEventArgs? e)
-        {
-            if (e?.Source is not DataGrid dataGrid)
-                return Task.CompletedTask;
-
-            System.Windows.DependencyObject dep = (System.Windows.DependencyObject)e.OriginalSource;
-
-            while (dep != null && dep is not DataGridRow)
-                dep = VisualTreeHelper.GetParent(dep);
-
-            if (dep is DataGridRow row)
-            {
-                // 右键在行上
-                dataGrid.SelectedItem = row.Item;
-                row.IsSelected = true;
-                row.Focus();
-            }
-            else
-            {
-                // 右键空白：清空选择
-                dataGrid.SelectedItem = null;
-                e.Handled = true; // 阻止默认右键
-            }
-            return Task.CompletedTask;
-        }
-
-
-
         /// <summary>
         /// 当前页
         /// </summary>

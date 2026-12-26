@@ -6,7 +6,6 @@
 @attribute [AllowAnonymous]
 @inject IJSRuntime JS
 @inject NavigationManager Nav
-@inject IHttpContextAccessor Http
 
 <div class="login-card card">
     <div class="login-brand">
@@ -20,10 +19,9 @@
         <form method="post" action="/login" class="login-form">
             <AntiforgeryToken />
             <input type="hidden" name="mode" value="change" />
-            <input type="hidden" name="username" value="@_changeUsername" />
             <div class="login-input">
                 <i class="bi bi-lock"></i>
-                <input type="password" name="password" maxlength="1024" required aria-label="@T("密码")" placeholder="@T("旧密码")" autocomplete="current-password" />
+                <input type="password" name="password" maxlength="1024" required aria-label="@T("旧密码")" placeholder="@T("旧密码")" autocomplete="current-password" />
             </div>
             <div class="login-input">
                 <i class="bi bi-key"></i>
@@ -75,8 +73,6 @@
 @code {
     private string? _error;
     private bool _mustChange;
-    /// <summary>改密目标用户名：SSR 阶段从 HttpContext 取当前登录用户（强制改密会话），避免默认 admin 导致普通用户永远改密失败</summary>
-    private string _changeUsername = "";
 
     protected override void OnInitialized()
     {
@@ -88,7 +84,6 @@
             : null;
         if (!string.IsNullOrEmpty(error))
             _error = error;
-        _changeUsername = Http.HttpContext?.User?.Identity?.Name ?? "";
     }
 
     private Task SetZhAsync() => SetLangAsync("zh");
@@ -97,6 +92,7 @@
     private async Task SetLangAsync(string lang)
     {
         Localization.SetLanguage(lang);
-        await JS.InvokeVoidAsync("snet.setLang", lang);
+        try { await JS.InvokeVoidAsync("snet.setLang", lang); }
+        catch (JSDisconnectedException) { }
     }
 }

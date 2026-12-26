@@ -4,7 +4,6 @@ using Snet.Core.handler;
 using Snet.Iot.Daq.Core.data;
 using Snet.Iot.Daq.Core.handler;
 using Snet.Iot.Daq.Core.@interface;
-using Snet.Iot.Daq.Core.mvvm;
 using Snet.Iot.Daq.data;
 using Snet.Model.data;
 using Snet.Utility;
@@ -12,16 +11,13 @@ using Snet.Windows.Controls.message;
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Text;
-using System.Windows.Controls;
-using System.Windows.Input;
-using System.Windows.Media;
 
 namespace Snet.Iot.Daq.viewModel
 {
     /// <summary>
     /// 地址设置视图模型，提供地址的增删改查、导入导出、分页浏览、全选反选等功能。
     /// </summary>
-    public class AddressSettingsModel : BindNotify
+    public class AddressSettingsModel : GridViewModel
     {
         /// <summary>重新进入缓存页面时按当前筛选刷新，并按 GUID 恢复仍在本页的选中行。</summary>
         internal void RefreshCurrentPage()
@@ -47,7 +43,7 @@ namespace Snet.Iot.Daq.viewModel
         /// <summary>
         /// 地址配置被选中的项
         /// </summary>
-        public IAddressModel AddressConfigSelectedItem
+        public IAddressModel? AddressConfigSelectedItem
         {
             get => GetProperty(() => AddressConfigSelectedItem);
             set => SetProperty(() => AddressConfigSelectedItem, value);
@@ -127,7 +123,7 @@ namespace Snet.Iot.Daq.viewModel
         {
             await PageIndexChangedExecuteAsync(1);
             if (Total == 0 && !string.IsNullOrWhiteSpace(QueryContent))
-                await MessageBox.Show("未查询到对应内容".GetLanguageValue(App.LanguageOperate), "温馨提示".GetLanguageValue(App.LanguageOperate),
+                await MessageBox.Show(App.Translate("未查询到对应内容"), App.Translate("温馨提示"),
                     Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Asterisk);
         }
 
@@ -139,27 +135,27 @@ namespace Snet.Iot.Daq.viewModel
         private async Task AddAddressAsync()
         {
             GlobalConfigModel.param.SetBasics(new Snet.Iot.Daq.data.AddressModel());
-            if ((await DialogHost.Show(GlobalConfigModel.param, GlobalConfigModel.DialogHostTag)).ToBool())
+            if ((await DialogHost.Show(GlobalConfigModel.param, GlobalConfigModel.DialogHostTag))?.ToBool() == true
+                && GlobalConfigModel.param.GetBasics() is Snet.Iot.Daq.data.AddressModel param)
             {
-                Snet.Iot.Daq.data.AddressModel param = GlobalConfigModel.param.GetBasics().GetSource<Snet.Iot.Daq.data.AddressModel>();
                 try
                 {
                     if (param.Address.IsNullOrWhiteSpace())
                     {
-                        await MessageBox.Show("地址不能为空".GetLanguageValue(App.LanguageOperate), "温馨提示".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
+                        await MessageBox.Show(App.Translate("地址不能为空"), App.Translate("温馨提示"), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
                         return;
                     }
 
                     if (param.AnotherName.IsNullOrWhiteSpace())
                     {
-                        await MessageBox.Show("地址别名不能为空".GetLanguageValue(App.LanguageOperate), "温馨提示".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
+                        await MessageBox.Show(App.Translate("地址别名不能为空"), App.Translate("温馨提示"), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
                         return;
                     }
 
                     if (param.Length == 0)
                     {
-                        await MessageBox.Show("地址长度必须大于零".GetLanguageValue(App.LanguageOperate) ?? "地址长度必须大于零",
-                            "温馨提示".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
+                        await MessageBox.Show(App.Translate("地址长度必须大于零"),
+                            App.Translate("温馨提示"), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
                         return;
                     }
 
@@ -171,12 +167,12 @@ namespace Snet.Iot.Daq.viewModel
                     }
                     else
                     {
-                        await MessageBox.Show("添加失败，地址或别名重复！".GetLanguageValue(App.LanguageOperate), "温馨提示".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
+                        await MessageBox.Show(App.Translate("添加失败，地址或别名重复！"), App.Translate("温馨提示"), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
                     }
                 }
                 catch (Exception ex)
                 {
-                    await MessageBox.Show(ex.Message, "异常".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
+                    await MessageBox.Show(ex.Message, App.Translate("异常"), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
                 }
             }
         }
@@ -200,18 +196,19 @@ namespace Snet.Iot.Daq.viewModel
                     List<Snet.Iot.Daq.data.AddressModel>? models = null;
                     if (addressInfoStr.Contains("SN") && addressInfoStr.Contains("AddressName") && addressInfoStr.Contains("AddressDataType") && addressInfoStr.Contains("AddressType"))
                     {
-                        bool status = await MessageBox.Show("你导入的是底层源数据格式，需要设置插件必要参数，确认后开始设置".GetLanguageValue(App.LanguageOperate), "温馨提示".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Information);
+                        bool status = await MessageBox.Show(App.Translate("你导入的是底层源数据格式，需要设置插件必要参数，确认后开始设置"), App.Translate("温馨提示"), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Information);
                         if (status)
                         {
                             AddressSourceModel sourceModel = new AddressSourceModel();
                             GlobalConfigModel.param.SetBasics(sourceModel);
-                            if ((await DialogHost.Show(GlobalConfigModel.param, GlobalConfigModel.DialogHostTag)).ToBool())
+                            if ((await DialogHost.Show(GlobalConfigModel.param, GlobalConfigModel.DialogHostTag))?.ToBool() == true
+                                && GlobalConfigModel.param.GetBasics() is AddressSourceModel edited)
                             {
-                                sourceModel = GlobalConfigModel.param.GetBasics().GetSource<AddressSourceModel>();
+                                sourceModel = edited;
                             }
                             else
                             {
-                                await MessageBox.Show("导入取消".GetLanguageValue(App.LanguageOperate), "温馨提示".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Information);
+                                await MessageBox.Show(App.Translate("导入取消"), App.Translate("温馨提示"), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Information);
                                 return;
                             }
                             //这是源数据
@@ -233,9 +230,9 @@ namespace Snet.Iot.Daq.viewModel
                                 Type = a.AddressDataType,
                                 Length = a.Length,
                                 EncodingType = a.EncodingType,
-                                Describe = a.AddressDescribe,
+                                Describe = a.AddressDescribe ?? string.Empty,
                                 AnotherName = a.AddressAnotherName ?? a.AddressName,
-                                ExpandParam = a.AddressExtendParam?.ToString(),
+                                ExpandParam = a.AddressExtendParam?.ToString() ?? string.Empty,
                                 Topic = sourceModel.Topic,
                                 SimplifyValue = sourceModel.SimplifyValue,
                             }).ToList();
@@ -247,7 +244,7 @@ namespace Snet.Iot.Daq.viewModel
                     }
                     if (models == null)
                     {
-                        await MessageBox.Show("导入失败".GetLanguageValue(App.LanguageOperate), "温馨提示".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
+                        await MessageBox.Show(App.Translate("导入失败"), App.Translate("温馨提示"), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
                     }
                     else
                     {
@@ -255,18 +252,18 @@ namespace Snet.Iot.Daq.viewModel
                         await PageIndexChangedExecuteAsync(1);
                         if (result.Failed > 0)
                         {
-                            await MessageBox.Show($"{"存在".GetLanguageValue(App.LanguageOperate)}“{result.Failed}”{"个点位导入失败".GetLanguageValue(App.LanguageOperate)}", "温馨提示".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
+                            await MessageBox.Show($"{App.Translate("存在")}“{result.Failed}”{App.Translate("个点位导入失败")}", App.Translate("温馨提示"), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
                         }
                         else
                         {
-                            await MessageBox.Show($"导入成功".GetLanguageValue(App.LanguageOperate), "温馨提示".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Information);
+                            await MessageBox.Show(App.Translate("导入成功"), App.Translate("温馨提示"), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Information);
                         }
                     }
                 }
             }
             catch (Exception ex) when (ex is IOException or System.Text.Json.JsonException or Newtonsoft.Json.JsonException or SQLite.SQLiteException or ArgumentException)
             {
-                await MessageBox.Show(ex.Message, "导入失败".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
+                await MessageBox.Show(ex.Message, App.Translate("导入失败"), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
             }
         }
 
@@ -287,7 +284,7 @@ namespace Snet.Iot.Daq.viewModel
                     List<AddressModel> models;
                     lock (GlobalConfigModel.DbLock) models = GlobalConfigModel.sqliteOperate.Table<AddressModel>().ToList();
                     FileHandler.StringToFile(Path.Combine(path, $"Address[{DateTime.Now.ToString("yyyyMMddHHmmss")}].json"), models.ToJson());
-                    await MessageBox.Show(App.LanguageOperate.GetLanguageValue("导出成功"), "温馨提示".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Information);
+                    await MessageBox.Show(App.Translate("导出成功"), App.Translate("温馨提示"), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Information);
                 }
             }
         }
@@ -338,22 +335,22 @@ namespace Snet.Iot.Daq.viewModel
                     {
                         if (UseCheck(model))
                         {
-                            builder.AppendLine($"{model.Address} - {"地址配置在项目设置中有使用".GetLanguageValue(App.LanguageOperate)}");
+                            builder.AppendLine($"{model.Address} - {App.Translate("地址配置在项目设置中有使用")}");
                         }
                     }
                     if (builder.Length > 0)
                     {
-                        await MessageBox.Show(builder.ToString(), "温馨提示".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OKCancel, Windows.Controls.@enum.MessageBoxImage.Warning);
+                        await MessageBox.Show(builder.ToString(), App.Translate("温馨提示"), Windows.Controls.@enum.MessageBoxButton.OKCancel, Windows.Controls.@enum.MessageBoxImage.Warning);
                         return;
                     }
 
 
-                    if ((await MessageBox.Show("确认删除选中的地址项吗？".GetLanguageValue(App.LanguageOperate), "温馨提示".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OKCancel, Windows.Controls.@enum.MessageBoxImage.Question)).ToBool())
+                    if ((await MessageBox.Show(App.Translate("确认删除选中的地址项吗？"), App.Translate("温馨提示"), Windows.Controls.@enum.MessageBoxButton.OKCancel, Windows.Controls.@enum.MessageBoxImage.Question)).ToBool())
                     {
                         // 对话框等待期间项目配置可能改变，确认后再次按当前结构检查。
                         if (models.Any(UseCheck))
                         {
-                            await MessageBox.Show("地址配置在项目设置中有使用".GetLanguageValue(App.LanguageOperate), "温馨提示".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Warning);
+                            await MessageBox.Show(App.Translate("地址配置在项目设置中有使用"), App.Translate("温馨提示"), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Warning);
                             return;
                         }
                         var deleted = AddressStore.Delete(GlobalConfigModel.sqliteOperate, GlobalConfigModel.DbLock,
@@ -364,11 +361,11 @@ namespace Snet.Iot.Daq.viewModel
                         await PageIndexChangedExecuteAsync(1);
                         if (failCount > 0)
                         {
-                            await MessageBox.Show($"{"存在".GetLanguageValue(App.LanguageOperate)}“{failCount}”{"个点位删除失败".GetLanguageValue(App.LanguageOperate)}", "温馨提示".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
+                            await MessageBox.Show($"{App.Translate("存在")}“{failCount}”{App.Translate("个点位删除失败")}", App.Translate("温馨提示"), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
                         }
                         else
                         {
-                            await MessageBox.Show($"删除成功".GetLanguageValue(App.LanguageOperate), "温馨提示".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Information);
+                            await MessageBox.Show(App.Translate("删除成功"), App.Translate("温馨提示"), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Information);
                         }
 
                     }
@@ -377,64 +374,12 @@ namespace Snet.Iot.Daq.viewModel
             }
             catch (SQLite.SQLiteException ex)
             {
-                await MessageBox.Show(ex.Message, "异常".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
+                await MessageBox.Show(ex.Message, App.Translate("异常"), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
             }
         }
         #endregion
 
         #region 界面事件
-        /// <summary>
-        /// 内容菜单打开触发
-        /// </summary>
-        public IAsyncRelayCommand DataGrid_ContextMenuOpening => dataGrid_ContextMenuOpening ??= new AsyncRelayCommand<ContextMenuEventArgs>(DataGrid_ContextMenuOpeningAsync);
-        private IAsyncRelayCommand? dataGrid_ContextMenuOpening;
-        private Task DataGrid_ContextMenuOpeningAsync(ContextMenuEventArgs? e)
-        {
-            if (e?.Source is not DataGrid dataGrid)
-                return Task.CompletedTask;
-
-            // 最终裁决：
-            // 只要当前不是“行右键”，就禁止弹出
-            if (dataGrid.SelectedItem == null)
-            {
-                e.Handled = true;
-            }
-            return Task.CompletedTask;
-        }
-
-        /// <summary>
-        /// 鼠标右键点击触发
-        /// </summary>
-        public IAsyncRelayCommand DataGrid_PreviewMouseRightButtonDown => dataGrid_PreviewMouseRightButtonDown ??= new AsyncRelayCommand<MouseButtonEventArgs>(DataGrid_PreviewMouseRightButtonDownAsync);
-        private IAsyncRelayCommand? dataGrid_PreviewMouseRightButtonDown;
-        private Task DataGrid_PreviewMouseRightButtonDownAsync(MouseButtonEventArgs? e)
-        {
-            if (e?.Source is not DataGrid dataGrid)
-                return Task.CompletedTask;
-
-            System.Windows.DependencyObject dep = (System.Windows.DependencyObject)e.OriginalSource;
-
-            while (dep != null && dep is not DataGridRow)
-                dep = VisualTreeHelper.GetParent(dep);
-
-            if (dep is DataGridRow row)
-            {
-                // 右键在行上
-                dataGrid.SelectedItem = row.Item;
-                row.IsSelected = true;
-                row.Focus();
-            }
-            else
-            {
-                // 右键空白：清空选择
-                dataGrid.SelectedItem = null;
-                e.Handled = true; // 阻止默认右键
-            }
-            return Task.CompletedTask;
-        }
-
-
-
         /// <summary>
         /// 当前页
         /// </summary>

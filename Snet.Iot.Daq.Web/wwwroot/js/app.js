@@ -12,9 +12,9 @@ window.snet = {
     },
     modalFocus: {
         entries: new Map(),
-        nextId: 0,
-        open: function (el) {
-            var id = String(++this.nextId);
+        open: function (el, id) {
+            // 页面切换或快速关闭时，延迟到达的调用不再注册已脱离文档的弹窗。
+            if (!el || !el.isConnected || this.entries.has(id)) return;
             var previous = document.activeElement;
             var candidates = function () {
                 return Array.from(el.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex="0"]'))
@@ -34,14 +34,17 @@ window.snet = {
             el.addEventListener('keydown', handler);
             this.entries.set(id, { element: el, previous: previous, handler: handler });
             (candidates()[0] || el).focus();
-            return id;
         },
         close: function (id) {
             var entry = this.entries.get(id);
             if (!entry) return;
             entry.element.removeEventListener('keydown', entry.handler);
             this.entries.delete(id);
-            if (entry.previous && entry.previous.isConnected) entry.previous.focus();
+            // 后打开的弹窗已经获得焦点时，旧弹窗的延迟释放不能抢回焦点。
+            if (entry.previous && entry.previous.isConnected &&
+                (document.activeElement === document.body || entry.element.contains(document.activeElement))) {
+                entry.previous.focus();
+            }
         }
     },
     /* 外部点击关闭：点击 .tree-actions 区域外任意处 → 回调全部注册方收起（移出不关闭，区域外点击才关闭） */
@@ -83,7 +86,9 @@ window.snet = {
        若上方空间不足则贴视口底边，避免越界。 */
     deviceMenu: {
         place: function (root) {
-            var menu = root && root.querySelector('.device-more-menu');
+            // 用户列表有桌面和移动两种视图，必须选择当前可见的操作菜单。
+            var menu = root && Array.from(root.querySelectorAll('.device-more-menu'))
+                .find(function (item) { return item.getClientRects().length > 0; });
             if (!menu) return;
             var toggle = menu.parentElement ? menu.parentElement.querySelector('.device-more-toggle') : null;
             if (!toggle) return;
@@ -97,7 +102,7 @@ window.snet = {
             // 用 Math.max/min 夹住视口边界，任何情况下菜单都完整可见
             var top = useUp
                 ? Math.max(8, tr.top - h - 4)
-                : Math.min(window.innerHeight - h - 8, tr.bottom + 4);
+                : Math.max(8, Math.min(window.innerHeight - h - 8, tr.bottom + 4));
             var left = Math.min(Math.max(8, tr.right - w), Math.max(8, window.innerWidth - w - 8));
             menu.classList.remove('menu-down', 'menu-up');
             menu.style.position = 'fixed';
@@ -188,12 +193,14 @@ window.snet = {
             var min = 0;
             for (var j = 0; j < tables.length; j++) min = Math.max(min, columnsWidth(tables[j]));
             for (var k = 0; k < tables.length; k++) tables[k].style.minWidth = min ? min + 'px' : '';
-            if (!wrap.snetScrollSync) {
-                wrap.snetScrollSync = true;
-                wrap.addEventListener('scroll', (function (h, w) {
-                    return function () { h.scrollLeft = w.scrollLeft; };
-                })(head, wrap), { passive: true });
+            // Blazor 可以只替换表头。监听跟随数据区存活，重新绑定时立即恢复当前横向位置。
+            if (!wrap.snetTableHead) {
+                wrap.addEventListener('scroll', function () {
+                    this.snetTableHead.scrollLeft = this.scrollLeft;
+                }, { passive: true });
             }
+            wrap.snetTableHead = head;
+            head.scrollLeft = wrap.scrollLeft;
         }
     }
 
@@ -205,5 +212,6 @@ window.snet = {
     }
 
     new MutationObserver(schedule).observe(document.documentElement, { childList: true, subtree: true });
-    document.addEventListener('DOMContentLoaded', schedule);
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', schedule, { once: true });
+    else schedule();
 })();

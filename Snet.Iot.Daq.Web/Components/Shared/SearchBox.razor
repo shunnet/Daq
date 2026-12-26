@@ -1,4 +1,5 @@
 @namespace Snet.Iot.Daq.Web.Components.Shared
+@inject Snet.Iot.Daq.Web.Services.LocalizationService Localization
 
 <div class="toolbar">
     <div class="search-box">
@@ -6,10 +7,10 @@
             <circle cx="11" cy="11" r="7" />
             <path d="M21 21l-4.3-4.3" />
         </svg>
-        <input value="@Value" @oninput="OnInput" @onkeydown="OnKeyDown" placeholder="@Placeholder" />
+        <input value="@Value" @oninput="OnInput" @onkeydown="OnKeyDown" placeholder="@Placeholder" aria-label="@Placeholder" />
         @if (!string.IsNullOrEmpty(Value))
         {
-            <button type="button" class="btn btn-icon clear-btn" @onclick="ClearSearch" tabindex="-1">
+            <button type="button" class="btn btn-icon clear-btn" @onclick="ClearSearch" aria-label="@Localization.T("清空")">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14">
                     <path d="M18 6L6 18M6 6l12 12" />
                 </svg>

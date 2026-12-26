@@ -6,7 +6,6 @@
 @using Snet.Iot.Daq.Core.data
 @using Snet.Iot.Daq.Core.handler
 @using Snet.Iot.Daq.Web.Components.Shared
-@using Snet.Utility
 @attribute [Authorize(Policy = AuthService.AdminPolicy)]
 @inject ToastService Toast
 @inject DownloadTaskManager DownloadManager
@@ -18,14 +17,14 @@
         <span class="plugin-path-hint" title="@WebPaths.FilePath">@T("插件下载位置")：@WebPaths.FilePath</span>
     </div>
 
-    <SearchBox @bind-Value="_keyword" Placeholder="@T("搜索插件包名")" OnSearch="() => { _pageIndex = 1; StateHasChanged(); }">
+    <SearchBox Value="@_keyword" ValueChanged="@FilterPlugins" Placeholder="@T("搜索插件包名")">
         <button class="btn" @onclick="RefreshAsync" title="@T("刷新")"><i class="bi bi-arrow-clockwise"></i></button>
         <span class="spacer"></span>
         <span class="tree-actions">
             <span class="tree-actions-expand @(IsBrowseActionsOpen ? "open" : "")">
                 <button class="btn btn-sm" @onclick="SelectAll"><i class="bi bi-check2-square"></i>@T("全选")</button>
                 <button class="btn btn-sm" @onclick="InverseSelection"><i class="bi bi-square-half"></i>@T("反选")</button>
-                <button class="btn btn-sm" disabled="@(_selected.Count == 0)" @onclick="DownloadSelectedAsync"><i class="bi bi-download"></i>@T("下载选中")</button>
+                <button class="btn btn-sm" disabled="@(!_visible.Any(x => x.IsSelected))" @onclick="DownloadSelectedAsync"><i class="bi bi-download"></i>@T("下载选中")</button>
                 <button class="btn btn-sm btn-danger" disabled="@(!_downloading)" @onclick="StopDownloadAsync"><i class="bi bi-stop"></i>@T("停止下载")</button>
             </span>
             <button class="btn btn-icon tree-actions-toggle" @onclick:stopPropagation @onclick="ToggleBrowseActions" title="@T("操作")">
@@ -50,17 +49,14 @@
     }
     else
     {
-        var paged = _all
-            .Where(MatchKeyword)
-            .Skip((_pageIndex - 1) * _pageSize).Take(_pageSize).ToList();
-        var total = _all.Count(MatchKeyword);
+        var paged = _visible;
 
         <div class="item-cards">
             @foreach (var item in paged)
             {
                 <div class="item-card">
                     <div class="item-head">
-                        <input type="checkbox" @bind="item.IsSelected" />
+                        <input type="checkbox" aria-label="@item.PackName" @bind="item.IsSelected" />
                         <span class="item-name">@item.PackName</span>
                         <span class="tag tag-success">v@(item.Version)</span>
                     </div>
@@ -87,7 +83,7 @@
                     </colgroup>
                     <thead>
                         <tr>
-                            <th><input type="checkbox" checked="@_allSelected" @onchange="OnAllSelectedChange" /></th>
+                            <th><input type="checkbox" aria-label="@T("全选")" checked="@_allSelected" @onchange="OnAllSelectedChange" /></th>
                             <th><i class="bi bi-list-ol"></i>@T("序号")</th>
                             <th><i class="bi bi-card-image"></i>@T("图标")</th>
                             <th><i class="bi bi-box-seam"></i>@T("包名")</th>
@@ -113,7 +109,7 @@
                         @foreach (var item in paged)
                         {
                             <tr>
-                                <td><input type="checkbox" @bind="item.IsSelected" /></td>
+                                <td><input type="checkbox" aria-label="@item.PackName" @bind="item.IsSelected" /></td>
                                 <td class="num">@item.Index</td>
                                 <td class="num"><img src="/images/nuget.png" width="30" height="30" alt="图标" /></td>
                                 <td>@item.PackName</td>
@@ -127,7 +123,7 @@
             </div>
         </div>
 
-        <PageBar Total="@total" PageIndex="@_pageIndex" PageSize="@_pageSize"
+        <PageBar Total="@_total" PageIndex="@_pageIndex" PageSize="@_pageSize"
                  OnPageChange="@OnPageChange" OnSizeChange="@OnSizeChange" />
     }
 </div>
@@ -135,12 +131,14 @@
     <Toast />
 @code {
     private List<PluginBrowseDataGridModel> _all = new();
-    private List<PluginBrowseDataGridModel> _selected => _all.Where(x => x.IsSelected).ToList();
+    // 桌面表格和移动卡片共享当前页快照，筛选后的批量操作不能下载隐藏行。
+    private List<PluginBrowseDataGridModel> _visible = [];
+    private int _total;
     private string? _keyword;
     private int _pageIndex = 1;
     private int _pageSize = 50;
     private bool _loading = true;
-    private bool _allSelected => _all.Count > 0 && _all.All(x => x.IsSelected);
+    private bool _allSelected => _visible.Count > 0 && _visible.All(x => x.IsSelected);
     private bool _downloading;
     private bool _browseActionsOpen;
     private bool IsBrowseActionsOpen => _browseActionsOpen;
@@ -148,15 +146,18 @@
     private readonly string _outsideClickOwner = Guid.NewGuid().ToString("N");
     private DotNetObjectReference<PluginBrowsePage>? _jsRef;
     private CancellationTokenSource? _refreshCts;
+    /// <summary>下载队列在组件之外存活；已销毁的页面不再响应排队回调。</summary>
+    private bool _disposed;
+
+    /// <summary>重新进入页面时使用服务端快照恢复停止按钮，覆盖其他会话启动的作业。</summary>
+    private bool HasActiveJobs => DownloadManager.Jobs.Any(j => j.Status is "排队" or "下载中" or "安装中");
 
     protected override async Task OnInitializedAsync()
     {
         DownloadManager.JobChanged += OnJobChanged;
         MenuCoordinator.Register(CloseMenu);
-        await LoadCacheAsync();
-        _loading = false;
-        if (_all.Count == 0)
-            await RefreshAsync();
+        _downloading = HasActiveJobs;
+        await LoadPluginsAsync(useCache: true);
     }
 
     /// <summary>全局互斥回调：其他菜单打开前先收起本页菜单</summary>
@@ -171,6 +172,7 @@
 
     public override void Dispose()
     {
+        _disposed = true;
         _refreshCts?.Cancel();
         _refreshCts = null;
         MenuCoordinator.Unregister(CloseMenu);
@@ -186,15 +188,7 @@
     {
         MenuCoordinator.CloseAllOthers(CloseMenu);
         _browseActionsOpen = !_browseActionsOpen;
-        if (_browseActionsOpen)
-        {
-            _jsRef ??= DotNetObjectReference.Create(this);
-            await JS.InvokeVoidAsync("snet.outsideClick.register", _jsRef, _outsideClickOwner);
-        }
-        else
-        {
-            await JS.InvokeVoidAsync("snet.outsideClick.unregister", _outsideClickOwner);
-        }
+        await OutsideClickHelper.SetOpenAsync(JS, this, ref _jsRef, _outsideClickOwner, _browseActionsOpen);
     }
 
     [JSInvokable]
@@ -214,87 +208,90 @@
 
     private void SelectAll()
     {
-        foreach (var item in _all) item.IsSelected = true;
+        foreach (var item in _visible) item.IsSelected = true;
     }
 
     private void InverseSelection()
     {
-        foreach (var item in _all) item.IsSelected = !item.IsSelected;
+        foreach (var item in _visible) item.IsSelected = !item.IsSelected;
     }
 
-    private void OnJobChanged(DownloadTaskManager.DownloadJob job)
+    /// <summary>队列事件可能来自后台线程，通知和状态更新统一切回当前组件的调度器。</summary>
+    private void OnJobChanged(DownloadTaskManager.DownloadJob job) => _ = InvokeAsync(() =>
     {
+        if (_disposed) return;
         if (job.Status == "完成")
             Toast.Success($"{T("下载完成")}: {job.PackName}");
         else if (job.Status == "失败")
-            Toast.Error($"{T("下载失败")}: {job.PackName}");
+            Toast.Error(job.Error == "服务器未安装 .NET SDK，无法下载插件" ? T(job.Error) : $"{T("下载失败")}: {job.PackName}");
         else if (job.Status == "已取消")
             Toast.Warning(job.InstalledCount > 0
                 ? string.Format(T("已停止下载，已有 {0} 个插件接口安装完成"), job.InstalledCount)
                 : $"{T("已停止下载")}: {job.PackName}");
         else if (job.Status == "下载中")
             Toast.Info($"{T("下载中")}: {job.PackName}");
-        // 无活动任务时复位下载状态（停止下载按钮自动禁用）
-        if (!DownloadManager.Jobs.Any(j => j.Status is "排队" or "下载中" or "安装中"))
-            _downloading = false;
-        InvokeAsync(StateHasChanged);
-    }
+        _downloading = HasActiveJobs;
+        StateHasChanged();
+    });
 
-    private async Task LoadCacheAsync()
-    {
-        if (!File.Exists(WebPaths.PluginBrowseCachePath)) return;
-        try
-        {
-            var json = await File.ReadAllTextAsync(WebPaths.PluginBrowseCachePath);
-            var cached = json.ToJsonEntity<List<PluginBrowseDataGridModel>>();
-            if (cached is { Count: > 0 })
-                _all = cached;
-        }
-        catch
-        {
-            // 缓存损坏忽略，走网络刷新
-        }
-    }
+    /// <summary>用户刷新时跳过本地缓存，失败时保持原列表和页码。</summary>
+    private Task RefreshAsync() => LoadPluginsAsync(useCache: false);
 
-    private async Task RefreshAsync()
+    /// <summary>首次读取缓存和主动刷新共用一个取消范围，防止较早的慢请求覆盖新结果。</summary>
+    /// <param name="useCache">首次进入时允许读取已保存的插件列表。</param>
+    private async Task LoadPluginsAsync(bool useCache)
     {
-        var refreshCts = new CancellationTokenSource();
+        if (_disposed) return;
+        using var refreshCts = new CancellationTokenSource();
+        var token = refreshCts.Token;
         var previousCts = _refreshCts;
         _refreshCts = refreshCts;
         previousCts?.Cancel();
         _loading = true;
-        _pageIndex = 1;
-        var handler = new PluginBrowseHandler();
         try
         {
-            // 与 WPF 一致：按更新时间倒序（最新在前）
-            _all = (await handler.GetPluginBrowseDataGridModelsAsync(false, refreshCts.Token))
+            if (useCache)
+            {
+                var cached = await PluginBrowseHandler.ReadCacheAsync(WebPaths.PluginBrowseCachePath, token);
+                token.ThrowIfCancellationRequested();
+                if (cached.Count > 0)
+                {
+                    _all = cached;
+                    ShowPage(1);
+                    return;
+                }
+            }
+
+            using var handler = new PluginBrowseHandler();
+            var fresh = (await handler.GetPluginBrowseDataGridModelsAsync(false, token))
                 .OrderByDescending(x => x.UpdateTime)
                 .ToList();
-            for (var i = 0; i < _all.Count; i++) _all[i].Index = i + 1;
-            // 缓存写入失败不阻断主流程：数据已加载成功，仅记日志（避免偶发序列化/写盘异常误报"刷新失败"）
+            for (var i = 0; i < fresh.Count; i++) fresh[i].Index = i + 1;
             try
             {
-                Directory.CreateDirectory(WebPaths.UiConfigPath);
-                await File.WriteAllTextAsync(WebPaths.PluginBrowseCachePath, _all.ToJson(true), refreshCts.Token);
+                if (!await PluginBrowseHandler.SaveCacheAsync(WebPaths.PluginBrowseCachePath, fresh, token))
+                {
+                    Toast.Error(T("刷新失败"));
+                    return;
+                }
             }
-            catch (OperationCanceledException) when (refreshCts.IsCancellationRequested)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                throw;
+                // 缓存不可写时仍展示已成功获取的元数据。
+                Console.Error.WriteLine($"[browse-cache] {ex.Message}");
             }
-            catch (Exception cacheEx)
-            {
-                Console.WriteLine("[browse-cache] write failed: " + cacheEx);
-            }
+            token.ThrowIfCancellationRequested();
+            _all = fresh;
+            ShowPage(1);
             Toast.Success(T("插件列表刷新成功"));
         }
-        catch (OperationCanceledException) when (refreshCts.IsCancellationRequested)
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
             // 页面关闭或用户再次刷新时，不显示失败提示。
         }
         catch (Exception ex)
         {
-            Toast.Error(T("刷新失败") + ": " + ex.Message);
+            if (!token.IsCancellationRequested) Toast.Error(T("刷新失败") + ": " + ex.Message);
         }
         finally
         {
@@ -303,36 +300,51 @@
                 _refreshCts = null;
                 _loading = false;
             }
-            refreshCts.Dispose();
-            handler.Dispose();
         }
     }
 
-    private Task OnPageChange(int page) { _pageIndex = page; return Task.CompletedTask; }
-    private Task OnSizeChange(int size) { _pageSize = size; _pageIndex = 1; return Task.CompletedTask; }
+    /// <summary>搜索即时生效，清除关键词也返回第一页，避免使用旧页码导致结果为空。</summary>
+    private void FilterPlugins(string? keyword)
+    {
+        _keyword = keyword;
+        ShowPage(1);
+    }
+
+    /// <summary>仅在数据、筛选或页码改变时重新计算当前页。勾选状态保留在原模型上。</summary>
+    private void ShowPage(int page)
+    {
+        var filtered = string.IsNullOrWhiteSpace(_keyword) ? _all : _all.Where(MatchKeyword).ToList();
+        _total = filtered.Count;
+        _pageIndex = Math.Clamp(page, 1, Math.Max(1, (_total + _pageSize - 1) / _pageSize));
+        _visible = filtered.Skip((_pageIndex - 1) * _pageSize).Take(_pageSize).ToList();
+    }
+
+    private void OnPageChange(int page) => ShowPage(page);
+    private void OnSizeChange(int size)
+    {
+        _pageSize = Math.Max(1, size);
+        ShowPage(1);
+    }
     private void OnAllSelectedChange(ChangeEventArgs e)
     {
         var all = e.Value is true;
-        foreach (var item in _all) item.IsSelected = all;
+        foreach (var item in _visible) item.IsSelected = all;
     }
 
+    /// <summary>按点击时的勾选快照入队。SDK 检查统一由作业服务执行，避免页面重复启动进程。</summary>
     private async Task DownloadSelectedAsync()
     {
-        if (_selected.Count == 0) return;
-        if (!await DownloadTaskManager.IsSdkAvailableAsync())
-        {
-            Toast.Error(T("服务器未安装 .NET SDK，无法下载插件"));
-            return;
-        }
+        var selected = _visible.Where(item => item.IsSelected).ToList();
+        if (selected.Count == 0) return;
         try
         {
-            await DownloadManager.EnqueueAsync(_selected);
-            Toast.Success($"{T("已加入下载队列")}: {_selected.Count} 个插件");
-            _downloading = true;
+            await DownloadManager.EnqueueAsync(selected);
+            Toast.Success($"{T("已加入下载队列")}: {selected.Count}");
+            _downloading = HasActiveJobs;
         }
         catch (InvalidOperationException ex)
         {
-            Toast.Error(ex.Message);
+            Toast.Error(T(ex.Message));
         }
     }
 

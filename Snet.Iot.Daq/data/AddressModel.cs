@@ -21,7 +21,7 @@ namespace Snet.Iot.Daq.data
         /// [Height(200, 80, double.NaN)]
         [Description("扩展参数")]
         [Height(200, 80, double.NaN)]
-        public override string ExpandParam
+        public override string? ExpandParam
         {
             get => GetProperty(() => ExpandParam);
             set => SetProperty(() => ExpandParam, value);
@@ -35,7 +35,7 @@ namespace Snet.Iot.Daq.data
             var expectedTime = Time;
             editable.CopyValues(this);
             GlobalConfigModel.param.SetBasics(editable);
-            if (!(await DialogHost.Show(GlobalConfigModel.param, GlobalConfigModel.DialogHostTag)).ToBool()) return;
+            if ((await DialogHost.Show(GlobalConfigModel.param, GlobalConfigModel.DialogHostTag))?.ToBool() != true) return;
             var candidate = GlobalConfigModel.param.GetBasics().GetSource<AddressModel>();
             if (candidate is null) return;
             candidate.Index = Index;
@@ -53,7 +53,7 @@ namespace Snet.Iot.Daq.data
                         Snet.Iot.Daq.Core.handler.AddressStore.UpdateResult.Changed => "配置已被修改，请重新打开编辑窗口",
                         _ => "修改失败，地址已不存在"
                     };
-                    await MessageBox.Show(message.GetLanguageValue(App.LanguageOperate) ?? message, "异常".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
+                    await MessageBox.Show(App.Translate(message), App.Translate("异常"), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
                     return;
                 }
                 CopyValues(candidate);
@@ -61,7 +61,7 @@ namespace Snet.Iot.Daq.data
             }
             catch (Exception ex)
             {
-                await MessageBox.Show(ex.Message, "异常".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
+                await MessageBox.Show(ex.Message, App.Translate("异常"), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
             }
         }
 

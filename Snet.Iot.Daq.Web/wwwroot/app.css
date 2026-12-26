@@ -1725,6 +1725,8 @@ html[lang^="zh"] .device-info .row span.label::after { content: "\FF1A"; }
     bottom: calc(100% + 4px);
 }
 .device-more-menu {
+    max-height: calc(100dvh - 16px);
+    overflow-y: auto;
     position: absolute;
     right: 0;
     bottom: calc(100% + 4px);

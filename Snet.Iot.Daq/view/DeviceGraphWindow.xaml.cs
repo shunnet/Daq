@@ -57,9 +57,9 @@ public partial class DeviceGraphWindow : FluentWindow
         _device = device;
         Width = Math.Min(Width, SystemParameters.WorkArea.Width * 0.94);
         Height = Math.Min(Height, SystemParameters.WorkArea.Height * 0.90);
-        Title = Translate("设备通信图谱") + (device is null ? "" : " · " + device.DeviceName);
+        Title = App.Translate("设备通信图谱") + (device is null ? "" : " · " + device.DeviceName);
         LoadingText.Text = Title + "…";
-        CloseButton.ToolTip = Translate("关闭");
+        CloseButton.ToolTip = App.Translate("关闭");
         Loaded += LoadGraph;
         _refresh.Tick += OnLoadTimeout;
     }
@@ -124,9 +124,6 @@ public partial class DeviceGraphWindow : FluentWindow
         handled = true;
         return IntPtr.Zero;
     }
-
-    /// <summary>使用宿主语言资源，保证图谱切换语言时与设备卡一致。</summary>
-    private static string Translate(string key) => key.GetLanguageValue(App.LanguageOperate) ?? key;
 
     /// <summary>复用现有 WebView2 运行时。仅将受信任的静态脚本写入文档，所有动态数据均通过 JSON 消息传输。</summary>
     private async void LoadGraph(object sender, RoutedEventArgs e)
@@ -195,7 +192,7 @@ public partial class DeviceGraphWindow : FluentWindow
     private void ShowLoadFailure(string reason)
     {
         _refresh.Stop();
-        LoadingText.Text = Translate("图谱加载失败");
+        LoadingText.Text = App.Translate("图谱加载失败");
         Snet.Log.LogHelper.Error($"{LoadingText.Text}：{reason}");
     }
 
@@ -213,7 +210,7 @@ public partial class DeviceGraphWindow : FluentWindow
                 Loading.Visibility = Visibility.Collapsed;
                 Surface.Visibility = Visibility.Visible;
                 Surface.Focus();
-                Surface.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { theme = ThemeName, labels = CommunicationGraph.Labels(Translate) }));
+                Surface.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { theme = ThemeName, labels = CommunicationGraph.Labels(App.Translate) }));
                 UpdateGraph(this, EventArgs.Empty);
                 _refresh.Start();
                 break;

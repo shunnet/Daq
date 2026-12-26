@@ -1,11 +1,8 @@
 ﻿using CommunityToolkit.Mvvm.Input;
-using Snet.Core.handler;
 using Snet.Iot.Daq.Core.data;
 using Snet.Iot.Daq.Core.handler;
-using Snet.Iot.Daq.Core.mvvm;
 using Snet.Iot.Daq.data;
 using Snet.Model.data;
-using Snet.Utility;
 using Snet.Windows.Controls.@enum;
 using Snet.Windows.Controls.handler;
 using Snet.Windows.Controls.message;
@@ -13,13 +10,11 @@ using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.IO;
 using System.Windows.Controls;
-using System.Windows.Input;
-using System.Windows.Media;
 
 namespace Snet.Iot.Daq.viewModel
 {
     /// <summary>管理插件元数据缓存、分页及下载；拥有初始化任务和取消源，在应用退出时等待 I/O 清理。</summary>
-    public class PluginBrowseModel : BindNotify, IAsyncDisposable
+    public class PluginBrowseModel : GridViewModel, IAsyncDisposable
     {
         public PluginBrowseModel()
         {
@@ -44,13 +39,11 @@ namespace Snet.Iot.Daq.viewModel
         {
             uiMessage.OnInfoEventAsync += UiMessage_OnInfoEventAsync;
             await uiMessage.StartAsync();
-            await QueryAsync();
-            await uiMessage.ShowAsync("插件默认路径：".GetLanguageValue(App.LanguageOperate) + PluginPath);
-            DirectoryInfo directory = new DirectoryInfo(PluginPath);
-            if (!directory.Exists)
-            {
-                directory.Create();
-            }
+            Directory.CreateDirectory(PluginPath);
+            await uiMessage.ShowAsync(App.Translate("插件默认路径：") + PluginPath);
+            // 首次读取只由初始化任务负责。等待期间发生的输入会在首次分页时读取最新关键词。
+            allPlugin = await GetNugetPluginAsync();
+            ShowPage(1);
         }
 
         /// <summary>页面终止时取消初始化、元数据读取和下载；每个资源由本模型拥有。</summary>
@@ -63,7 +56,7 @@ namespace Snet.Iot.Daq.viewModel
         /// <summary>把消息处理器事件转换为界面文本；使用可准确退订的命名委托。</summary>
         private Task UiMessage_OnInfoEventAsync(object? sender, EventInfoResult e)
         {
-            if (Volatile.Read(ref stopping) == 0) Info = e.Message;
+            if (Volatile.Read(ref stopping) == 0) Info = e.Message ?? string.Empty;
             return Task.CompletedTask;
         }
 
@@ -82,6 +75,38 @@ namespace Snet.Iot.Daq.viewModel
         /// </summary>
         private string PluginPath = Path.Combine(AppContext.BaseDirectory, "nuget");
 
+        /// <summary>目录选择、下载及清理使用同一个互斥入口；停止下载必须保持可用。</summary>
+        private readonly SemaphoreSlim storageGate = new(1, 1);
+
+        /// <summary>目录忙碌时不排队执行旧点击，避免用户确认后实际操作的路径发生变化。</summary>
+        private async Task RunStorageActionAsync(Func<Task> action)
+        {
+            if (!CanChangeStorage() || !await storageGate.WaitAsync(0)) return;
+            try
+            {
+                NotifyStorageCommands();
+                await action();
+            }
+            catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+            catch (Exception ex) { await uiMessage.ShowAsync(ex.Message); }
+            finally
+            {
+                storageGate.Release();
+                NotifyStorageCommands();
+            }
+        }
+
+        /// <summary>退出阶段和目录操作期间禁止启动新的目录作业。</summary>
+        private bool CanChangeStorage() => Volatile.Read(ref stopping) == 0 && storageGate.CurrentCount != 0;
+
+        /// <summary>刷新同一目录的三个关联命令，不影响查询或停止操作。</summary>
+        private void NotifyStorageCommands()
+        {
+            p_SelectPluginPath?.NotifyCanExecuteChanged();
+            p_DownloadPlugin?.NotifyCanExecuteChanged();
+            p_ClearPluginPath?.NotifyCanExecuteChanged();
+        }
+
         /// <summary>
         /// 更新插件
         /// </summary>
@@ -91,17 +116,22 @@ namespace Snet.Iot.Daq.viewModel
         public async Task UpdateAsync()
         {
             if (Volatile.Read(ref stopping) != 0) return;
+            // 初始化可能仍在从仓库拉取数据，避免旧请求在手动更新之后回写缓存。
+            await initializationTask;
+            if (Volatile.Read(ref stopping) != 0) return;
             try
             {
-                await uiMessage.ShowAsync("正在更新插件，请耐心等待".GetLanguageValue(App.LanguageOperate));
+                await uiMessage.ShowAsync(App.Translate("正在更新插件，请耐心等待"));
                 var data = await pluginBrowseHandler.GetPluginBrowseDataGridModelsAsync(cancellationToken: lifetime.Token);
                 lifetime.Token.ThrowIfCancellationRequested();
-                // 写入前创建缓存目录，首次运行或目录被清理后仍可正常更新。
-                Directory.CreateDirectory(GlobalConfigModel.UiConfigPath);
-                await File.WriteAllTextAsync(GlobalConfigModel.UI_PluginBrowseCachePath, data.ToJson(true), lifetime.Token);
+                if (!await PluginBrowseHandler.SaveCacheAsync(GlobalConfigModel.UI_PluginBrowseCachePath, data, lifetime.Token))
+                {
+                    await uiMessage.ShowAsync(App.Translate("刷新失败"));
+                    return;
+                }
                 allPlugin = data;
-                await PageIndexChangedExecuteAsync(1);
-                await uiMessage.ShowAsync("插件更新完成".GetLanguageValue(App.LanguageOperate));
+                ShowPage(1);
+                await uiMessage.ShowAsync(App.Translate("插件更新完成"));
             }
             catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
             catch (Exception ex) { await uiMessage.ShowAsync(ex.Message); }
@@ -117,16 +147,18 @@ namespace Snet.Iot.Daq.viewModel
             if (download != null)
             {
                 download.Stop();
-                await uiMessage.ShowAsync("已停止下载插件".GetLanguageValue(App.LanguageOperate));
+                await uiMessage.ShowAsync(App.Translate("已停止下载插件"));
             }
         }
 
         /// <summary>
         /// 下载插件
         /// </summary>
-        public IAsyncRelayCommand DownloadPlugin => p_DownloadPlugin ??= new AsyncRelayCommand(DownloadPluginAsync);
+        public IAsyncRelayCommand DownloadPlugin => p_DownloadPlugin ??= new AsyncRelayCommand(DownloadPluginAsync, CanChangeStorage);
         private IAsyncRelayCommand? p_DownloadPlugin;
-        public async Task DownloadPluginAsync()
+        public Task DownloadPluginAsync() => RunStorageActionAsync(DownloadPluginCoreAsync);
+
+        private async Task DownloadPluginCoreAsync()
         {
             if (Volatile.Read(ref stopping) != 0) return;
             if (!string.IsNullOrEmpty(PluginPath) && Directory.Exists(PluginPath))
@@ -135,34 +167,33 @@ namespace Snet.Iot.Daq.viewModel
 
                 if (selectedModels.Count > 0)
                 {
-                    bool zip = await MessageBox.Show("是否需要打包 ZIP？只有打包成 zip 文件后才能进行上传！".GetLanguageValue(App.LanguageOperate), "温馨提示".GetLanguageValue(App.LanguageOperate), MessageBoxButton.YesNo, MessageBoxImage.Question);
+                    bool zip = await MessageBox.Show(App.Translate("是否需要打包 ZIP？只有打包成 zip 文件后才能进行上传！"), App.Translate("温馨提示"), MessageBoxButton.YesNo, MessageBoxImage.Question);
                     if (Volatile.Read(ref stopping) != 0) return;
                     if (download == null)
                     {
-                        download = PluginDownloadHandler.Instance(PluginPath);
-                        download.OnInfoEventAsync -= Download_OnInfoEventAsync;
+                        download = new PluginDownloadHandler(PluginPath);
                         download.OnInfoEventAsync += Download_OnInfoEventAsync;
                     }
-                    await uiMessage.ShowAsync("开始下载插件，请耐心等待".GetLanguageValue(App.LanguageOperate));
+                    await uiMessage.ShowAsync(App.Translate("开始下载插件，请耐心等待"));
                     bool status = await download.DownloadAsync(selectedModels, zip, lifetime.Token);
                     if (Volatile.Read(ref stopping) != 0) return;
                     if (status)
                     {
-                        await uiMessage.ShowAsync("插件下载完成".GetLanguageValue(App.LanguageOperate));
+                        await uiMessage.ShowAsync(App.Translate("插件下载完成"));
                     }
                     else
                     {
-                        await uiMessage.ShowAsync("插件下载失败".GetLanguageValue(App.LanguageOperate));
+                        await uiMessage.ShowAsync(App.Translate("插件下载失败"));
                     }
                 }
                 else
                 {
-                    await uiMessage.ShowAsync("请先选择要下载的插件".GetLanguageValue(App.LanguageOperate));
+                    await uiMessage.ShowAsync(App.Translate("请先选择要下载的插件"));
                 }
             }
             else
             {
-                await uiMessage.ShowAsync("插件存储路径不存在".GetLanguageValue(App.LanguageOperate));
+                await uiMessage.ShowAsync(App.Translate("插件存储路径不存在"));
             }
         }
 
@@ -171,16 +202,19 @@ namespace Snet.Iot.Daq.viewModel
         /// </summary>
         private async Task Download_OnInfoEventAsync(object? sender, EventInfoResult e)
         {
-            if (Volatile.Read(ref stopping) == 0) await uiMessage.ShowAsync(e.Message);
+            if (Volatile.Read(ref stopping) == 0 && !string.IsNullOrWhiteSpace(e.Message))
+                await uiMessage.ShowAsync(e.Message);
         }
 
 
         /// <summary>
         /// 选择插件存储路径
         /// </summary>
-        public IAsyncRelayCommand SelectPluginPath => p_SelectPluginPath ??= new AsyncRelayCommand(SelectPluginPathAsync);
+        public IAsyncRelayCommand SelectPluginPath => p_SelectPluginPath ??= new AsyncRelayCommand(SelectPluginPathAsync, CanChangeStorage);
         private IAsyncRelayCommand? p_SelectPluginPath;
-        public async Task SelectPluginPathAsync()
+        public Task SelectPluginPathAsync() => RunStorageActionAsync(SelectPluginPathCoreAsync);
+
+        private async Task SelectPluginPathCoreAsync()
         {
             string path = GlobalConfigModel.SelectFolder();
             if (!string.IsNullOrEmpty(path))
@@ -193,7 +227,7 @@ namespace Snet.Iot.Daq.viewModel
                 }
                 if (Volatile.Read(ref stopping) != 0) return;
                 PluginPath = path;
-                await uiMessage.ShowAsync($"{"已选择插件存储路径：".GetLanguageValue(App.LanguageOperate)}{PluginPath}");
+                await uiMessage.ShowAsync($"{App.Translate("已选择插件存储路径：")}{PluginPath}");
             }
         }
 
@@ -210,42 +244,80 @@ namespace Snet.Iot.Daq.viewModel
             }
             else
             {
-                await uiMessage.ShowAsync("插件存储路径不存在".GetLanguageValue(App.LanguageOperate));
+                await uiMessage.ShowAsync(App.Translate("插件存储路径不存在"));
             }
         }
 
 
         /// <summary>
-        /// 清空插件存储路径
+        /// 清理已下载的插件
         /// </summary>
-        public IAsyncRelayCommand ClearPluginPath => p_ClearPluginPath ??= new AsyncRelayCommand(ClearPluginPathAsync);
+        public IAsyncRelayCommand ClearPluginPath => p_ClearPluginPath ??= new AsyncRelayCommand(ClearPluginPathAsync, CanChangeStorage);
         private IAsyncRelayCommand? p_ClearPluginPath;
-        public async Task ClearPluginPathAsync()
+        public Task ClearPluginPathAsync() => RunStorageActionAsync(ClearPluginPathCoreAsync);
+
+        /// <summary>先在后台识别发布产物，再明确提示目录和数量。用户未确认时不修改任何文件。</summary>
+        private async Task ClearPluginPathCoreAsync()
         {
-            if (!string.IsNullOrEmpty(PluginPath) && Directory.Exists(PluginPath))
+            var path = PluginPath;
+            if (!Directory.Exists(path))
             {
-                //移除插件存储路径下的所有文件
-                try
-                {
-                    DirectoryInfo directoryInfo = new DirectoryInfo(PluginPath);
-                    foreach (FileInfo file in directoryInfo.GetFiles())
-                    {
-                        file.Delete();
-                    }
-                    foreach (DirectoryInfo dir in directoryInfo.GetDirectories())
-                    {
-                        dir.Delete(true);
-                    }
-                    await uiMessage.ShowAsync($"{"已清空插件存储路径：".GetLanguageValue(App.LanguageOperate)}{PluginPath}");
-                }
-                catch (Exception ex)
-                {
-                    await uiMessage.ShowAsync($"{"清空插件存储路径失败：".GetLanguageValue(App.LanguageOperate)}{ex.Message}");
-                }
+                await uiMessage.ShowAsync(App.Translate("插件存储路径不存在"));
+                return;
             }
-            else
+            var token = lifetime.Token;
+            var entries = await Task.Run(() => FindDownloads(path, token), token);
+            token.ThrowIfCancellationRequested();
+            if (entries.Length == 0)
             {
-                await uiMessage.ShowAsync("插件存储路径不存在".GetLanguageValue(App.LanguageOperate));
+                await uiMessage.ShowAsync(App.Translate("没有可清理的插件下载文件"));
+                return;
+            }
+
+            var prompt = string.Format(App.Translate("确定删除以下路径中的 {0} 个插件目录或压缩包吗？"), entries.Length);
+            if (!await MessageBox.Show($"{prompt}{Environment.NewLine}{path}", App.Translate("温馨提示"),
+                MessageBoxButton.YesNo, MessageBoxImage.Question)) return;
+
+            try
+            {
+                await Task.Run(() => DeleteDownloads(entries, token), token);
+                await uiMessage.ShowAsync(App.Translate("已清空插件存储路径：") + path);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                await uiMessage.ShowAsync(App.Translate("清空插件存储路径失败：") + ex.Message);
+            }
+        }
+
+        /// <summary>只在所选目录的第一层查找 Snet 插件发布物，跳过链接、普通 ZIP 和其他业务目录。</summary>
+        private static FileSystemInfo[] FindDownloads(string path, CancellationToken token)
+        {
+            var root = new DirectoryInfo(path);
+            if ((root.Attributes & FileAttributes.ReparsePoint) != 0) return [];
+            var entries = new List<FileSystemInfo>();
+            foreach (var entry in root.EnumerateFileSystemInfos("Snet.*"))
+            {
+                token.ThrowIfCancellationRequested();
+                if (IsDownload(entry)) entries.Add(entry);
+            }
+            return entries.ToArray();
+        }
+
+        /// <summary>复用下载处理器的目录与压缩包识别规则，不按名称或扩展名单独判断所有权。</summary>
+        private static bool IsDownload(FileSystemInfo entry) => entry is DirectoryInfo
+            ? PluginDownloadHandler.IsPublishedOutput(entry.FullName)
+            : PluginDownloadHandler.IsPublishedArchive(entry.FullName);
+
+        /// <summary>仅删除确认时列出的产物，确认后新增或已被替换成其他内容的项目不参与清理。</summary>
+        private static void DeleteDownloads(FileSystemInfo[] entries, CancellationToken token)
+        {
+            foreach (var entry in entries)
+            {
+                token.ThrowIfCancellationRequested();
+                if ((File.GetAttributes(Path.GetDirectoryName(entry.FullName)!) & FileAttributes.ReparsePoint) != 0
+                    || !IsDownload(entry)) continue;
+                if (entry is DirectoryInfo directory) directory.Delete(recursive: true);
+                else entry.Delete();
             }
         }
 
@@ -264,13 +336,15 @@ namespace Snet.Iot.Daq.viewModel
         /// 让滚动条一直处在最下方
         /// </summary>
         public IAsyncRelayCommand InfoTextChanged => p_InfoTextChanged ??= new AsyncRelayCommand<TextChangedEventArgs>(InfoTextChangedAsync);
-        IAsyncRelayCommand p_InfoTextChanged;
+        private IAsyncRelayCommand? p_InfoTextChanged;
         public Task InfoTextChangedAsync(TextChangedEventArgs? e)
         {
-            System.Windows.Controls.TextBox textBox = e.Source.GetSource<System.Windows.Controls.TextBox>();
-            textBox.SelectionStart = textBox.Text.Length;
-            textBox.SelectionLength = 0;
-            textBox.ScrollToEnd();
+            if (e?.Source is TextBox textBox)
+            {
+                textBox.SelectionStart = textBox.Text.Length;
+                textBox.SelectionLength = 0;
+                textBox.ScrollToEnd();
+            }
             return Task.CompletedTask;
         }
 
@@ -332,7 +406,7 @@ namespace Snet.Iot.Daq.viewModel
         public int PageSize
         {
             get => pageSize;
-            set => SetProperty(ref pageSize, value);
+            set => SetProperty(ref pageSize, Math.Max(1, value));
         }
         private int pageSize = 50;
 
@@ -347,7 +421,7 @@ namespace Snet.Iot.Daq.viewModel
         private int pageIndex = 1;
 
         /// <summary>
-        /// 全选地址
+        /// 全选插件
         /// </summary>
         public IAsyncRelayCommand AllSelect => allSelect ??= new AsyncRelayCommand(AllSelectAsync);
         private IAsyncRelayCommand? allSelect;
@@ -361,7 +435,7 @@ namespace Snet.Iot.Daq.viewModel
         }
 
         /// <summary>
-        /// 反选地址
+        /// 反选插件
         /// </summary>
         public IAsyncRelayCommand Inverse => inverse ??= new AsyncRelayCommand(InverseAsync);
         private IAsyncRelayCommand? inverse;
@@ -375,56 +449,6 @@ namespace Snet.Iot.Daq.viewModel
         }
 
         /// <summary>
-        /// 内容菜单打开触发
-        /// </summary>
-        public IAsyncRelayCommand DataGrid_ContextMenuOpening => dataGrid_ContextMenuOpening ??= new AsyncRelayCommand<ContextMenuEventArgs>(DataGrid_ContextMenuOpeningAsync);
-        private IAsyncRelayCommand? dataGrid_ContextMenuOpening;
-        private Task DataGrid_ContextMenuOpeningAsync(ContextMenuEventArgs? e)
-        {
-            if (e?.Source is not DataGrid dataGrid)
-                return Task.CompletedTask;
-
-            // 最终裁决：
-            // 只要当前不是”行右键”，就禁止弹出
-            if (dataGrid.SelectedItem == null)
-            {
-                e.Handled = true;
-            }
-            return Task.CompletedTask;
-        }
-
-        /// <summary>
-        /// 鼠标右键点击触发
-        /// </summary>
-        public IAsyncRelayCommand DataGrid_PreviewMouseRightButtonDown => dataGrid_PreviewMouseRightButtonDown ??= new AsyncRelayCommand<MouseButtonEventArgs>(DataGrid_PreviewMouseRightButtonDownAsync);
-        private IAsyncRelayCommand? dataGrid_PreviewMouseRightButtonDown;
-        private Task DataGrid_PreviewMouseRightButtonDownAsync(MouseButtonEventArgs? e)
-        {
-            if (e?.Source is not DataGrid dataGrid)
-                return Task.CompletedTask;
-
-            System.Windows.DependencyObject dep = (System.Windows.DependencyObject)e.OriginalSource;
-
-            while (dep != null && dep is not DataGridRow)
-                dep = VisualTreeHelper.GetParent(dep);
-
-            if (dep is DataGridRow row)
-            {
-                // 右键在行上
-                dataGrid.SelectedItem = row.Item;
-                row.IsSelected = true;
-                row.Focus();
-            }
-            else
-            {
-                // 右键空白：清空选择
-                dataGrid.SelectedItem = null;
-                e.Handled = true; // 阻止默认右键
-            }
-            return Task.CompletedTask;
-        }
-
-        /// <summary>
         /// 当前页
         /// </summary>
         public IAsyncRelayCommand PageIndexChanged => pageIndexChanged ??= new AsyncRelayCommand<int>(PageIndexChangedExecuteAsync);
@@ -433,23 +457,26 @@ namespace Snet.Iot.Daq.viewModel
         private async Task PageIndexChangedExecuteAsync(int index)
         {
             if (Volatile.Read(ref stopping) != 0) return;
-            try
-            {
-                var table = allPlugin ??= await GetNugetPluginAsync();
-                var term = QueryContent?.Trim();
-                var filtered = string.IsNullOrWhiteSpace(term) ? table : table.Where(plugin =>
-                    (plugin.PackName ?? string.Empty).Contains(term, StringComparison.OrdinalIgnoreCase)
-                    || (plugin.Describe ?? string.Empty).Contains(term, StringComparison.OrdinalIgnoreCase)).ToList();
-                Total = filtered.Count;
-                PageIndex = Math.Clamp(index, 1, (int)Math.Max(1, (Total + (long)PageSize - 1) / PageSize));
-                Plugins = new ObservableCollection<PluginBrowseDataGridModel>(filtered.OrderByDescending(plugin => plugin.UpdateTime)
-                    .Skip((PageIndex - 1) * PageSize).Take(PageSize));
-            }
-            catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+            await initializationTask;
+            ShowPage(index);
+        }
+
+        /// <summary>所有请求共用当前的插件快照，分页和搜索不发起第二次网络请求。</summary>
+        private void ShowPage(int index)
+        {
+            if (Volatile.Read(ref stopping) != 0 || allPlugin is not { } table) return;
+            var term = QueryContent?.Trim();
+            var filtered = string.IsNullOrWhiteSpace(term) ? table : table.Where(plugin =>
+                (plugin.PackName ?? string.Empty).Contains(term, StringComparison.OrdinalIgnoreCase)
+                || (plugin.Describe ?? string.Empty).Contains(term, StringComparison.OrdinalIgnoreCase)).ToList();
+            Total = filtered.Count;
+            PageIndex = Math.Clamp(index, 1, (int)Math.Max(1, (Total + (long)PageSize - 1) / PageSize));
+            Plugins = new ObservableCollection<PluginBrowseDataGridModel>(filtered.OrderByDescending(plugin => plugin.UpdateTime)
+                .Skip((PageIndex - 1) * PageSize).Take(PageSize));
         }
 
         /// <summary>
-        /// 查询地址
+        /// 查询插件
         /// </summary>
         public IAsyncRelayCommand Query => query ??= new AsyncRelayCommand(QueryAsync);
         private IAsyncRelayCommand? query;
@@ -457,8 +484,8 @@ namespace Snet.Iot.Daq.viewModel
         private async Task QueryAsync()
         {
             await PageIndexChangedExecuteAsync(1);
-            if (Total == 0 && !string.IsNullOrWhiteSpace(QueryContent))
-                await uiMessage.ShowAsync("未查询到对应内容".GetLanguageValue(App.LanguageOperate));
+            if (Volatile.Read(ref stopping) == 0 && Total == 0 && !string.IsNullOrWhiteSpace(QueryContent))
+                await uiMessage.ShowAsync(App.Translate("未查询到对应内容"));
         }
 
         /// <summary>
@@ -467,18 +494,13 @@ namespace Snet.Iot.Daq.viewModel
         /// <returns></returns>
         private async Task<List<PluginBrowseDataGridModel>> GetNugetPluginAsync()
         {
-            List<PluginBrowseDataGridModel>? data = null;
-            if (File.Exists(GlobalConfigModel.UI_PluginBrowseCachePath))
-            {
-                data = (await File.ReadAllTextAsync(GlobalConfigModel.UI_PluginBrowseCachePath, lifetime.Token)).ToJsonEntity<List<PluginBrowseDataGridModel>>();
-            }
-            if (data == null)
-            {
-                data = await pluginBrowseHandler.GetPluginBrowseDataGridModelsAsync(cancellationToken: lifetime.Token);
-                // 首次加载同样需要创建目录，不能依赖其他配置页面提前保存。
-                Directory.CreateDirectory(GlobalConfigModel.UiConfigPath);
-                await File.WriteAllTextAsync(GlobalConfigModel.UI_PluginBrowseCachePath, data.ToJson(true), lifetime.Token);
-            }
+            var path = GlobalConfigModel.UI_PluginBrowseCachePath;
+            var data = await PluginBrowseHandler.ReadCacheAsync(path, lifetime.Token);
+            if (data.Count != 0) return data;
+
+            data = await pluginBrowseHandler.GetPluginBrowseDataGridModelsAsync(cancellationToken: lifetime.Token);
+            if (!await PluginBrowseHandler.SaveCacheAsync(path, data, lifetime.Token))
+                await uiMessage.ShowAsync(App.Translate("刷新失败"));
             return data;
         }
         /// <summary>进入终态并共同等待元数据及下载清理；应用退出前必须异步等待。</summary>
@@ -499,6 +521,9 @@ namespace Snet.Iot.Daq.viewModel
             pluginBrowseHandler.Dispose();
             await initializationTask;
             if (p_Update?.ExecutionTask is Task updating) await updating;
+            // 等待当前作业离开目录临界区，防止释放下载器时仍在回调 UI。
+            await storageGate.WaitAsync();
+            storageGate.Release();
             if (download is not null)
             {
                 download.OnInfoEventAsync -= Download_OnInfoEventAsync;

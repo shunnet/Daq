@@ -3,13 +3,15 @@
 @using Microsoft.AspNetCore.Authorization
 @using Microsoft.AspNetCore.Components.Authorization
 @attribute [AllowAnonymous]
-@inject AuthenticationStateProvider AuthProvider
 @inject NavigationManager Nav
 
 @code {
-    protected override async Task OnInitializedAsync()
+    /// <summary>使用入口页面当前的级联认证状态，身份变动后重新评估跳转目标。</summary>
+    [CascadingParameter] private Task<AuthenticationState> AuthState { get; set; } = default!;
+
+    protected override async Task OnParametersSetAsync()
     {
-        var state = await AuthProvider.GetAuthenticationStateAsync();
+        var state = await AuthState;
         Nav.NavigateTo(state.User.Identity?.IsAuthenticated == true ? "/console" : "/login", forceLoad: true);
     }
 }

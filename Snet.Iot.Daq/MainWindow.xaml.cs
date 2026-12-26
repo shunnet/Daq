@@ -207,9 +207,9 @@ namespace Snet.Iot.Daq
             };
 
             // 添加子菜单：采集、停止、重试
-            menuItem.Items.Add(CreateActionMenuItem(LanguageHandler.GetLanguageValue("采集", App.LanguageOperate), model.Collect, "PaletteGreenBrush", SymbolRegular.Play20));
-            menuItem.Items.Add(CreateActionMenuItem(LanguageHandler.GetLanguageValue("停止", App.LanguageOperate), model.Stop, "PaletteRedBrush", SymbolRegular.Stop20));
-            menuItem.Items.Add(CreateActionMenuItem(LanguageHandler.GetLanguageValue("重试", App.LanguageOperate), model.Retry, "PaletteBlueBrush", SymbolRegular.ArrowClockwise20));
+            menuItem.Items.Add(CreateActionMenuItem(App.Translate("采集"), model.Collect, "PaletteGreenBrush", SymbolRegular.Play20));
+            menuItem.Items.Add(CreateActionMenuItem(App.Translate("停止"), model.Stop, "PaletteRedBrush", SymbolRegular.Stop20));
+            menuItem.Items.Add(CreateActionMenuItem(App.Translate("重试"), model.Retry, "PaletteBlueBrush", SymbolRegular.ArrowClockwise20));
 
             return menuItem;
         }

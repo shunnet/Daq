@@ -63,9 +63,10 @@ public class DaqHostedService : BackgroundService
             stoppingToken.ThrowIfCancellationRequested();
             InitPlugins();
             stoppingToken.ThrowIfCancellationRequested();
-            _runtimeManager.SyncFromProjects(_appState);
+            await _runtimeManager.SyncFromProjectsAsync(_appState);
+            stoppingToken.ThrowIfCancellationRequested();
             _sampler.Start();
-            _loggerBuffer.Push(string.Format(T("[Info] Daq 宿主启动完成，设备 {0} 台"), _runtimeManager.Runtimes.Count()));
+            _loggerBuffer.Push(string.Format(T("[Info] Daq 宿主启动完成，设备 {0} 台"), _runtimeManager.Count));
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
@@ -89,22 +90,25 @@ public class DaqHostedService : BackgroundService
     /// <summary>按 PluginList.json 逐个 InitPlugin 加载插件程序集（对齐 WPF Init 流程）</summary>
     private void InitPlugins()
     {
-        if (!File.Exists(WebPaths.PluginListConfigPath)) return;
-        var plugins = PluginHandlerCore.GetPluginUIConfig<ObservableCollection<PluginListModel>>(WebPaths.PluginListConfigPath);
-        if (plugins is null) return;
+        List<PluginListModel> plugins;
+        try
+        {
+            plugins = PluginCatalog.Load(forUpdate: true);
+        }
+        catch (Exception ex)
+        {
+            // 清单损坏时保留现场，仅跳过本轮装载。监控采样与配置管理仍需可用。
+            _logger.LogError(ex, "插件清单读取失败");
+            _loggerBuffer.Push($"[Error] {T("插件列表")} · {T("读取失败")}");
+            return;
+        }
         foreach (var item in plugins)
         {
             try
             {
-                // WPF 配置直接复用/数据目录迁移场景：Path 指向旧目录时回退到本数据目录
-                // lib/{type}/{原目录名}（目录名=包名，如 Snet.Siemens，不能用插件类名拼）
                 var path = item.PluginDetails.Path;
-                if (!Directory.Exists(path))
-                {
-                    var dirName = string.IsNullOrEmpty(path) ? item.Name : Path.GetFileName(Path.TrimEndingDirectorySeparator(path));
-                    var fallback = Path.Combine(WebPaths.FilePath, item.Type.ToString().ToLower(), dirName);
-                    if (Directory.Exists(fallback)) path = fallback;
-                }
+                if (!PluginDirectory.IsPackage(WebPaths.FilePath, item.Type, path))
+                    throw new InvalidDataException(T("插件路径不合法"));
                 var iName = string.Format("Snet.Model.interface.I{0}", item.Type);
                 PluginHandlerCore.PluginOperate.InitPlugin(path, iName);
                 _logger.LogInformation("插件加载成功: {Name} {Version}", item.Name, item.Version);

@@ -24,7 +24,7 @@ namespace Snet.Iot.Daq.handler
             ProjectHandlerCore.RefreshBindings(projects, GlobalConfigModel.AddressDict, GlobalConfigModel.PluginDict);
             bool saved = projects.Count == 0 || await SaveConfigAsync(projects, GlobalConfigModel.UI_ProjectConfigPath);
             await GlobalConfigModel.RefreshAsync();
-            if (!saved) throw new System.IO.IOException("项目配置写入失败，请检查磁盘和文件占用情况".GetLanguageValue(App.LanguageOperate));
+            if (!saved) throw new System.IO.IOException(App.Translate("项目配置写入失败，请检查磁盘和文件占用情况"));
         }
 
         /// <summary>
@@ -87,7 +87,8 @@ namespace Snet.Iot.Daq.handler
         public static (ProjectDetails view, ProjectDetailsModel model) CreateDetails(this ObservableCollection<IProjectTreeViewModel> bossProject, IProjectTreeViewModel project)
         {
             ProjectDetails p = new ProjectDetails();
-            ProjectDetailsModel pModel = p.DataContext.GetSource<ProjectDetailsModel>();
+            var pModel = p.DataContext as ProjectDetailsModel
+                ?? throw new InvalidOperationException("项目详情视图未绑定 ProjectDetailsModel");
             pModel.SetValue(project, bossProject);
             return (p, pModel);
         }

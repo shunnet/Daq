@@ -4,7 +4,6 @@ using Snet.Iot.Daq.Core.mvvm;
 using Snet.Model.data;
 using Snet.Model.@enum;
 using Snet.Model.@event;
-using Snet.Utility;
 
 namespace Snet.Iot.Daq.Core.data
 {
@@ -92,7 +91,8 @@ namespace Snet.Iot.Daq.Core.data
             get => GetProperty(() => Status);
             set
             {
-                StatusMessage = value ? Core.LanguageOperate.GetLanguageValue("正常") : Core.LanguageOperate.GetLanguageValue("异常");
+                var status = value ? "正常" : "异常";
+                StatusMessage = Core.LanguageOperate.GetLanguageValue(status) ?? status;
                 SetProperty(() => Status, value);
             }
         }
@@ -115,7 +115,7 @@ namespace Snet.Iot.Daq.Core.data
         public string SN
         {
             get => GetProperty(() => SN);
-            set => SetProperty(() => SN, value);
+            set => SetProperty(() => SN, value, () => OnPropertyChanged(nameof(DisplaySn)));
         }
 
         /// <summary>
@@ -154,7 +154,21 @@ namespace Snet.Iot.Daq.Core.data
         /// <summary>
         /// 参数
         /// </summary>
-        public string Param { get; set; } = string.Empty;
+        public string Param
+        {
+            get => field;
+            set
+            {
+                if (field == value) return;
+                field = value;
+                // 只在参数变化时提取标识，避免界面或图谱反复解析同一份 JSON。
+                _parameterSn = ExtractSnFromParam(value);
+                OnPropertyChanged(nameof(DisplaySn));
+            }
+        } = string.Empty;
+
+        /// <summary>当前参数快照解析出的标识，旧配置可能没有可用的 SN。</summary>
+        private string? _parameterSn;
 
         /// <summary>
         /// webapi数据
@@ -180,13 +194,19 @@ namespace Snet.Iot.Daq.Core.data
         /// 修改本地参数配置：将当前参数写入到本地配置文件。
         /// </summary>
         /// <returns>是否修改成功</returns>
-        public bool UpdateLocalConfig()
+        public bool UpdateLocalConfig() => WriteLocalConfig(overwrite: true);
+
+        /// <summary>新增配置时禁止覆盖其他请求已创建的同名文件，消除检查与写入之间的竞争。</summary>
+        public bool CreateLocalConfig() => WriteLocalConfig(overwrite: false);
+
+        /// <summary>仅提交完整参数文件，失败由调用方回滚配置列表和绑定对象。</summary>
+        private bool WriteLocalConfig(bool overwrite)
         {
             try
             {
                 if (!TryResolveConfigFilePath(ConfigPath, SN, out var path))
                     throw new InvalidDataException($"非法的插件配置文件名：{SN}");
-                FileHandler.StringToFile(path, Param);
+                ProjectHandlerCore.WriteConfigFile(path, Param, overwrite);
                 return true;
             }
             catch (Exception ex)
@@ -196,14 +216,63 @@ namespace Snet.Iot.Daq.Core.data
             }
         }
 
-        /// <summary>
-        /// 获取对象SN
-        /// </summary>
-        /// <returns>SN</returns>
+        /// <summary>界面使用的设备标识。参数中的 SN 可以含点号，旧配置缺少参数时才从文件名提取。</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        [Newtonsoft.Json.JsonIgnore]
+        public string DisplaySn => GetObjSn();
+
+        /// <summary>获取当前设备标识，供项目树、图谱与配置列表共用。</summary>
         public string GetObjSn()
         {
-            return PluginHandlerCore.PluginFileNameToSN(SN, Type);
+            var raw = _parameterSn;
+            return string.IsNullOrWhiteSpace(raw) ? PluginHandlerCore.PluginFileNameToSN(SN ?? string.Empty, Type) : raw;
         }
+
+        /// <summary>从参数 JSON 顶层读取字符串或数字 SN，兼容大小写不同的字段名和历史空参数。</summary>
+        public static string? ExtractSnFromParam(string? param)
+        {
+            if (string.IsNullOrWhiteSpace(param)) return null;
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(param);
+                if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object) return null;
+                foreach (var prop in doc.RootElement.EnumerateObject())
+                {
+                    if (prop.Name.Equals("SN", StringComparison.OrdinalIgnoreCase) &&
+                        prop.Value.ValueKind is System.Text.Json.JsonValueKind.String or System.Text.Json.JsonValueKind.Number)
+                        return prop.Value.ToString();
+                }
+            }
+            catch (System.Text.Json.JsonException) { /* 旧参数可能不是 JSON，保留文件名回退。 */ }
+            return null;
+        }
+
+        /// <summary>使用清单声明的单个 SN 占位符，避免把外部清单当作任意格式化表达式执行。</summary>
+        public static string BuildConfigFileName(string? format, string sn) =>
+            format?.Contains("{0}", StringComparison.Ordinal) == true ? format.Replace("{0}", sn) : sn;
+
+        /// <summary>修改时优先保留现有前缀和后缀，不再对命名空间、类名和协议名做全局替换。</summary>
+        public string GetConfigFileName(string newSn, string? format)
+        {
+            var original = GetObjSn();
+            if (string.Equals(original, newSn, StringComparison.Ordinal)) return SN;
+            return ReplaceIdentifier(newSn, original) ?? BuildConfigFileName(format, newSn);
+        }
+
+        /// <summary>兼容传入完整文件名和只传原始标识的调用方；不匹配的历史文件交由模板重建。</summary>
+        private string? ReplaceIdentifier(string newSn, string oldSn)
+        {
+            if (string.IsNullOrWhiteSpace(newSn) || string.IsNullOrWhiteSpace(oldSn)) return null;
+            if (string.Equals(SN, oldSn, StringComparison.Ordinal)) return newSn;
+            string suffix = $".{Type}.Config.json";
+            string tail = oldSn + suffix;
+            int start = SN.Length - tail.Length;
+            if (start < 0 || (start > 0 && SN[start - 1] != '.') || !SN.EndsWith(tail, StringComparison.Ordinal)) return null;
+            return SN[..start] + newSn + suffix;
+        }
+
+        /// <summary>只在 Windows 上将大小写不同的同一路径视为原文件。</summary>
+        private static StringComparison FileComparison => OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
         /// <summary>
         /// 检查文件修改或重命名的合法性
@@ -213,20 +282,9 @@ namespace Snet.Iot.Daq.Core.data
         /// <returns>返回 true 表示校验通过（无冲突）；返回 false 表示文件名已存在（有冲突）</returns>
         public bool Check(string newSn, string oldSn)
         {
-            if (string.Equals(newSn, oldSn, StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-            string newFileName = SN.Replace(oldSn, newSn);
-            if (!TryResolveConfigFilePath(ConfigPath, newFileName, out var newPath))
-            {
-                return false;
-            }
-            if (File.Exists(newPath))
-            {
-                return false;  // 文件名已存在，不能修改
-            }
-            return true;  // 文件可以修改
+            var newFileName = ReplaceIdentifier(newSn, oldSn);
+            return newFileName is not null && TryResolveConfigFilePath(ConfigPath, newFileName, out var newPath)
+                && (string.Equals(SN, newFileName, FileComparison) || !File.Exists(newPath));
         }
 
         /// <summary>
@@ -239,23 +297,24 @@ namespace Snet.Iot.Daq.Core.data
         public bool UpdateSnAndFileName(string newSn, string oldSn)
         {
             string oldFileName = SN;
-            string newFileName = SN.Replace(oldSn, newSn);
+            var newFileName = ReplaceIdentifier(newSn, oldSn);
 
-            if (!TryResolveConfigFilePath(ConfigPath, oldFileName, out var oldPath) ||
+            if (newFileName is null || !TryResolveConfigFilePath(ConfigPath, oldFileName, out var oldPath) ||
                 !TryResolveConfigFilePath(ConfigPath, newFileName, out _))
             {
                 return false;
             }
 
+            bool sameFile = string.Equals(oldFileName, newFileName, FileComparison);
             SN = newFileName;
-            if (!UpdateLocalConfig())
+            if (!WriteLocalConfig(overwrite: sameFile))
             {
                 // 写入失败：回滚文件名，保留旧配置
                 SN = oldFileName;
                 return false;
             }
 
-            if (!string.Equals(oldFileName, newFileName, StringComparison.OrdinalIgnoreCase))
+            if (!sameFile)
             {
                 try
                 {

@@ -69,28 +69,6 @@ namespace Snet.Iot.Daq.Core.handler
         /// </summary>
         private readonly ConcurrentDictionary<string, EventHandlerAsync<EventInfoResult>> _infoHandlers = new();
 
-        /// <summary>
-        /// 数据事件回调：将底层 IMq 的数据事件转发到上层
-        /// </summary>
-        /// <param name="sender">事件发送者</param>
-        /// <param name="e">数据事件结果</param>
-        /// <param name="guid">触发事件的设备 guid</param>
-        private async Task Operate_OnDataEventAsync(object? sender, EventDataResult e, string guid)
-        {
-            await OnDataEventHandlerAsync(guid, e);
-        }
-
-        /// <summary>
-        /// 信息事件回调：将底层 IMq 的信息事件转发到上层
-        /// </summary>
-        /// <param name="sender">事件发送者</param>
-        /// <param name="e">信息事件结果</param>
-        /// <param name="guid">触发事件的设备 guid</param>
-        private async Task Operate_OnInfoEventAsync(object? sender, EventInfoResult e, string guid)
-        {
-            await OnInfoEventHandlerAsync(guid, e);
-        }
-
         /// <summary>同步兼容入口，等待同一释放任务结束。UI 线程应使用 DisposeAsync，避免阻塞需要该线程完成的插件操作。</summary>
         public override void Dispose() => GetDisposalTask().GetAwaiter().GetResult();
 
@@ -154,7 +132,7 @@ namespace Snet.Iot.Daq.Core.handler
         /// <summary>
         /// 打开或获取指定 guid 的 MQ 实例<br/>
         /// 1. 若缓存中不存在则通过插件工厂创建新实例<br/>
-        /// 2. 检查连接状态，未连接时注册事件并执行打开操作<br/>
+        /// 2. 在检查状态前注册事件，未连接时执行打开操作<br/>
         /// 3. 使用 per-guid 字典管理事件委托，确保多设备场景下事件正确注册和注销
         /// </summary>
         /// <param name="guid">设备唯一标识符</param>
@@ -169,52 +147,32 @@ namespace Snet.Iot.Daq.Core.handler
                 {
                     IMq? newOperate = await basics.CreateNewObjectAsync<IMq>();
                     if (newOperate is null)
-                        return (default!, OperateResult.CreateFailureResult("插件尚未加载".GetLanguageValue(Core.LanguageOperate)));
+                        return (default!, OperateResult.CreateFailureResult("插件尚未加载".GetLanguageValue(Core.LanguageOperate) ?? "插件尚未加载"));
                     if (Volatile.Read(ref disposed) != 0)
                     {
                         await newOperate.DisposeAsync();
                         throw new ObjectDisposedException(GetType().Name);
                     }
-                    operate = icoMq.GetOrAdd(guid, newOperate!);
-                    // 若竞态导致当前实例未被采用，释放多余实例
-                    if (!ReferenceEquals(operate, newOperate) && newOperate != null)
-                    {
-                        await newOperate.DisposeAsync();
-                    }
+                    // 创建和清理共用 _openGate；持有期间只有当前调用可以写入连接缓存。
+                    icoMq[guid] = operate = newOperate;
                 }
 
-                if (operate == null)
+                // 首次检查时插件可能已连接。保持同一实例的事件注册，避免重连间隙丢消息或重复绑定。
+                if (!_dataHandlers.ContainsKey(guid))
                 {
-                    return (default, OperateResult.CreateFailureResult("插件尚未加载".GetLanguageValue(Core.LanguageOperate)));
+                    EventHandlerAsync<EventDataResult> data = (_, e) => OnDataEventHandlerAsync(guid, e);
+                    operate.OnDataEventAsync += data;
+                    _dataHandlers[guid] = data;
+                }
+                if (!_infoHandlers.ContainsKey(guid))
+                {
+                    EventHandlerAsync<EventInfoResult> info = (_, e) => OnInfoEventHandlerAsync(guid, e);
+                    operate.OnInfoEventAsync += info;
+                    _infoHandlers[guid] = info;
                 }
 
-                // 获取驱动状态
                 OperateResult result = await operate.GetStatusAsync();
-
-                // 未连接时执行事件注册和打开操作
-                if (!result.Status)
-                {
-                    // 注销该 guid 旧的数据事件处理程序，避免重复订阅
-                    if (_dataHandlers.TryRemove(guid, out var oldDataHandler))
-                        operate.OnDataEventAsync -= oldDataHandler;
-
-                    // 创建并缓存该 guid 专属的数据事件委托
-                    EventHandlerAsync<EventDataResult> newDataHandler = async (sender, e) => await Operate_OnDataEventAsync(sender, e, guid);
-                    _dataHandlers[guid] = newDataHandler;
-                    operate.OnDataEventAsync += newDataHandler;
-
-                    // 注销该 guid 旧的信息事件处理程序，避免重复订阅
-                    if (_infoHandlers.TryRemove(guid, out var oldInfoHandler))
-                        operate.OnInfoEventAsync -= oldInfoHandler;
-
-                    // 创建并缓存该 guid 专属的信息事件委托
-                    EventHandlerAsync<EventInfoResult> newInfoHandler = async (sender, e) => await Operate_OnInfoEventAsync(sender, e, guid);
-                    _infoHandlers[guid] = newInfoHandler;
-                    operate.OnInfoEventAsync += newInfoHandler;
-
-                    // 执行打开操作
-                    result = await operate.OnAsync();
-                }
+                if (!result.Status) result = await operate.OnAsync();
                 return (operate, result);
             }
             finally { _openGate.Release(); }
@@ -258,23 +216,39 @@ namespace Snet.Iot.Daq.Core.handler
                 var open = await OpenAsync(guid);
                 if (!open.result.Status) return open.result;
 
-                string content = SerializeValue(address, value, deviceSnPrefix);
-                var result = await open.operate.ProduceAsync(address.Topic, content, address.EncodingType.GetEncoding());
+                var result = await ProduceValueAsync(open.operate, address, value, deviceSnPrefix);
                 success = result.Status;
                 if (success) Interlocked.Increment(ref _sentCount);
                 return result;
             }
             finally
             {
-                // 不拦截驱动异常，调用方仍按原有路径记录失败原因。
-                var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                Interlocked.Exchange(ref _lastAttempt, now);
-                Interlocked.Exchange(ref _lastDurationMs, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
-                if (success) Interlocked.CompareExchange(ref _onlineSince, now, 0);
-                else Interlocked.Exchange(ref _onlineSince, 0);
-                Volatile.Write(ref _lastSend, success ? 1 : -1);
+                RecordSendResult(started, success);
             }
         }
+
+        /// <summary>记录一次单条或批量发送的最终状态，部分失败也会中断连续在线计时。</summary>
+        /// <param name="started">本次调用开始时的高精度计时器刻度。</param>
+        /// <param name="success">是否已成功提交本次调用中的所有消息。</param>
+        private void RecordSendResult(long started, bool success)
+        {
+            var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            Interlocked.Exchange(ref _lastAttempt, now);
+            Interlocked.Exchange(ref _lastDurationMs, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+            if (success) Interlocked.CompareExchange(ref _onlineSince, now, 0);
+            else Interlocked.Exchange(ref _onlineSince, 0);
+            Volatile.Write(ref _lastSend, success ? 1 : -1);
+        }
+
+        /// <summary>测试与正式转发共用地址的主题、序列化规则和字符编码，避免测试结果与实际报文不一致。</summary>
+        /// <param name="mq">已经打开的传输插件。</param>
+        /// <param name="address">当前逻辑点位的发送配置。</param>
+        /// <param name="value">驱动返回的原始采样。</param>
+        /// <param name="deviceSnPrefix">可选的设备完整路径前缀。</param>
+        /// <returns>传输插件的原始发送结果。</returns>
+        internal static Task<OperateResult> ProduceValueAsync(IMq mq, IAddressModel address, AddressValue value,
+            string? deviceSnPrefix = null)
+            => mq.ProduceAsync(address.Topic, SerializeValue(address, value, deviceSnPrefix), address.EncodingType.GetEncoding());
 
         /// <summary>构造发送快照，只替换消息 SN。原采样对象可能同时被其他订阅者使用，不允许修改。</summary>
         /// <param name="address">消息对应的逻辑点位配置；解包后仍使用原配置的 SN。</param>
@@ -305,59 +279,46 @@ namespace Snet.Iot.Daq.Core.handler
 
         /// <summary>
         /// 批量并行生产多条消息<br/>
-        /// 使用 Task.WhenAll 并行发送，ConcurrentBag 收集错误，确保线程安全
+        /// 限制同时在途的消息数，逐条统计成功量，整批完成后归并失败明细。
         /// </summary>
         /// <param name="guid">传输设备唯一标识符</param>
         /// <param name="values">地址与值的映射字典</param>
         /// <returns>操作结果，包含批量生产状态，失败时返回详细错误信息</returns>
         public async Task<OperateResult> ProduceAsync(string guid, IDictionary<IAddressModel, AddressValue> values)
         {
-            //打开
-            (IMq operate, OperateResult result) open = await OpenAsync(guid);
+            if (values.Count == 0) return OperateResult.CreateSuccessResult("Produce success");
 
-            //状态
-            if (!open.result.Status)
-            {
-                return open.result;
-            }
-
-            IMq mq = open.operate;
-            ConcurrentBag<string> errors = new();
-            List<Task> tasks = new(values.Count);
-            foreach (var item in values)
-            {
-                var key = item.Key;
-                var value = item.Value;
-
-                tasks.Add(ProduceSingleAsync(mq, key, value, errors));
-            }
-            await Task.WhenAll(tasks);
-            if (!errors.IsEmpty)
-            {
-                return OperateResult.CreateFailureResult(string.Join(Environment.NewLine, errors));
-            }
-            return OperateResult.CreateSuccessResult("Produce success");
-        }
-
-        /// <summary>
-        /// 单条生产（提取自批量循环，避免 Task.Run 包装 IO 密集型操作）
-        /// </summary>
-        private static async Task ProduceSingleAsync(IMq mq, IAddressModel key, AddressValue value, ConcurrentBag<string> errors)
-        {
+            var started = Stopwatch.GetTimestamp();
+            var success = false;
             try
             {
-                string content = SerializeValue(key, value, null);
+                var open = await OpenAsync(guid);
+                if (!open.result.Status) return open.result;
 
-                var result = await mq.ProduceAsync(key.Topic, content, key.EncodingType.GetEncoding());
-
-                if (!result.GetDetails(out string? msg))
+                ConcurrentBag<string> errors = new();
+                // 仅为有限数量的并发工作项创建任务，避免大批量点位同时序列化并占用插件发送队列。
+                await Parallel.ForEachAsync(values, async (item, _) =>
                 {
-                    errors.Add($"{key.Address} {msg}");
-                }
+                    try
+                    {
+                        var result = await ProduceValueAsync(open.operate, item.Key, item.Value);
+                        if (result.GetDetails(out string? message)) Interlocked.Increment(ref _sentCount);
+                        else errors.Add($"{item.Key.Address} {message}");
+                    }
+                    catch (Exception ex)
+                    {
+                        errors.Add($"{item.Key.Address} {ex.Message}");
+                    }
+                });
+
+                success = errors.IsEmpty;
+                return success
+                    ? OperateResult.CreateSuccessResult("Produce success")
+                    : OperateResult.CreateFailureResult(string.Join(Environment.NewLine, errors));
             }
-            catch (Exception ex)
+            finally
             {
-                errors.Add($"{key.Address} {ex.Message}");
+                RecordSendResult(started, success);
             }
         }
 

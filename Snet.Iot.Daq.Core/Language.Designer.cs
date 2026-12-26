@@ -898,7 +898,7 @@ namespace Snet.Iot.Daq.Core {
         }
         
         /// <summary>
-        ///   查找类似 使用 .net10 WPF 终端形式开发全流程配置采集与消息队列转发 的本地化字符串。
+        ///   查找类似 使用 .NET 11 和 WPF 配置数据采集与消息队列转发 的本地化字符串。
         /// </summary>
         public static string 使用__net10_WPF_终端形式开发全流程配置采集与消息队列转发 {
             get {
@@ -3436,7 +3436,124 @@ namespace Snet.Iot.Daq.Core {
         }
         
         /// <summary>
-        ///   查找类似 清空插件存储路径 的本地化字符串。
+        ///   查找类似 确定删除以下路径中的 {0} 个插件目录或压缩包吗？ 的本地化字符串。
+        /// </summary>
+        public static string 确定删除以下路径中的__0__个插件目录或压缩包吗_ {
+            get {
+                return ResourceManager.GetString("确定删除以下路径中的 {0} 个插件目录或压缩包吗？", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   查找类似 没有可清理的插件下载文件 的本地化字符串。
+        /// </summary>
+        public static string 没有可清理的插件下载文件 {
+            get {
+                return ResourceManager.GetString("没有可清理的插件下载文件", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   查找类似 调整 的本地化字符串。
+        /// </summary>
+        public static string 调整 {
+            get {
+                return ResourceManager.GetString("调整", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   查找类似 重置 的本地化字符串。
+        /// </summary>
+        public static string 重置 {
+            get {
+                return ResourceManager.GetString("重置", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   查找类似 保存图片 的本地化字符串。
+        /// </summary>
+        public static string 保存图片 {
+            get {
+                return ResourceManager.GetString("保存图片", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   查找类似 复制图片 的本地化字符串。
+        /// </summary>
+        public static string 复制图片 {
+            get {
+                return ResourceManager.GetString("复制图片", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   查找类似 移除数据 的本地化字符串。
+        /// </summary>
+        public static string 移除数据 {
+            get {
+                return ResourceManager.GetString("移除数据", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   查找类似 移除线条 的本地化字符串。
+        /// </summary>
+        public static string 移除线条 {
+            get {
+                return ResourceManager.GetString("移除线条", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   查找类似 线条操作 的本地化字符串。
+        /// </summary>
+        public static string 线条操作 {
+            get {
+                return ResourceManager.GetString("线条操作", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   查找类似 不支持的图像文件格式 的本地化字符串。
+        /// </summary>
+        public static string 不支持的图像文件格式 {
+            get {
+                return ResourceManager.GetString("不支持的图像文件格式", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   查找类似 图像保存失败 的本地化字符串。
+        /// </summary>
+        public static string 图像保存失败 {
+            get {
+                return ResourceManager.GetString("图像保存失败", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   查找类似 插件参数无效或插件尚未加载 的本地化字符串。
+        /// </summary>
+        public static string 插件参数无效或插件尚未加载 {
+            get {
+                return ResourceManager.GetString("插件参数无效或插件尚未加载", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   查找类似 插件参数中缺少 SN 的本地化字符串。
+        /// </summary>
+        public static string 插件参数中缺少_SN {
+            get {
+                return ResourceManager.GetString("插件参数中缺少 SN", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   查找类似 清理已下载的插件 的本地化字符串。
         /// </summary>
         public static string 清空插件存储路径 {
             get {
@@ -4597,7 +4714,7 @@ namespace Snet.Iot.Daq.Core {
         }
         
         /// <summary>
-        ///   查找类似 选则插件存储路径 的本地化字符串。
+        ///   查找类似 选择插件存储路径 的本地化字符串。
         /// </summary>
         public static string 选则插件存储路径 {
             get {

@@ -1,16 +1,17 @@
 @implements IAsyncDisposable
 @inject IJSRuntime JS
+@inject Snet.Iot.Daq.Web.Services.LocalizationService Localization
 <div class="modal-overlay">
-    <div class="modal" role="dialog" aria-modal="true" aria-label="@Title" tabindex="-1" @ref="_dialog" @onkeydown="OnKeyDown">
+    <div class="modal" role="@(IsConfirmation ? "alertdialog" : "dialog")" aria-modal="true" aria-label="@Title" tabindex="-1" @ref="_dialog" @onkeydown="OnKeyDown">
         <div class="modal-header">
             <span class="modal-title-text">
                 @if (!string.IsNullOrEmpty(TitleIcon))
                 {
-                    <span class="modal-title-icon"><i class="bi @TitleIcon"></i></span>
+                    <span class="modal-title-icon @(IsConfirmation ? "modal-title-icon-warning" : "")"><i class="bi @TitleIcon"></i></span>
                 }
                 @Title
             </span>
-            <button class="btn btn-icon modal-close" @onclick="Close" aria-label="close">
+            <button class="btn btn-icon modal-close" @onclick="Close" aria-label="@Localization.T("关闭")">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16">
                     <path d="M18 6L6 18M6 6l12 12" />
                 </svg>
@@ -30,21 +31,30 @@
 
 @code {
     private ElementReference _dialog;
-    private string? _focusId;
+    /// <summary>在发起 JS 调用前分配标识，快速关闭时也能准确注销仍在传输中的注册。</summary>
+    private readonly string _focusId = Guid.NewGuid().ToString("N");
+    private bool _focusRequested;
 
+    /// <summary>交互渲染后才申请焦点，预渲染阶段不访问 DOM。</summary>
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (firstRender) _focusId = await JS.InvokeAsync<string>("snet.modalFocus.open", _dialog);
+        if (!firstRender) return;
+        _focusRequested = true;
+        try { await JS.InvokeVoidAsync("snet.modalFocus.open", _dialog, _focusId); }
+        catch (JSDisconnectedException) { }
     }
 
     private Task OnKeyDown(KeyboardEventArgs e) => e.Key == "Escape" ? Close() : Task.CompletedTask;
 
+    /// <summary>移除本弹窗的键盘监听，断开连接时由浏览器负责清理文档。</summary>
     public async ValueTask DisposeAsync()
     {
-        try { if (_focusId is not null) await JS.InvokeVoidAsync("snet.modalFocus.close", _focusId); }
+        try { if (_focusRequested) await JS.InvokeVoidAsync("snet.modalFocus.close", _focusId); }
         catch (JSDisconnectedException) { }
     }
 
+    /// <summary>确认类弹窗使用警示图标和 alertdialog 语义，共用普通弹窗的焦点和键盘处理。</summary>
+    [Parameter] public bool IsConfirmation { get; set; }
     [Parameter] public string Title { get; set; } = "";
     /// <summary>标题左侧图标（bootstrap icons 类名，如 bi-plus-circle），空则无图标</summary>
     [Parameter] public string? TitleIcon { get; set; }

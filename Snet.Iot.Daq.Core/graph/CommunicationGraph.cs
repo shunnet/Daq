@@ -125,7 +125,9 @@ public sealed class CommunicationGraph
                 _incidents++;
                 _lastIncident = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             }
-            _pluginError = info.Message?.Contains("重连中", StringComparison.Ordinal) == true ? "重连中" : "异常";
+            // 重连期间还可能收到读写异常。保持重连状态，直到驱动明确报告重连成功。
+            if (_pluginError != "重连中")
+                _pluginError = info.Message?.Contains("重连中", StringComparison.Ordinal) == true ? "重连中" : "异常";
         }
     }
 

@@ -110,7 +110,7 @@ namespace Snet.Iot.Daq.Core.data
             get => address;
             set => SetProperty(ref address, value);
         }
-        private string address = "请输入地址名称".GetLanguageValue(Core.LanguageOperate);
+        private string address = "请输入地址名称".GetLanguageValue(Core.LanguageOperate) ?? "请输入地址名称";
 
         /// <summary>
         /// 描述
@@ -121,7 +121,7 @@ namespace Snet.Iot.Daq.Core.data
             get => describe;
             set => SetProperty(ref describe, value);
         }
-        private string describe = "请输入描述".GetLanguageValue(Core.LanguageOperate);
+        private string describe = "请输入描述".GetLanguageValue(Core.LanguageOperate) ?? "请输入描述";
 
         /// <summary>
         /// 起始位

@@ -156,11 +156,11 @@
         <ChildContent>
             <div class="form-field">
                 <label>@T("用户名")</label>
-                <input @bind="_newUsername" />
+                <input @bind="_newUsername" minlength="2" maxlength="64" autocomplete="off" />
             </div>
             <div class="form-field">
                 <label>@T("密码")</label>
-                <input type="password" @bind="_newPassword" />
+                <input type="password" @bind="_newPassword" minlength="6" maxlength="1024" autocomplete="new-password" />
             </div>
             <div class="form-field">
                 <label>@T("角色")</label>
@@ -187,7 +187,7 @@
             </div>
             <div class="form-field">
                 <label>@T("新密码")</label>
-                <input type="password" @bind="_resetPassword" />
+                <input type="password" @bind="_resetPassword" minlength="6" maxlength="1024" autocomplete="new-password" />
             </div>
         </ChildContent>
         <Footer>
@@ -350,7 +350,8 @@
         await base.OnAfterRenderAsync(firstRender);
         if (_menuUser is not null || _menuLog)
         {
-            await JS.InvokeVoidAsync("snet.deviceMenu.place", _root);
+            try { await JS.InvokeVoidAsync("snet.deviceMenu.place", _root); }
+            catch (JSDisconnectedException) { }
         }
     }
 
@@ -384,15 +385,7 @@
         _menuUser = _menuUser == u.Username ? null : u.Username;
         _menuLog = false;
         // 展开后注册「区域外点击收起」；收起时注销
-        if (_menuUser is not null)
-        {
-            _jsRef ??= DotNetObjectReference.Create(this);
-            await JS.InvokeVoidAsync("snet.outsideClick.register", _jsRef, _outsideClickOwner);
-        }
-        else
-        {
-            await JS.InvokeVoidAsync("snet.outsideClick.unregister", _outsideClickOwner);
-        }
+        await OutsideClickHelper.SetOpenAsync(JS, this, ref _jsRef, _outsideClickOwner, _menuUser is not null);
     }
 
     private async Task ToggleLogMenuAsync()
@@ -402,15 +395,7 @@
         _menuLog = !_menuLog;
         _menuUser = null;
         // 展开后注册「区域外点击收起」；收起时注销
-        if (_menuLog)
-        {
-            _jsRef ??= DotNetObjectReference.Create(this);
-            await JS.InvokeVoidAsync("snet.outsideClick.register", _jsRef, _outsideClickOwner);
-        }
-        else
-        {
-            await JS.InvokeVoidAsync("snet.outsideClick.unregister", _outsideClickOwner);
-        }
+        await OutsideClickHelper.SetOpenAsync(JS, this, ref _jsRef, _outsideClickOwner, _menuLog);
     }
 
     [JSInvokable]

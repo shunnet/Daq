@@ -30,8 +30,8 @@ namespace Snet.Iot.Daq
 
             this._settings = settings;
             LanguageHandler.OnLanguageEventAsync += LanguageHandler_OnLanguageEventAsync;
-            SystemTitle = LanguageHandler.GetLanguageValue("SystemTitle", App.LanguageOperate)
-                + (_settings.IsRunAsAdmin() ? " [ " + LanguageHandler.GetLanguageValue("管理员运行", App.LanguageOperate) + " ]" : string.Empty);
+            SystemTitle = App.Translate("SystemTitle")
+                + (_settings.IsRunAsAdmin() ? " [ " + App.Translate("管理员运行") + " ]" : string.Empty);
         }
 
         /// <summary>
@@ -106,7 +106,7 @@ namespace Snet.Iot.Daq
         /// 显示主窗口命令，从系统托盘恢复窗口显示
         /// </summary>
         public IAsyncRelayCommand ShowWindow => p_ShowWindow ??= new AsyncRelayCommand(ShowWindowAsync);
-        private IAsyncRelayCommand p_ShowWindow;
+        private IAsyncRelayCommand? p_ShowWindow;
 
         /// <summary>
         /// 安全显示主窗口
@@ -152,7 +152,7 @@ namespace Snet.Iot.Daq
         /// 关闭应用程序命令（从托盘菜单调用，真正退出程序）
         /// </summary>
         public IAsyncRelayCommand Close => p_Close ??= new AsyncRelayCommand(CloseAsync);
-        private IAsyncRelayCommand p_Close;
+        private IAsyncRelayCommand? p_Close;
 
         /// <summary>
         /// 关闭应用程序，设置强制关闭标志后执行退出

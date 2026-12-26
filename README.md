@@ -161,7 +161,7 @@ sudo bash Snet.Iot.Daq.Web/deploy/ubuntu-deploy.sh --port 8080 --data /srv/snet-
 
 | 组件 | 要求 |
 |------|------|
-| 🖥️ **操作系统** | Windows 10 / 11 (x64) |
+| 🖥️ **操作系统** | Windows 10（内部版本 19041 及以上）/ Windows 11 (x64) |
 | 🔧 **.NET 运行时** | .NET 11.0 Desktop Runtime |
 | 🛠️ **开发工具** | Visual Studio 2026+（编译需要） |
 | 💾 **磁盘空间** | ≥ 200 MB |

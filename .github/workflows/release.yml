@@ -243,7 +243,7 @@ jobs:
           if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
             TAG="v${{ steps.wpfver.outputs.VERSION }}"
           else
-            TAG="${{ github.ref_name }}"
+            TAG="$GITHUB_REF_NAME"
           fi
           git fetch --tags --force
           PREV=$(git describe --tags --abbrev=0 --match 'v*' HEAD^ 2>/dev/null || true)
@@ -284,12 +284,12 @@ jobs:
           if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
             TAG="v${{ steps.wpfver.outputs.VERSION }}"
           else
-            TAG="${{ github.ref_name }}"
+            TAG="$GITHUB_REF_NAME"
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             # 已存在（如删除步骤 push tag 触发的二次运行）：补传资产并刷新 notes
             gh release upload "$TAG" publish/* --clobber
-            gh release edit "$TAG" --notes-file "${{ steps.notes.outputs.path }}" || true
+            gh release edit "$TAG" --notes-file "${{ steps.notes.outputs.path }}"
           else
             gh release create "$TAG" publish/* \
               --title "$TAG" \

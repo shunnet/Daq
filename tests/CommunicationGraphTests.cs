@@ -206,6 +206,7 @@ public sealed class CommunicationGraphTests
         var retry = EventInfoResult.CreateFailureResult("[ 重连中 ] private endpoint");
         graph.RecordInfo(retry);
         graph.RecordInfo(retry);
+        graph.RecordInfo(EventInfoResult.CreateFailureResult("读操作失败"));
         graph.RecordInfo(EventInfoResult.CreateSuccessResult("普通通知"));
         Assert.Equal("重连中", graph.CollectionStatus);
         var snapshot = Snapshot(graph);

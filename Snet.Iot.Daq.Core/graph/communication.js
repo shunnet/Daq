@@ -728,7 +728,9 @@ function record(history, snapshot) {
             const mean = (list) => list.reduce((s, v) => s + v[1], 0) / list.length;
             const before = mean(values.filter((v) => now - v[0] >= 5000));
             const after = mean(values.filter((v) => now - v[0] < 5000));
-            if (before >= 10 && Math.abs(after - before) >= before * 0.5)
+            // 连续零吞吐会使基准窗口也归零。仅延续已触发的波动，避免误判正常或丢失恢复时间。
+            if ((before >= 10 && Math.abs(after - before) >= before * 0.5) ||
+                (after === 0 && history.active.has('swing:' + target.id)))
                 alarms.set('swing:' + target.id, {
                     name: target.name,
                     trace: 't:' + target.id,

@@ -192,6 +192,21 @@ test('重连与质量分别恢复，告警降级不重置持续时间，重复�
     assert.equal(history.active.size, 0);
 });
 
+test('吞吐降至零后基准窗口归零仍持续告警，恢复时只记录一次完整时长', () => {
+    const { tick, history } = session();
+    for (let i = 0; i <= 10; i++) tick(device('a', i * 20));
+    for (let i = 0; i < 25; i++) tick(device('a', 200));
+    assert.equal(history.alerts.length, 1);
+    assert.equal(history.alerts[0].message, t.swing);
+    assert.equal(history.active.size, 1);
+    const frame = tick(device('a', 220));
+    tick(device('a', 240));
+    assert.equal(history.active.size, 0);
+    assert.equal(history.alerts.length, 2);
+    assert.equal(history.alerts[0].severity, 0);
+    assert.equal(history.alerts[0].elapsed, (frame.now - history.alerts[1].now) / 1000);
+});
+
 test('停机、删除或更换同名来源不会产生恢复记录', () => {
     for (const next of [[], [device('b', 1)], [{ ...device('a', 0), running: false }]]) {
         const { tick, history } = session();

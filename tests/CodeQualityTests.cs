@@ -17,6 +17,59 @@ public sealed class CodeQualityTests : IDisposable
 {
     /// <summary>本测试创建且独占的临时目录，测试结束后逐一清理。</summary>
     private readonly List<string> _fixtureDirectories = new();
+    /// <summary>校验实际部署的中英文资源集；禁止回退到默认资源掩盖漏译，也不允许丢失格式参数。</summary>
+    [Fact]
+    public void LanguageResourcesShareKeysAndParameters()
+    {
+        var manager = Core.Language.ResourceManager;
+        var zh = manager.GetResourceSet(System.Globalization.CultureInfo.InvariantCulture, true, false)!;
+        var en = manager.GetResourceSet(System.Globalization.CultureInfo.GetCultureInfo("en"), true, false)!;
+        Assert.NotNull(zh);
+        Assert.NotNull(en);
+        Assert.Equal(zh.Cast<System.Collections.DictionaryEntry>().Count(), en.Cast<System.Collections.DictionaryEntry>().Count());
+        foreach (System.Collections.DictionaryEntry entry in zh)
+        {
+            var key = (string)entry.Key;
+            var chinese = zh.GetString(key);
+            var english = en.GetString(key);
+            Assert.False(string.IsNullOrWhiteSpace(chinese), key);
+            Assert.False(string.IsNullOrWhiteSpace(english), key);
+            Assert.Equal(Parameters(chinese), Parameters(english));
+        }
+
+        static string[] Parameters(string value) => System.Text.RegularExpressions.Regex.Matches(value, @"\{\d+")
+            .Select(match => match.Value).Order(StringComparer.Ordinal).ToArray();
+    }
+
+    /// <summary>自选下载位置只清理确认时识别出的产物，保留普通文件、同名前缀目录和确认后替换的压缩包。</summary>
+    [Fact]
+    public async Task PluginCleanupPreservesUnrelatedAndReplacedFiles()
+    {
+        var path = NewArchiveFixture();
+        var output = System.IO.Directory.CreateDirectory(System.IO.Path.Combine(path, "Snet.Fixture")).FullName;
+        var unrelated = System.IO.Directory.CreateDirectory(System.IO.Path.Combine(path, "Snet.Documents")).FullName;
+        var document = System.IO.Path.Combine(unrelated, "notes.txt");
+        System.IO.File.WriteAllText(document, "keep");
+        foreach (var ext in new[] { ".dll", ".deps.json" })
+            System.IO.File.WriteAllText(System.IO.Path.Combine(output, "Snet.Fixture.Runtime" + ext), "sample");
+        var zip = output + ".zip";
+        await PluginArchive.CreateAsync(output, zip, TestContext.Current.CancellationToken);
+        var flags = BindingFlags.NonPublic | BindingFlags.Static;
+        var find = typeof(PluginBrowseModel).GetMethod("FindDownloads", flags)!
+            .CreateDelegate<Func<string, CancellationToken, System.IO.FileSystemInfo[]>>();
+        var clear = typeof(PluginBrowseModel).GetMethod("DeleteDownloads", flags)!
+            .CreateDelegate<Action<System.IO.FileSystemInfo[], CancellationToken>>();
+        var items = find(path, TestContext.Current.CancellationToken);
+        Assert.Equal(2, items.Length);
+        Assert.Throws<OperationCanceledException>(() => clear(items, new CancellationToken(true)));
+        Assert.True(System.IO.Directory.Exists(output));
+        System.IO.File.WriteAllText(zip, "replacement");
+        clear(items, TestContext.Current.CancellationToken);
+        Assert.False(System.IO.Directory.Exists(output));
+        Assert.Equal("replacement", System.IO.File.ReadAllText(zip));
+        Assert.Equal("keep", System.IO.File.ReadAllText(document));
+    }
+
     /// <summary>中文和 Emoji 截断保留完整 Unicode 标量，包含省略号的结果不超出 UTF-8 预算。</summary>
     [Theory]
     [InlineData("😀abcde", 7, "😀...")]
@@ -40,7 +93,7 @@ public sealed class CodeQualityTests : IDisposable
         {
             try { await Task.Delay(Timeout.Infinite, source.Token); }
             catch (OperationCanceledException) when (source.IsCancellationRequested) { }
-        });
+        }, TestContext.Current.CancellationToken);
         Field("TokenSource").SetValue(model, source);
         Field("_dataConsumerTask").SetValue(model, consumer);
         try
@@ -48,7 +101,7 @@ public sealed class CodeQualityTests : IDisposable
             var first = model.DisposeAsync().AsTask();
             var second = model.DisposeAsync().AsTask();
             Assert.Same(first, second);
-            await first.WaitAsync(TimeSpan.FromSeconds(5));
+            await first.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
             Assert.True(source.IsCancellationRequested);
             Assert.True(consumer.IsCompletedSuccessfully);
             Assert.Null(Field("_dataConsumerTask").GetValue(model));
@@ -187,22 +240,22 @@ public sealed class CodeQualityTests : IDisposable
         IReadOnlyCollection<IAddressModel> Models() =>
             new List<IAddressModel> { new AddressModelCore { Address = "DB5.DBW0", Type = DataType.Short, Length = 1 } };
 
-        var registered = await UaForwarding.EnsureRegisteredAsync(service, plugin, daq, Models, false, devicePath: devicePath);
+        var registered = await UaForwarding.EnsureRegisteredAsync(service, plugin, daq, Models, false, TestContext.Current.CancellationToken, devicePath: devicePath);
         Assert.NotNull(registered);
         Assert.True(registered.Status, registered.Message);
         Assert.Contains("test / opc", registered.Message);
         Assert.True(UaForwarding.IsUpToDate(service, plugin.Guid, daq));
-        Assert.Null(await UaForwarding.EnsureRegisteredAsync(service, plugin, daq, Models, false));
+        Assert.Null(await UaForwarding.EnsureRegisteredAsync(service, plugin, daq, Models, false, TestContext.Current.CancellationToken));
 
-        var unregistered = await UaForwarding.UnregisterAsync(service, plugin.Guid, daq);
+        var unregistered = await UaForwarding.UnregisterAsync(service, plugin.Guid, daq, TestContext.Current.CancellationToken);
         Assert.NotNull(unregistered);
         Assert.True(unregistered.Status, unregistered.Message);
         Assert.Equal(0, daq.Closes);
         Assert.Equal(0, daq.Disposals);
         Assert.False(UaForwarding.IsUpToDate(service, plugin.Guid, daq));
-        Assert.Null(await UaForwarding.UnregisterAsync(service, plugin.Guid, daq));
+        Assert.Null(await UaForwarding.UnregisterAsync(service, plugin.Guid, daq, TestContext.Current.CancellationToken));
 
-        var again = await UaForwarding.EnsureRegisteredAsync(service, plugin, daq, Models, false, devicePath: devicePath);
+        var again = await UaForwarding.EnsureRegisteredAsync(service, plugin, daq, Models, false, TestContext.Current.CancellationToken, devicePath: devicePath);
         Assert.NotNull(again);
         Assert.True(again.Status, again.Message);
     }
@@ -219,15 +272,15 @@ public sealed class CodeQualityTests : IDisposable
         IReadOnlyCollection<IAddressModel> Models() =>
             new List<IAddressModel> { new AddressModelCore { Address = "DB5.DBW0", Type = DataType.Short, Length = 1 } };
 
-        Assert.True((await UaForwarding.EnsureRegisteredAsync(service, firstPlugin, first, Models, false))!.Status);
-        var failure = await UaForwarding.EnsureRegisteredAsync(service, secondPlugin, second, Models, false);
+        Assert.True((await UaForwarding.EnsureRegisteredAsync(service, firstPlugin, first, Models, false, TestContext.Current.CancellationToken))!.Status);
+        var failure = await UaForwarding.EnsureRegisteredAsync(service, secondPlugin, second, Models, false, TestContext.Current.CancellationToken);
 
         Assert.NotNull(failure);
         Assert.False(failure.Status);
         Assert.Equal(0, second.Closes);
         Assert.Equal(0, second.Disposals);
         Assert.True(UaForwarding.IsUpToDate(service, secondPlugin.Guid, second));
-        Assert.Null(await UaForwarding.EnsureRegisteredAsync(service, secondPlugin, second, Models, false));
+        Assert.Null(await UaForwarding.EnsureRegisteredAsync(service, secondPlugin, second, Models, false, TestContext.Current.CancellationToken));
         Assert.True(UaForwarding.IsUpToDate(service, firstPlugin.Guid, first));
     }
 
@@ -288,7 +341,7 @@ public sealed class CodeQualityTests : IDisposable
         await Task.WhenAll(Enumerable.Range(0, 8).Select(index => Task.Run(() =>
         {
             for (var count = 0; count < 1000; count++) { model.Text = index.ToString(); _ = model.Text; }
-        })));
+        }, TestContext.Current.CancellationToken)));
         Assert.NotNull(model.Text);
     }
 
@@ -382,7 +435,7 @@ public sealed class CodeQualityTests : IDisposable
         var first = manager.DisposeAsync().AsTask();
         var second = manager.DisposeAsync().AsTask();
         Assert.Same(first, second);
-        await first.WaitAsync(TimeSpan.FromSeconds(5));
+        await first.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         await Assert.ThrowsAsync<ObjectDisposedException>(() => manager.EnqueueAsync(new[]
         {
             new PluginBrowseDataGridModel { PackName = "fixture", Version = "1.0.0" }
@@ -433,13 +486,18 @@ public sealed class CodeQualityTests : IDisposable
                 var plot = new ScottPlot.WPF.WpfPlot();
                 using var chart = new Snet.Iot.Daq.chart.ChartOperate(new Snet.Iot.Daq.chart.ChartData.Basics
                 { ChartControl = plot, RefreshTime = 0 });
+                Assert.False(chart.GetStatus().Status);
                 Assert.True(chart.On().Status);
+                Assert.True(chart.GetStatus().Status);
                 var model = new Snet.Iot.Daq.chart.ChartData.DataLoggerModel { SN = "fixture", Color = "#00BFFF" };
                 Assert.True(chart.Create(model).Status);
                 Assert.Single(plot.Plot.GetPlottables());
                 Assert.True(chart.Remove(model.SN).Status);
                 Assert.Empty(plot.Plot.GetPlottables());
                 Assert.True(chart.Create(model).Status);
+                Assert.True(chart.Off().Status);
+                Assert.False(chart.GetStatus().Status);
+                Assert.True(chart.On().Status);
                 completion.SetResult();
             }
             catch (Exception ex) { completion.SetException(ex); }
@@ -447,7 +505,7 @@ public sealed class CodeQualityTests : IDisposable
         thread.SetApartmentState(ApartmentState.STA);
         thread.IsBackground = true;
         thread.Start();
-        await completion.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        await completion.Task.WaitAsync(TimeSpan.FromSeconds(15), TestContext.Current.CancellationToken);
     }
 
     /// <summary>关闭尚未连接设备的 WebApi 是空操作，不应为了关闭服务创建或重新连接插件。</summary>
@@ -473,7 +531,7 @@ public sealed class CodeQualityTests : IDisposable
     public async Task MqConnectionsAreOwnedByEachDevice()
     {
         var config = new PluginConfigModel { Name = "fixture", SN = "fixture" };
-        var cached = await MqHandler.InstanceAsync(config);
+        var cached = await MqHandler.InstanceAsync(config, TestContext.Current.CancellationToken);
         await using var first = MqHandler.CreateScoped(config);
         await using var second = MqHandler.CreateScoped(config);
         var one = DispatchProxy.Create<Snet.Model.@interface.IMq, FakeMq>();
@@ -484,7 +542,7 @@ public sealed class CodeQualityTests : IDisposable
         Assert.Equal(1, ((FakeMq)one).DisposeCount);
         Assert.Equal(0, ((FakeMq)two).DisposeCount);
         Assert.True((await second.ConsumerAsync(config.Guid, "fixture")).Status);
-        Assert.Same(cached, await MqHandler.InstanceAsync(config));
+        Assert.Same(cached, await MqHandler.InstanceAsync(config, TestContext.Current.CancellationToken));
         await cached.DisposeAsync();
     }
 
@@ -807,18 +865,18 @@ public sealed class CodeQualityTests : IDisposable
             using var db = new DbGate();
             var state = new AppStateService(db, new LoggerBuffer());
             state.ProjectDict.Add(new ProjectTreeViewModelCore { Name = "first" });
-            await state.ConfigSaveGate.WaitAsync();
+            await state.ConfigSaveGate.WaitAsync(TestContext.Current.CancellationToken);
             try
             {
                 state.NotifyEntityChanged();
                 // 模拟直接项目编辑在写门内保存，比待执行的实体更新更晚。
                 state.ProjectDict.Add(new ProjectTreeViewModelCore { Name = "second" });
                 System.IO.Directory.CreateDirectory(WebPaths.UiConfigPath);
-                await System.IO.File.WriteAllTextAsync(WebPaths.ProjectConfigPath, "manual-newer-state");
+                await System.IO.File.WriteAllTextAsync(WebPaths.ProjectConfigPath, "manual-newer-state", TestContext.Current.CancellationToken);
             }
             finally { state.ConfigSaveGate.Release(); }
             await state.FlushPendingChangesAsync();
-            var json = await System.IO.File.ReadAllTextAsync(WebPaths.ProjectConfigPath);
+            var json = await System.IO.File.ReadAllTextAsync(WebPaths.ProjectConfigPath, TestContext.Current.CancellationToken);
             Assert.Contains("first", json);
             Assert.Contains("second", json);
         }
@@ -843,10 +901,10 @@ public sealed class CodeQualityTests : IDisposable
     public async Task MonitorSamplerStartAndDisposalAreSerialized()
     {
         var sampler = new MonitorSampler();
-        await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(sampler.Start)));
+        await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(sampler.Start, TestContext.Current.CancellationToken)));
         var task = sampler.DisposeAsync().AsTask();
         Assert.Same(task, sampler.DisposeAsync().AsTask());
-        await task.WaitAsync(TimeSpan.FromSeconds(5));
+        await task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         Assert.Throws<ObjectDisposedException>(sampler.Start);
     }
 
@@ -861,7 +919,7 @@ public sealed class CodeQualityTests : IDisposable
         var zipPath = System.IO.Path.Combine(root, "fixture.zip");
         CreateArchive(zipPath, entryName);
         var destination = System.IO.Path.Combine(root, "extract");
-        await Assert.ThrowsAsync<System.IO.InvalidDataException>(() => PluginArchive.ExtractAsync(zipPath, destination));
+        await Assert.ThrowsAsync<System.IO.InvalidDataException>(() => PluginArchive.ExtractAsync(zipPath, destination, TestContext.Current.CancellationToken));
         Assert.False(System.IO.Directory.Exists(destination));
         Assert.False(System.IO.File.Exists(System.IO.Path.Combine(root, "outside.txt")));
     }
@@ -874,8 +932,8 @@ public sealed class CodeQualityTests : IDisposable
         var zipPath = System.IO.Path.Combine(root, "fixture.zip");
         CreateArchive(zipPath, "sub/中文.txt");
         var destination = System.IO.Path.Combine(root, "extract");
-        await PluginArchive.ExtractAsync(zipPath, destination);
-        Assert.Equal("fixture", await System.IO.File.ReadAllTextAsync(System.IO.Path.Combine(destination, "sub", "中文.txt")));
+        await PluginArchive.ExtractAsync(zipPath, destination, TestContext.Current.CancellationToken);
+        Assert.Equal("fixture", await System.IO.File.ReadAllTextAsync(System.IO.Path.Combine(destination, "sub", "中文.txt"), TestContext.Current.CancellationToken));
         using var source = new CancellationTokenSource();
         source.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => PluginArchive.ExtractAsync(zipPath, destination + "-cancelled", source.Token));
@@ -891,13 +949,13 @@ public sealed class CodeQualityTests : IDisposable
         var root = NewArchiveFixture();
         var zipPath = System.IO.Path.Combine(root, "fixture.zip");
         CreateArchive(zipPath, "fixture.txt");
-        var bytes = await System.IO.File.ReadAllBytesAsync(zipPath);
+        var bytes = await System.IO.File.ReadAllBytesAsync(zipPath, TestContext.Current.CancellationToken);
         var central = Enumerable.Range(0, bytes.Length - 4).First(i => bytes[i] == 0x50 && bytes[i + 1] == 0x4B && bytes[i + 2] == 1 && bytes[i + 3] == 2);
         if (link) System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(central + 38), unchecked((int)0xA0000000));
         else System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(central + 24), (uint)PluginArchive.MaxExtractBytes + 1);
-        await System.IO.File.WriteAllBytesAsync(zipPath, bytes);
+        await System.IO.File.WriteAllBytesAsync(zipPath, bytes, TestContext.Current.CancellationToken);
         var destination = System.IO.Path.Combine(root, "extract");
-        await Assert.ThrowsAsync<System.IO.InvalidDataException>(() => PluginArchive.ExtractAsync(zipPath, destination));
+        await Assert.ThrowsAsync<System.IO.InvalidDataException>(() => PluginArchive.ExtractAsync(zipPath, destination, TestContext.Current.CancellationToken));
         Assert.False(System.IO.Directory.Exists(destination));
     }
 
@@ -932,7 +990,7 @@ public sealed class CodeQualityTests : IDisposable
             handler.Dispose();
             var listener = (Task)typeof(Snet.Iot.Daq.handler.SingleInstanceHandler).GetField("_listenerTask", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(handler)!;
             Assert.True(listener.IsCompletedSuccessfully);
-        }).WaitAsync(TimeSpan.FromSeconds(8));
+        }, TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(8), TestContext.Current.CancellationToken);
     }
 
     /// <summary>默认浏览处理器拥有可释放的非空身份；不发起网络请求，重复同步及异步释放均不抛出空键异常。</summary>
@@ -959,7 +1017,7 @@ public sealed class CodeQualityTests : IDisposable
             if (job.Status == "排队") manager.StopAll();
         };
         var id = await manager.EnqueueAsync(new[] { new PluginBrowseDataGridModel { PackName = "fixture-not-downloaded", Version = "1.0.0" } });
-        await manager.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(15));
+        await manager.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(15), TestContext.Current.CancellationToken);
         Assert.Equal("已取消", Assert.Single(manager.Jobs).Status);
         Assert.True(notifications >= 2);
         Assert.Equal(id, Assert.Single(manager.Jobs).Id);
@@ -1005,12 +1063,12 @@ public sealed class CodeQualityTests : IDisposable
         using var source = new CancellationTokenSource();
         source.Cancel();
         var jobs = Enumerable.Range(0, 12).Select(_ => handler.DownloadAsync("fixture-never-published", false, source.Token)).ToArray();
-        await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(handler.Stop)));
+        await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(handler.Stop, TestContext.Current.CancellationToken)));
         var first = handler.DisposeAsync().AsTask();
         Assert.Same(first, handler.DisposeAsync().AsTask());
-        await first.WaitAsync(TimeSpan.FromSeconds(5));
+        await first.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         Assert.All(jobs, job => Assert.False(job.Result));
-        await Assert.ThrowsAsync<ObjectDisposedException>(() => handler.DownloadAsync("fixture", false));
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => handler.DownloadAsync("fixture", false, TestContext.Current.CancellationToken));
     }
 
     /// <summary>SQL 查询保留关键词与排序，只返回当前页；极端页码定位最后一页，空搜索清空结果。</summary>
@@ -1047,12 +1105,12 @@ public sealed class CodeQualityTests : IDisposable
             System.IO.Directory.CreateDirectory(directory);
             var path = System.IO.Path.Combine(directory, "fixture.log");
             await System.IO.File.WriteAllTextAsync(path, "2026-10-02 12:00:00.000 | INF | " + new string('x', 100_000)
-                + "\n2026-10-02 12:00:01.000 | INF | after-long-line\n");
-            var lines = await OperateLogReader.GetLinesAsync("2026-10-02", "fixture");
+                + "\n2026-10-02 12:00:01.000 | INF | after-long-line\n", TestContext.Current.CancellationToken);
+            var lines = await OperateLogReader.GetLinesAsync("2026-10-02", "fixture", TestContext.Current.CancellationToken);
             Assert.Equal(2, lines.Count);
             Assert.True(lines[0].Length <= 16384);
             Assert.Contains("after-long-line", lines[1]);
-            Assert.Empty(await OperateLogReader.GetLinesAsync("..", "fixture"));
+            Assert.Empty(await OperateLogReader.GetLinesAsync("..", "fixture", TestContext.Current.CancellationToken));
             using var source = new CancellationTokenSource();
             source.Cancel();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => OperateLogReader.GetLinesAsync("2026-10-02", "fixture", source.Token));
@@ -1131,23 +1189,23 @@ public sealed class CodeQualityTests : IDisposable
             var directory = System.IO.Path.Combine(root, "source");
             System.IO.Directory.CreateDirectory(System.IO.Path.Combine(directory, "empty"));
             var zip = System.IO.Path.Combine(root, "source.zip");
-            await System.IO.File.WriteAllTextAsync(zip, "previous-valid-output");
+            await System.IO.File.WriteAllTextAsync(zip, "previous-valid-output", TestContext.Current.CancellationToken);
             var bytes = new byte[8 * 1024 * 1024];
             new Random(42).NextBytes(bytes);
-            await System.IO.File.WriteAllBytesAsync(System.IO.Path.Combine(directory, "fixture.bin"), bytes);
+            await System.IO.File.WriteAllBytesAsync(System.IO.Path.Combine(directory, "fixture.bin"), bytes, TestContext.Current.CancellationToken);
             using (var source = new CancellationTokenSource())
             {
                 source.CancelAfter(TimeSpan.FromMilliseconds(5));
                 await Assert.ThrowsAnyAsync<OperationCanceledException>(() => PluginArchive.CreateAsync(directory, zip, source.Token));
             }
-            Assert.Equal("previous-valid-output", await System.IO.File.ReadAllTextAsync(zip));
+            Assert.Equal("previous-valid-output", await System.IO.File.ReadAllTextAsync(zip, TestContext.Current.CancellationToken));
             Assert.Empty(System.IO.Directory.EnumerateFiles(root, "*.tmp-*"));
-            await PluginArchive.CreateAsync(directory, zip);
+            await PluginArchive.CreateAsync(directory, zip, TestContext.Current.CancellationToken);
             using var archive = System.IO.Compression.ZipFile.OpenRead(zip);
             Assert.NotNull(archive.GetEntry("empty/"));
             using var input = archive.GetEntry("fixture.bin")!.Open();
             using var contents = new System.IO.MemoryStream();
-            await input.CopyToAsync(contents);
+            await input.CopyToAsync(contents, TestContext.Current.CancellationToken);
             Assert.Equal(bytes, contents.ToArray());
         }
         finally { System.IO.Directory.Delete(root, true); }
@@ -1165,7 +1223,7 @@ public sealed class CodeQualityTests : IDisposable
         Assert.Equal(1, notified);
         var first = service.DisposeAsync().AsTask();
         Assert.Same(first, service.DisposeAsync().AsTask());
-        await first.WaitAsync(TimeSpan.FromSeconds(3));
+        await first.WaitAsync(TimeSpan.FromSeconds(3), TestContext.Current.CancellationToken);
         Assert.Empty(service.Items);
         Assert.Throws<ObjectDisposedException>(() => service.Show("after disposal"));
     }
@@ -1176,10 +1234,10 @@ public sealed class CodeQualityTests : IDisposable
     {
         var root = NewArchiveFixture();
         var marker = System.IO.Path.Combine(root, "installed-marker.txt");
-        await System.IO.File.WriteAllTextAsync(marker, "existing-installed-plugin");
+        await System.IO.File.WriteAllTextAsync(marker, "existing-installed-plugin", TestContext.Current.CancellationToken);
         await using var handler = new PluginDownloadHandler(root);
-        Assert.False(await handler.DownloadAsync(".", false));
-        Assert.Equal("existing-installed-plugin", await System.IO.File.ReadAllTextAsync(marker));
+        Assert.False(await handler.DownloadAsync(".", false, TestContext.Current.CancellationToken));
+        Assert.Equal("existing-installed-plugin", await System.IO.File.ReadAllTextAsync(marker, TestContext.Current.CancellationToken));
     }
 
     /// <summary>仅删除本测试创建的 GUID 临时目录；所有异步工作已由测试等待完成。</summary>

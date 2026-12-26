@@ -38,13 +38,14 @@
             <button class="btn btn-sm" @onclick="() => OpenGraph(null)"><i class="bi bi-diagram-3"></i>@T("通信图谱")</button>
             @if (_isAdmin)
             {
-                <button class="btn btn-sm" @onclick="RefreshAsync"><i class="bi bi-arrow-clockwise"></i>@T("刷新")</button>
+                <button class="btn btn-sm" disabled="@_refreshing" @onclick="RefreshAsync"><i class="bi bi-arrow-clockwise"></i>@T("刷新")</button>
             }
         </div>
     </div>
 
-    <div class="device-wall">
-        @if (!RuntimeManager.Runtimes.Any())
+    <div class="device-wall" @ref="_deviceWall">
+        @{ var devices = RuntimeManager.Runtimes; }
+        @if (!devices.Any())
         {
             <div class="empty">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
@@ -56,7 +57,7 @@
         }
         else
         {
-            @foreach (var rt in RuntimeManager.Runtimes)
+            @foreach (var rt in devices)
             {
                 // 设备卡结构对齐 WPF ConsoleDevice.xaml：头=名称 / 采集操作行+分隔线 / 信息六行 / 底部=LED+操作菜单
                 <div @key="rt" class="device-card card">
@@ -254,36 +255,62 @@
     /// <summary>重新读取最新拓扑，选中的设备移除时共用视图自动返回总览。</summary>
     private void OnRuntimesChanged() => InvokeAsync(StateHasChanged);
 
-    private void OnRuntimeStateChanged(DeviceRuntime rt) => InvokeAsync(StateHasChanged);
-    private void OnSample(MonitorSampler.MonitorSample sample)
+    /// <summary>设备状态和日志通知共用一个渲染窗口，大量设备同时上报也只刷新一次设备墙。</summary>
+    private void OnRuntimeStateChanged(DeviceRuntime rt) => ScheduleRender();
+
+    /// <summary>监控采样来自后台线程，统一在当前电路更新显示数据。</summary>
+    private void OnSample(MonitorSampler.MonitorSample sample) => InvokeAsync(() =>
     {
+        if (_disposed) return;
         _cpu = sample.Cpu;
         _ramMb = sample.RamPercent;
         _totalRamMb = sample.TotalRamMb;
-        InvokeAsync(StateHasChanged);
-    }
-    private int _logRenderPending;
-    private bool _disposed;
+        StateHasChanged();
+    });
+
+    /// <summary>分别记录渲染请求和日志变化，单纯的设备更新无需复制日志缓冲区。</summary>
+    private int _renderPending;
+    private int _logChanged;
+    private volatile bool _disposed;
+    private bool _refreshing;
+
+    /// <summary>先标记日志，再尝试预约渲染，防止合并期间遗漏最新日志。</summary>
     private void OnLogChanged()
     {
-        // 高频日志合并渲染：200ms 窗口内多次推送只渲染一次，避免逐条全量快照的 O(n²) 开销
-        if (Interlocked.Exchange(ref _logRenderPending, 1) != 0) return;
+        Interlocked.Exchange(ref _logChanged, 1);
+        ScheduleRender();
+    }
+
+    /// <summary>跨设备合并后台通知，每 200 毫秒最多安排一次渲染，页面关闭后不再读取快照。</summary>
+    private void ScheduleRender()
+    {
+        if (_disposed || Interlocked.Exchange(ref _renderPending, 1) != 0) return;
         InvokeAsync(async () =>
         {
             await Task.Delay(200);
-            Interlocked.Exchange(ref _logRenderPending, 0);
+            Interlocked.Exchange(ref _renderPending, 0);
             if (_disposed) return;
-            _logLines = LogBuffer.Snapshot();
+            if (Interlocked.Exchange(ref _logChanged, 0) != 0)
+                _logLines = LogBuffer.Snapshot();
             StateHasChanged();
         });
     }
 
-    private Task RefreshAsync()
+    /// <summary>避免连续点击重复排队，只有本轮项目同步结束后才提示实际加载数量。</summary>
+    private async Task RefreshAsync()
     {
-        RuntimeManager.SyncFromProjects(AppState);
-        // 对齐 DAQ ConsoleModel.RefreshAsync：刷新后提示已加载设备数量
-        Toast.Info(string.Format(T("{0} 台设备已加载"), RuntimeManager.Count));
-        return Task.CompletedTask;
+        if (_refreshing) return;
+        _refreshing = true;
+        try
+        {
+            await RuntimeManager.SyncFromProjectsAsync(AppState);
+            if (!_disposed) Toast.Info(string.Format(T("{0} 台设备已加载"), RuntimeManager.Count));
+        }
+        catch (Exception ex)
+        {
+            if (!_disposed) Toast.Error(T("操作失败") + ": " + ex.Message);
+        }
+        finally { _refreshing = false; }
     }
 
     private async Task CollectAsync(DeviceRuntime rt)
@@ -309,6 +336,19 @@
 
     // ================= 设备卡操作菜单（对齐 WPF ConsoleDevice.xaml Row2 的 ⋯ 菜单） =================
     private string? _moreOpen;
+    private ElementReference _deviceWall;
+    private bool _positionMenu;
+
+    /// <summary>只在菜单刚打开时按视口定位，避免最后一行被设备墙裁切及每次状态刷新调用 JS。</summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        await base.OnAfterRenderAsync(firstRender);
+        if (!_positionMenu || _moreOpen is null) return;
+        _positionMenu = false;
+        try { await JS.InvokeVoidAsync("snet.deviceMenu.place", _deviceWall); }
+        catch (JSDisconnectedException) { }
+    }
+
     /// <summary>该组件监听的唯一身份，防止延迟释放误删其他页面的监听。</summary>
     private readonly string _outsideClickOwner = Guid.NewGuid().ToString("N");
     private DotNetObjectReference<ConsolePage>? _jsRef;
@@ -319,16 +359,9 @@
         MenuCoordinator.CloseAllOthers(CloseMenu);
         var open = _moreOpen != rt.Guid;
         _moreOpen = open ? rt.Guid : null;
+        _positionMenu = open;
         // 展开后注册「区域外点击收起」；收起时注销
-        if (open)
-        {
-            _jsRef ??= DotNetObjectReference.Create(this);
-            await JS.InvokeVoidAsync("snet.outsideClick.register", _jsRef, _outsideClickOwner);
-        }
-        else
-        {
-            await JS.InvokeVoidAsync("snet.outsideClick.unregister", _outsideClickOwner);
-        }
+        await OutsideClickHelper.SetOpenAsync(JS, this, ref _jsRef, _outsideClickOwner, open);
     }
 
     [JSInvokable]

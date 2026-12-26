@@ -115,15 +115,7 @@
         _openAction = null;
         if (open) _openAction = node;
         // 展开后注册「区域外点击收起」；收起时注销（移出不关闭）
-        if (open)
-        {
-            _jsRef ??= DotNetObjectReference.Create(this);
-            await JS.InvokeVoidAsync("snet.outsideClick.register", _jsRef, _outsideClickOwner);
-        }
-        else
-        {
-            await JS.InvokeVoidAsync("snet.outsideClick.unregister", _outsideClickOwner);
-        }
+        await OutsideClickHelper.SetOpenAsync(JS, this, ref _jsRef, _outsideClickOwner, open);
     }
 
     [JSInvokable]

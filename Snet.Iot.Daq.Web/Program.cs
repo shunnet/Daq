@@ -168,9 +168,8 @@ app.MapPost("/login", async (HttpContext ctx, IFormCollection form, AuthService 
             return Results.Redirect("/login?mode=change&error=PasswordMismatch");
         if (string.IsNullOrEmpty(newPassword) || newPassword.Length < 6)
             return Results.Redirect("/login?mode=change&error=PasswordTooShort");
-        // 改密表单无 username 字段时取当前登录用户（强制改密会话已带 Cookie），不能默认 admin（普通用户会永远改密失败）
-        if (string.IsNullOrEmpty(username))
-            username = ctx.User.Identity?.Name ?? "";
+        // 改密只使用当前会话身份，不接受表单指定的其他用户。
+        if (string.IsNullOrWhiteSpace(username)) return Results.Redirect("/login");
         var (ok, err) = await auth.ChangePasswordAsync(username, password, newPassword);
         if (!ok) return Results.Redirect($"/login?mode=change&error={err}");
         var changedUser = auth.FindUser(username);

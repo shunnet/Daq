@@ -123,7 +123,7 @@ namespace Snet.Iot.Daq.Core.data
         [Description("父级节点")]
         [System.Text.Json.Serialization.JsonIgnore]
         [Newtonsoft.Json.JsonIgnore]
-        public IProjectDetailsTreeViewModel Parent
+        public IProjectDetailsTreeViewModel? Parent
         {
             get => GetProperty(() => Parent);
             set => SetProperty(() => Parent, value);
@@ -134,7 +134,7 @@ namespace Snet.Iot.Daq.Core.data
         /// </summary>
         [Description("唯一标识")]
         [Browsable(false)]
-        public string Guid { get; set; }
+        public string Guid { get; set; } = string.Empty;
 
         /// <summary>
         /// 地址详情

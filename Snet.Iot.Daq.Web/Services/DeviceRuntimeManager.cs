@@ -48,13 +48,26 @@ public class DeviceRuntimeManager : IAsyncDisposable
     #endregion
 
     #region 同步与生命周期
-    /// <summary>按项目树同步设备集合（新增/移除），不自动启停。项目树快照与结构修改共用一把锁。</summary>
-    public void SyncFromProjects(AppStateService appState)
+    /// <summary>后台配置变更只需排队；无人等待时也要及时记录本轮同步失败。</summary>
+    /// <param name="appState">本轮同步读取的项目配置。</param>
+    public void SyncFromProjects(AppStateService appState) => _ = ObserveSyncAsync(appState);
+
+    /// <summary>非等待式通知也必须观察任务结果，避免静默丢失最后一次同步错误。</summary>
+    private async Task ObserveSyncAsync(AppStateService appState)
+    {
+        try { await SyncFromProjectsAsync(appState).ConfigureAwait(false); }
+        catch (Exception ex) { _logger.Push($"[Error] 设备同步失败: {ex.Message}"); }
+    }
+
+    /// <summary>按提交顺序同步设备；宿主启动和手动刷新等待本轮完成后再显示数量。</summary>
+    /// <param name="appState">本轮同步读取的项目配置。</param>
+    /// <returns>本轮设备更新和失效设备释放均完成后结束的任务。</returns>
+    public Task SyncFromProjectsAsync(AppStateService appState)
     {
         lock (_syncLock)
         {
-            if (_disposed) return;
-            _pendingSync = SynchronizeAfterAsync(_pendingSync, appState);
+            if (_disposed) return Task.CompletedTask;
+            return _pendingSync = SynchronizeAfterAsync(_pendingSync, appState);
         }
     }
 
@@ -64,15 +77,8 @@ public class DeviceRuntimeManager : IAsyncDisposable
         AppStateService appState)
     {
         // 不在创建任务的短同步锁内执行设备初始化或外部回调。
-        await Task.Yield();
-        try
-        {
-            await previous.ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            _logger.Push($"[Error] 上一次设备同步失败: {ex.Message}");
-        }
+        // 独立于调用页面的渲染上下文。上一轮失败已由其调用方处理，不阻断后续修复配置。
+        await previous.ConfigureAwait(ConfigureAwaitOptions.ForceYielding | ConfigureAwaitOptions.SuppressThrowing);
 
         // 排队任务开始时再读取最新树，避免并发提交将已经删除的设备重新加入。
         List<IProjectTreeViewModel> devices;
@@ -82,6 +88,8 @@ public class DeviceRuntimeManager : IAsyncDisposable
             devices = appState.ProjectDict.GetAllDeviceNodes();
             duplicatePaths = ProjectHandlerCore.GetDuplicateDevicePaths(devices);
         }
+        // 每轮只读一次插件清单，文件读取与反序列化均在项目树锁之外完成。
+        IReadOnlyDictionary<string, string>? versions = null;
         var valid = new HashSet<string>(StringComparer.Ordinal);
         foreach (var device in devices)
         {
@@ -95,7 +103,8 @@ public class DeviceRuntimeManager : IAsyncDisposable
                     rt => RuntimeStateChanged?.Invoke(rt), _localization, appState.ProjectTreeLock);
                 _runtimes[device.DaqDetails.Guid] = runtime;
             }
-            await ApplySettingsAsync(runtime, device, duplicatePaths).ConfigureAwait(false);
+            versions ??= LoadPluginVersions();
+            await ApplySettingsAsync(runtime, device, duplicatePaths, versions).ConfigureAwait(false);
         }
 
         foreach (var guid in _runtimes.Keys.Where(guid => !valid.Contains(guid)))
@@ -107,9 +116,10 @@ public class DeviceRuntimeManager : IAsyncDisposable
     }
 
     /// <summary>应用设备配置及全局路径冲突状态；单设备失败时继续同步其他设备。</summary>
-    private async Task ApplySettingsAsync(DeviceRuntime runtime, IProjectTreeViewModel device, IReadOnlySet<string> duplicatePaths)
+    private async Task ApplySettingsAsync(DeviceRuntime runtime, IProjectTreeViewModel device,
+        IReadOnlySet<string> duplicatePaths, IReadOnlyDictionary<string, string> versions)
     {
-        try { await runtime.ApplySettingsAsync(device, duplicatePaths); }
+        try { await runtime.ApplySettingsAsync(device, duplicatePaths, versions).ConfigureAwait(false); }
         catch (Exception ex) { _logger.Push($"[Error] 设备配置更新失败 {runtime.DeviceName}: {ex.Message}"); }
     }
 
@@ -131,7 +141,7 @@ public class DeviceRuntimeManager : IAsyncDisposable
     {
         var stopped = new List<DeviceRuntime>();
         if (string.IsNullOrWhiteSpace(packageName)) return stopped;
-        var names = LoadPluginList().Where(plugin => plugin.Type == type
+        var names = PluginCatalog.Load(forUpdate: true).Where(plugin => plugin.Type == type
             && !string.IsNullOrWhiteSpace(plugin.PluginDetails?.Path)
             && Path.GetFileName(Path.TrimEndingDirectorySeparator(plugin.PluginDetails!.Path))
                 .Equals(packageName, StringComparison.OrdinalIgnoreCase))
@@ -148,18 +158,14 @@ public class DeviceRuntimeManager : IAsyncDisposable
         return stopped;
     }
 
-    /// <summary>从 PluginList.json 读取插件清单（类名 → 包目录名 映射数据源）</summary>
-    private static List<PluginListModel> LoadPluginList()
+    /// <summary>按采集插件类名建立版本索引，重复名称取第一项，避免同名 MQ 插件覆盖采集版本。</summary>
+    internal static IReadOnlyDictionary<string, string> LoadPluginVersions()
     {
-        if (!File.Exists(WebPaths.PluginListConfigPath)) return new();
-        try
-        {
-            return PluginHandlerCore.GetPluginUIConfig<System.Collections.ObjectModel.ObservableCollection<PluginListModel>>(WebPaths.PluginListConfigPath)?.ToList() ?? new();
-        }
-        catch
-        {
-            return new();
-        }
+        var versions = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var plugin in PluginCatalog.Load())
+            if (plugin.Type == Snet.Model.@enum.PluginType.Daq && !string.IsNullOrWhiteSpace(plugin.Name))
+                versions.TryAdd(plugin.Name, plugin.Version ?? "-");
+        return versions;
     }
 
     /// <summary>等待配置同步完成并依次停止全部设备。</summary>

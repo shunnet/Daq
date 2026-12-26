@@ -63,25 +63,20 @@
                             </button>
                         </span>
                     </div>
-                    @if (_selectedDevice.Details is null || _selectedDevice.Details.Count == 0)
+                    var detailPageItems = ReadDetailPage(_selectedDevice, out var detailCount);
+                    @if (detailCount == 0)
                     {
                         <Empty Text="@T("暂无采集地址，点击「添加采集地址」从地址库选择")" />
                     }
                     else
                     {
-                        // 地址超过 50 条分页（树区域内部滚动，不挤出 app-main）
-                        List<IProjectDetailsTreeViewModel> details;
-                        lock (AppState.ProjectTreeLock)
-                            details = _selectedDevice.Details.ToList();
-                        var detailTotalPages = Math.Max(1, (int)Math.Ceiling(details.Count / 50.0));
-                        var detailPageItems = details.Skip((_detailPage - 1) * 50).Take(50).ToList();
                         <div class="detail-tree-scroll">
                             <ProjectDetailTree Nodes="@detailPageItems" OnNodeClick="@OnDetailNodeClick" ActionsTemplate="@DetailActions" />
                         </div>
-                        @if (details.Count > 50)
+                        @if (detailCount > 50)
                         {
-                            <PageBar Total="@details.Count" PageIndex="@_detailPage" PageSize="50"
-                                     OnPageChange="@(p => { _detailPage = p; return Task.CompletedTask; })" />
+                            <PageBar Total="@detailCount" PageIndex="@_detailPage" PageSize="@_detailPageSize"
+                                     OnPageChange="@(p => _detailPage = p)" OnSizeChange="@ChangeDetailPageSize" />
                         }
                     }
                 }
@@ -386,6 +381,32 @@
     private IProjectTreeViewModel? _selectedDevice;
     /// <summary>详情树地址分页（超过 50 条分页）</summary>
     private int _detailPage = 1;
+    /// <summary>详情树每页地址数，切换设备时保留当前页面的选择。</summary>
+    private int _detailPageSize = 50;
+
+    /// <summary>每页数量改变时回到第一页，避免页码指向已不存在的记录。</summary>
+    private void ChangeDetailPageSize(int size)
+    {
+        _detailPageSize = size;
+        _detailPage = 1;
+    }
+
+    /// <summary>在一次项目锁内读取总数和当前页；其他用户删除末页的地址后自动回退至最后一页。</summary>
+    /// <param name="device">当前选中的设备。</param>
+    /// <param name="total">本次读取时的地址总数。</param>
+    /// <returns>当前页的独立快照，渲染期间无需持有项目锁。</returns>
+    private List<IProjectDetailsTreeViewModel> ReadDetailPage(IProjectTreeViewModel device, out int total)
+    {
+        lock (AppState.ProjectTreeLock)
+        {
+            var details = device.Details;
+            total = details?.Count ?? 0;
+            _detailPage = Math.Clamp(_detailPage, 1, Math.Max(1, (int)Math.Ceiling((double)total / _detailPageSize)));
+            return details?.Skip((_detailPage - 1) * _detailPageSize).Take(_detailPageSize).ToList() ?? [];
+        }
+    }
+
+
     private List<PluginConfigModel> _deviceCandidates = new();
     private string _selectedDeviceConfig = "";
     private List<IAddressModel> _addressCandidates = new();
@@ -408,15 +429,7 @@
     {
         MenuCoordinator.CloseAllOthers(CloseMenu);
         _detailActionsOpen = !_detailActionsOpen;
-        if (_detailActionsOpen)
-        {
-            _jsRef ??= DotNetObjectReference.Create(this);
-            await JS.InvokeVoidAsync("snet.outsideClick.register", _jsRef, _outsideClickOwner);
-        }
-        else
-        {
-            await JS.InvokeVoidAsync("snet.outsideClick.unregister", _outsideClickOwner);
-        }
+        await OutsideClickHelper.SetOpenAsync(JS, this, ref _jsRef, _outsideClickOwner, _detailActionsOpen);
     }
 
     [JSInvokable]
@@ -458,7 +471,6 @@
             if (_selectedDevice?.DaqDetails is { } previous)
             {
                 _selectedDevice = AppState.ProjectDict.FindByDaqGuid(previous);
-                _detailPage = Math.Clamp(_detailPage, 1, Math.Max(1, ((_selectedDevice?.Details.Count ?? 0) + 49) / 50));
             }
             // 项目结构被其他电路修改后，编辑命令可能仍指向已移除的节点。
             if (kind is AppStateService.ChangeKind.Project or AppStateService.ChangeKind.Reload)
@@ -618,7 +630,11 @@
         }
     }
 
-    private async Task TriggerProjectImport() => await JS.InvokeVoidAsync("snet.clickFileInput");
+    private async Task TriggerProjectImport()
+    {
+        try { await JS.InvokeVoidAsync("snet.clickFileInput"); }
+        catch (JSDisconnectedException) { }
+    }
 
     /// <summary>导入项目树（对齐 WPF ImportProjectAsync：解析 → 初始化父子/回灌 → 清空重填 → 立即保存）</summary>
     private async Task OnImportProjectAsync(InputFileChangeEventArgs e)

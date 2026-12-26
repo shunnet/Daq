@@ -130,23 +130,14 @@ namespace Snet.Iot.Daq.Core.handler
                 {
                     IDaq? newOperate = await basics.CreateNewObjectAsync<IDaq>();
                     if (newOperate is null)
-                        return (default!, OperateResult.CreateFailureResult("插件尚未加载".GetLanguageValue(Core.LanguageOperate)));
+                        return (default!, OperateResult.CreateFailureResult("插件尚未加载".GetLanguageValue(Core.LanguageOperate) ?? "插件尚未加载"));
                     if (Volatile.Read(ref disposed) != 0)
                     {
                         await newOperate.DisposeAsync();
                         throw new ObjectDisposedException(GetType().Name);
                     }
-                    operate = icoDaq.GetOrAdd(guid, newOperate!);
-                    // 若竞态导致当前实例未被采用，释放多余实例
-                    if (!ReferenceEquals(operate, newOperate) && newOperate != null)
-                    {
-                        await newOperate.DisposeAsync();
-                    }
-                }
-
-                if (operate == null)
-                {
-                    return (default, OperateResult.CreateFailureResult("插件尚未加载".GetLanguageValue(Core.LanguageOperate)));
+                    // 创建和清理共用 _openGate；持有期间只有当前调用可以写入连接缓存。
+                    icoDaq[guid] = operate = newOperate;
                 }
 
                 // 驱动可能在首次检查时已连接。事件绑定随实例建立，不依赖连接状态；
@@ -359,7 +350,8 @@ namespace Snet.Iot.Daq.Core.handler
             if (autoPack != null)
             {
                 string[] keys = PackerHandler.GetSupportAutoPackDeviceTypes();
-                string? key = keys.FirstOrDefault(k => open.operate.GetBasicsArgs().ToJson().Contains(k));
+                string arguments = open.operate.GetBasicsArgs().ToJson();
+                string? key = keys.FirstOrDefault(k => arguments.Contains(k, StringComparison.Ordinal));
                 if (!string.IsNullOrWhiteSpace(key))   //支持组包
                 {
                     OperateResult result = await open.operate.PackerAsync(add, key, autoPack.MaxByteLength, autoPack.Format);
@@ -368,16 +360,17 @@ namespace Snet.Iot.Daq.Core.handler
                         Address? addPack = result.GetSource<Address>();
                         if (addPack != null)
                         {
-                            // 缓存组包结果，供取消订阅匹配
-                            _packedAdd[guid] = addPack;
-                            return await open.operate.SubscribeAsync(addPack);
+                            // 只有订阅成功才能替换上次有效的组包记录；失败时仍需能取消原订阅。
+                            var subscription = await open.operate.SubscribeAsync(addPack);
+                            if (subscription.Status) _packedAdd[guid] = addPack;
+                            return subscription;
                         }
-                        return OperateResult.CreateFailureResult("组包结果为空".GetLanguageValue(Core.LanguageOperate));
+                        return OperateResult.CreateFailureResult("组包结果为空".GetLanguageValue(Core.LanguageOperate) ?? "组包结果为空");
                     }
                     // 组包失败：返回明确错误（不静默降级为未组包订阅）
                     return OperateResult.CreateFailureResult("地址自动组包失败：".GetLanguageValue(Core.LanguageOperate) + result.Message);
                 }
-                return OperateResult.CreateFailureResult("此驱动目前不支持地址自动组包".GetLanguageValue(Core.LanguageOperate));
+                return OperateResult.CreateFailureResult("此驱动目前不支持地址自动组包".GetLanguageValue(Core.LanguageOperate) ?? "此驱动目前不支持地址自动组包");
             }
             // 批量订阅地址（未组包）
             return await open.operate.SubscribeAsync(add);
@@ -391,10 +384,7 @@ namespace Snet.Iot.Daq.Core.handler
         /// <returns>操作结果，包含取消订阅成功/失败状态</returns>
         public async Task<OperateResult> UnSubscribeAsync(string guid, IAddressModel address)
         {
-            // 取消订阅仅操作已有驱动；停机流程不能为了取消订阅重新创建或连接设备。
-            return icoDaq.TryGetValue(guid, out var operate)
-                ? await operate.UnSubscribeAsync(GetUnsubscribeAddress(guid, address.AddressConvert()))
-                : OperateResult.CreateSuccessResult(string.Empty);
+            return await UnsubscribeCoreAsync(guid, () => address.AddressConvert());
         }
 
         /// <summary>
@@ -405,21 +395,25 @@ namespace Snet.Iot.Daq.Core.handler
         /// <returns>操作结果，包含批量取消订阅成功/失败状态</returns>
         public async Task<OperateResult> UnSubscribeAsync(string guid, List<IAddressModel> address)
         {
-            // 取消订阅仅操作已有驱动；停机流程不能为了取消订阅重新创建或连接设备。
-            return icoDaq.TryGetValue(guid, out var operate)
-                ? await operate.UnSubscribeAsync(GetUnsubscribeAddress(guid, address.AddressConvert()))
-                : OperateResult.CreateSuccessResult(string.Empty);
+            return await UnsubscribeCoreAsync(guid, () => address.AddressConvert());
         }
 
-        /// <summary>
-        /// 获取用于取消订阅的地址集合<br/>
-        /// 若该设备此前组包成功，使用缓存的组包结果；否则使用原始地址
-        /// </summary>
-        private Address GetUnsubscribeAddress(string guid, Address original)
+        /// <summary>仅在现有连接上取消订阅，停机时不重连；按需转换原始地址，避免组包设备再次转换所有点位。</summary>
+        /// <param name="guid">正在停止订阅的设备标识。</param>
+        /// <param name="getOriginal">未使用组包时创建原始地址集合的委托。</param>
+        /// <returns>驱动的取消结果；连接已移除时视为成功。</returns>
+        private async Task<OperateResult> UnsubscribeCoreAsync(string guid, Func<Address> getOriginal)
         {
-            if (_packedAdd.TryGetValue(guid, out var packed))
-                return packed;
-            return original;
+            if (!icoDaq.TryGetValue(guid, out var operate))
+                return OperateResult.CreateSuccessResult(string.Empty);
+
+            if (!_packedAdd.TryGetValue(guid, out var packed))
+                return await operate.UnSubscribeAsync(getOriginal());
+
+            var result = await operate.UnSubscribeAsync(packed);
+            // 仅移除本次取消的缓存，避免后续普通订阅误用旧地址，也不覆盖并发建立的新订阅。
+            if (result.Status) _packedAdd.TryRemove(new KeyValuePair<string, Address>(guid, packed));
+            return result;
         }
 
         /// <summary>

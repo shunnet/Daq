@@ -72,7 +72,16 @@ public static class PluginArchive
     /// <param name="archivePath">目标 ZIP 文件，不能位于被压缩的目录内部。</param>
     /// <param name="token">取消文件读取、压缩写入和最终提交的令牌。</param>
     /// <returns>压缩完成且目标文件替换成功的任务。</returns>
-    public static async Task CreateAsync(string sourceDirectory, string archivePath, CancellationToken token = default)
+    public static Task CreateAsync(string sourceDirectory, string archivePath, CancellationToken token = default)
+        => CreateAsync(sourceDirectory, archivePath, token, null);
+
+    /// <summary>插件下载使用独立的覆盖校验，压缩完成后、提交之前再验证已有目标，避免覆盖同名用户文件。</summary>
+    /// <param name="sourceDirectory">待压缩的独立目录。</param>
+    /// <param name="archivePath">最终 ZIP 路径。</param>
+    /// <param name="token">作业取消令牌。</param>
+    /// <param name="canReplace">现有文件的覆盖判定；为空时沿用通用压缩接口的替换规则。</param>
+    internal static async Task CreateAsync(string sourceDirectory, string archivePath, CancellationToken token,
+        Func<string, bool>? canReplace)
     {
         token.ThrowIfCancellationRequested();
         var source = Path.GetFullPath(sourceDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
@@ -110,7 +119,12 @@ public static class PluginArchive
                 await output.FlushAsync(token);
             }
             token.ThrowIfCancellationRequested();
-            File.Move(temporary, target, overwrite: true);
+            // 当目标原先不存在时使用禁止覆盖的移动，避免同时创建的新文件被静默替换。
+            bool overwrite = File.Exists(target);
+            if (overwrite && canReplace is not null && !canReplace(target))
+                throw new IOException($"无法确认同名 ZIP 为插件发布产物，已保留原文件：{target}");
+            token.ThrowIfCancellationRequested();
+            File.Move(temporary, target, overwrite);
         }
         finally
         {

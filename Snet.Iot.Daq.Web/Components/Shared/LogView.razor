@@ -29,9 +29,13 @@
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         // 新日志到达时自动滚到底部（默认跟随最新消息；用户上滚回溯时暂停跟随，回到底部恢复）
-        if (firstRender)
-            await JS.InvokeVoidAsync("snet.logScroll.init", _element);
-        await JS.InvokeVoidAsync("snet.logScroll.stick", _element);
+        try
+        {
+            if (firstRender)
+                await JS.InvokeVoidAsync("snet.logScroll.init", _element);
+            await JS.InvokeVoidAsync("snet.logScroll.stick", _element);
+        }
+        catch (JSDisconnectedException) { }
     }
 
     /// <summary>日志着色规则（与 WPF TextEditorControl 对齐）：[Info]→绿 / Error→红 / Mq·Daq·Service→蓝 / TRUE→绿 / FALSE→红</summary>

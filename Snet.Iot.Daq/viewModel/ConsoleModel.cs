@@ -63,7 +63,9 @@ namespace Snet.Iot.Daq.viewModel
 
         private static System.Windows.Media.SolidColorBrush CreateFrozenBrush(string hex)
         {
-            var brush = (System.Windows.Media.SolidColorBrush)new System.Windows.Media.BrushConverter().ConvertFromString(hex);
+            if (new System.Windows.Media.BrushConverter().ConvertFromString(hex) is not System.Windows.Media.SolidColorBrush brush)
+                throw new ArgumentException(nameof(hex));
+
             brush.Freeze();
             return brush;
         }
@@ -106,7 +108,7 @@ namespace Snet.Iot.Daq.viewModel
         /// <summary>
         /// 更新系统检测值
         /// </summary>
-        private async Task UpdateSystemMonitoringValueAsync(CancellationToken token = default)
+        private async Task UpdateSystemMonitoringValueAsync(SystemMonitoring monitor, CancellationToken token)
         {
             try
             {
@@ -119,7 +121,7 @@ namespace Snet.Iot.Daq.viewModel
                     while (await timer.WaitForNextTickAsync(token))
                     {
                         values.Clear(); // 每次采样独立，缺失传感器不沿用上次数据。
-                        HardwareData hardwareData = systemMonitoring.GetInfo();
+                        HardwareData hardwareData = monitor.GetInfo();
 
                         foreach (var iteminfolist in hardwareData.Info)
                         {
@@ -193,7 +195,7 @@ namespace Snet.Iot.Daq.viewModel
         /// <param name="value">最新数值</param>
         private void UpdateLineSeriesData(string name, double value)
         {
-            chartOperate.Update(name, value);
+            chartOperate?.Update(name, value);
         }
         #endregion
 
@@ -206,12 +208,12 @@ namespace Snet.Iot.Daq.viewModel
         /// <summary>
         /// 图表操作
         /// </summary>
-        private ChartOperate chartOperate;
+        private ChartOperate? chartOperate;
 
         /// <summary>
         /// 系统信息监控
         /// </summary>
-        private SystemMonitoring systemMonitoring;
+        private SystemMonitoring? systemMonitoring;
 
         /// <summary>
         /// 全局的任务取消控制
@@ -253,7 +255,7 @@ namespace Snet.Iot.Daq.viewModel
         /// 数据清空
         /// </summary>
         public IAsyncRelayCommand Clear => p_Clear ??= new AsyncRelayCommand(ClearAsync);
-        IAsyncRelayCommand p_Clear;
+        private IAsyncRelayCommand? p_Clear;
         /// <summary>
         /// 清空消息
         /// </summary>
@@ -267,16 +269,22 @@ namespace Snet.Iot.Daq.viewModel
         /// Mqtt服务数据修改
         /// </summary>
         public IAsyncRelayCommand MqttServerUpdate => p_MqttServerUpdate ??= new AsyncRelayCommand(MqttServerUpdateAsync);
-        IAsyncRelayCommand p_MqttServerUpdate;
+        private IAsyncRelayCommand? p_MqttServerUpdate;
         public async Task MqttServerUpdateAsync()
         {
             if (File.Exists(GlobalConfigModel.MqttServerConfigPath))
             {
                 MqttServiceData.Basics? basics = FileHandler.FileToString(GlobalConfigModel.MqttServerConfigPath).ToJsonEntity<MqttServiceData.Basics>();
-                GlobalConfigModel.param.SetBasics(basics);
-                if ((await DialogHost.Show(GlobalConfigModel.param, GlobalConfigModel.DialogHostTag)).ToBool())
+                if (basics is null)
                 {
-                    basics = GlobalConfigModel.param.GetBasics().GetSource<MqttServiceData.Basics>();
+                    await ShowAsync(App.Translate("MQTT 配置无效"));
+                    return;
+                }
+                GlobalConfigModel.param.SetBasics(basics);
+                if ((await DialogHost.Show(GlobalConfigModel.param, GlobalConfigModel.DialogHostTag))?.ToBool() == true &&
+                    GlobalConfigModel.param.GetBasics() is MqttServiceData.Basics updated)
+                {
+                    basics = updated;
                     //写入配置
                     FileHandler.StringToFile(GlobalConfigModel.MqttServerConfigPath, basics.ToJson(true));
                 }
@@ -287,7 +295,7 @@ namespace Snet.Iot.Daq.viewModel
         /// 启动Mqtt服务
         /// </summary>
         public IAsyncRelayCommand MqttServerStart => p_MqttServerStart ??= new AsyncRelayCommand(MqttServerStartAsync);
-        IAsyncRelayCommand p_MqttServerStart;
+        private IAsyncRelayCommand? p_MqttServerStart;
         public async Task MqttServerStartAsync()
         {
             await _serverGate.WaitAsync();
@@ -305,9 +313,9 @@ namespace Snet.Iot.Daq.viewModel
             if (GlobalConfigModel.mqttService is null)
             {
                 GlobalConfigModel.param.SetBasics(new MqttServiceData.Basics());
-                if ((await DialogHost.Show(GlobalConfigModel.param, GlobalConfigModel.DialogHostTag)).ToBool())
+                if ((await DialogHost.Show(GlobalConfigModel.param, GlobalConfigModel.DialogHostTag))?.ToBool() == true &&
+                    GlobalConfigModel.param.GetBasics() is MqttServiceData.Basics basics && Volatile.Read(ref _stopping) == 0)
                 {
-                    MqttServiceData.Basics basics = GlobalConfigModel.param.GetBasics().GetSource<MqttServiceData.Basics>();
                     GlobalConfigModel.mqttService = await MqttServiceOperate.InstanceAsync(basics);
                     //创建本地配置
                     if (!Directory.Exists(GlobalConfigModel.ServerConfigPath))
@@ -323,7 +331,7 @@ namespace Snet.Iot.Daq.viewModel
             }
             else
             {
-                await MessageBox.Show("已启动".GetLanguageValue(App.LanguageOperate), "Mqtt");
+                await MessageBox.Show(App.Translate("已启动"), "Mqtt");
             }
         }
 
@@ -376,7 +384,7 @@ namespace Snet.Iot.Daq.viewModel
         /// 停止Mqtt服务
         /// </summary>
         public IAsyncRelayCommand MqttServerStop => p_MqttServerStop ??= new AsyncRelayCommand(MqttServerStopAsync);
-        IAsyncRelayCommand p_MqttServerStop;
+        private IAsyncRelayCommand? p_MqttServerStop;
         public async Task MqttServerStopAsync()
         {
             await _serverGate.WaitAsync();
@@ -406,7 +414,7 @@ namespace Snet.Iot.Daq.viewModel
             }
             else
             {
-                await MessageBox.Show("未启动".GetLanguageValue(App.LanguageOperate), "Mqtt");
+                await MessageBox.Show(App.Translate("未启动"), "Mqtt");
             }
         }
 
@@ -414,18 +422,24 @@ namespace Snet.Iot.Daq.viewModel
         /// OPCUA服务数据修改
         /// </summary>
         public IAsyncRelayCommand OpcUaServerUpdate => p_OpcUaServerUpdate ??= new AsyncRelayCommand(OpcUaServerUpdateAsync);
-        IAsyncRelayCommand p_OpcUaServerUpdate;
+        private IAsyncRelayCommand? p_OpcUaServerUpdate;
         public async Task OpcUaServerUpdateAsync()
         {
             if (File.Exists(GlobalConfigModel.UaServerConfigPath))
             {
                 string uaJson = FileHandler.FileToString(GlobalConfigModel.UaServerConfigPath);
                 OpcUaServiceData.Basics? basics = uaJson.ToJsonEntity<OpcUaServiceData.Basics>();
-                if (basics is not null) Snet.Iot.Daq.Core.handler.UaForwarding.ApplyPlatformDefaults(basics, uaJson);
-                GlobalConfigModel.param.SetBasics(basics);
-                if ((await DialogHost.Show(GlobalConfigModel.param, GlobalConfigModel.DialogHostTag)).ToBool())
+                if (basics is null)
                 {
-                    basics = GlobalConfigModel.param.GetBasics().GetSource<OpcUaServiceData.Basics>();
+                    await ShowAsync(App.Translate("OPC UA 配置无效"));
+                    return;
+                }
+                Snet.Iot.Daq.Core.handler.UaForwarding.ApplyPlatformDefaults(basics, uaJson);
+                GlobalConfigModel.param.SetBasics(basics);
+                if ((await DialogHost.Show(GlobalConfigModel.param, GlobalConfigModel.DialogHostTag))?.ToBool() == true &&
+                    GlobalConfigModel.param.GetBasics() is OpcUaServiceData.Basics updated)
+                {
+                    basics = updated;
                     //写入配置
                     FileHandler.StringToFile(GlobalConfigModel.UaServerConfigPath, basics.ToJson(true));
                 }
@@ -436,7 +450,7 @@ namespace Snet.Iot.Daq.viewModel
         /// 启动OPCUA服务
         /// </summary>
         public IAsyncRelayCommand OpcUaServerStart => p_OpcUaServerStart ??= new AsyncRelayCommand(OpcUaServerStartAsync);
-        IAsyncRelayCommand p_OpcUaServerStart;
+        private IAsyncRelayCommand? p_OpcUaServerStart;
         public async Task OpcUaServerStartAsync()
         {
             await _serverGate.WaitAsync();
@@ -454,9 +468,9 @@ namespace Snet.Iot.Daq.viewModel
             if (GlobalConfigModel.uaService is null)
             {
                 GlobalConfigModel.param.SetBasics(Snet.Iot.Daq.Core.handler.UaForwarding.ApplyPlatformDefaults(new OpcUaServiceData.Basics(), null));
-                if ((await DialogHost.Show(GlobalConfigModel.param, GlobalConfigModel.DialogHostTag)).ToBool())
+                if ((await DialogHost.Show(GlobalConfigModel.param, GlobalConfigModel.DialogHostTag))?.ToBool() == true &&
+                    GlobalConfigModel.param.GetBasics() is OpcUaServiceData.Basics basics && Volatile.Read(ref _stopping) == 0)
                 {
-                    OpcUaServiceData.Basics basics = GlobalConfigModel.param.GetBasics().GetSource<OpcUaServiceData.Basics>();
                     GlobalConfigModel.uaService = await OpcUaServiceOperate.InstanceAsync(basics);
                     //创建本地配置
                     if (!Directory.Exists(GlobalConfigModel.ServerConfigPath))
@@ -472,7 +486,7 @@ namespace Snet.Iot.Daq.viewModel
             }
             else
             {
-                await MessageBox.Show("已启动".GetLanguageValue(App.LanguageOperate), "OpcUa");
+                await MessageBox.Show(App.Translate("已启动"), "OpcUa");
             }
         }
 
@@ -532,7 +546,7 @@ namespace Snet.Iot.Daq.viewModel
         /// 停止OPCUA服务
         /// </summary>
         public IAsyncRelayCommand OpcUaServerStop => p_OpcUaServerStop ??= new AsyncRelayCommand(OpcUaServerStopAsync);
-        IAsyncRelayCommand p_OpcUaServerStop;
+        private IAsyncRelayCommand? p_OpcUaServerStop;
         public async Task OpcUaServerStopAsync()
         {
             await _serverGate.WaitAsync();
@@ -562,7 +576,7 @@ namespace Snet.Iot.Daq.viewModel
             }
             else
             {
-                await MessageBox.Show("未启动".GetLanguageValue(App.LanguageOperate), "OpcUa");
+                await MessageBox.Show(App.Translate("未启动"), "OpcUa");
             }
         }
 
@@ -570,7 +584,7 @@ namespace Snet.Iot.Daq.viewModel
         /// 刷新
         /// </summary>
         public IAsyncRelayCommand Refresh => refresh ??= new AsyncRelayCommand(GlobalConfigModel.RefreshAsyncFunc ??= RefreshAsync);
-        private IAsyncRelayCommand refresh;
+        private IAsyncRelayCommand? refresh;
         /// <summary>串行同步设备集合；等待前后检查退出状态，避免多个刷新创建同一设备或在关闭后启动设备。</summary>
         public async Task RefreshAsync()
         {
@@ -580,7 +594,7 @@ namespace Snet.Iot.Daq.viewModel
             {
                 if (Volatile.Read(ref _stopping) != 0) return;
                 List<IProjectTreeViewModel> devices = GlobalConfigModel.ProjectDict.GetAllDeviceNodes();
-                await ShowAsync(devices.Count + " " + "台设备已成功加载".GetLanguageValue(App.LanguageOperate));
+                await ShowAsync(devices.Count + " " + App.Translate("台设备已成功加载"));
                 await SyncDevicesAsync(devices, Devices, ResultAsync, ShowAsync);
             }
             finally { _refreshGate.Release(); }
@@ -602,57 +616,61 @@ namespace Snet.Iot.Daq.viewModel
             if (sourceDevices == null || uiDevices == null)
                 return;
 
-            //构建 guid → device 索引，避免 O(n2) 查找
-            var deviceMap = new System.Collections.Concurrent.ConcurrentDictionary<string, ConsoleDevice>();
-            foreach (var d in uiDevices)
-                deviceMap[d.DataContext.GetSource<ConsoleDeviceModel>().ToString()] = d;
+            // 刷新门已保证当前界面独占同步流程。按配置标识复用模型，避免重复查找和创建同一设备。
+            var deviceMap = new Dictionary<string, ConsoleDeviceModel>(uiDevices.Count, StringComparer.Ordinal);
+            foreach (var device in uiDevices)
+                if (device.DataContext is ConsoleDeviceModel model)
+                    deviceMap.TryAdd(model.ToString(), model);
 
             var duplicatePaths = ProjectHandlerCore.GetDuplicateDevicePaths(sourceDevices);
-            //正向同步：创建 / 更新
+            var validGuids = new HashSet<string>(StringComparer.Ordinal);
             foreach (var item in sourceDevices)
             {
                 string guid = item.DaqDetails.Guid;
+                if (!validGuids.Add(guid))
+                    continue;
 
-                if (!deviceMap.TryGetValue(guid, out var existedDevice))
+                if (deviceMap.TryGetValue(guid, out var existing))
                 {
-                    // 新建设备
-                    ConsoleDevice device = new ConsoleDevice();
-                    ConsoleDeviceModel model = device.DataContext.GetSource<ConsoleDeviceModel>();
+                    await existing.SettingsAsync(item, resultAsync, showAsync, duplicatePaths);
+                    continue;
+                }
 
+                var device = new ConsoleDevice();
+                if (device.DataContext is not ConsoleDeviceModel model)
+                    throw new InvalidOperationException(nameof(ConsoleDeviceModel));
+
+                try
+                {
                     await model.SettingsAsync(item, resultAsync, showAsync, duplicatePaths);
                     uiDevices.Add(device);
+                    deviceMap.Add(guid, model);
                 }
-                else
+                catch
                 {
-                    // 更新已有设备
-                    await existedDevice.DataContext.GetSource<ConsoleDeviceModel>().SettingsAsync(item, resultAsync, showAsync, duplicatePaths);
+                    // 构造函数已经启动采样并订阅语言事件，初始化失败时也必须解除。
+                    await model.DisposeAsync();
+                    throw;
                 }
             }
-            //反向同步：移除不存在的设备
-            var validGuidSet = sourceDevices
-                .Select(d => d.DaqDetails.Guid)
-                .ToHashSet();
 
-            var removeList = uiDevices
-                .Where(d =>
-                {
-                    var model = d.DataContext.GetSource<ConsoleDeviceModel>();
-                    return !validGuidSet.Contains(model.ToString());
-                })
-                .ToList();
-
-            foreach (var device in removeList)
+            // 移除已失效或重复的卡片，仅释放不再使用的模型。
+            for (int index = uiDevices.Count - 1; index >= 0; index--)
             {
-                await device.DataContext.GetSource<ConsoleDeviceModel>().DisposeAsync();
-                uiDevices.Remove(device);
+                if (uiDevices[index].DataContext is ConsoleDeviceModel model)
+                {
+                    var guid = model.ToString();
+                    if (validGuids.Contains(guid) && ReferenceEquals(deviceMap[guid], model))
+                        continue;
+                    await model.DisposeAsync();
+                }
+                uiDevices.RemoveAt(index);
             }
 
-            // 同步托盘设备状态集合，供系统托盘右键菜单使用
             GlobalConfigModel.TrayDevices.Clear();
             foreach (var device in uiDevices)
-            {
-                GlobalConfigModel.TrayDevices.Add(device.DataContext.GetSource<ConsoleDeviceModel>());
-            }
+                if (device.DataContext is ConsoleDeviceModel model)
+                    GlobalConfigModel.TrayDevices.Add(model);
         }
 
 
@@ -727,7 +745,7 @@ namespace Snet.Iot.Daq.viewModel
             systemMonitoring = SystemMonitoring.Instance();
 
             // 更新系统检测值
-            _monitorTask = UpdateSystemMonitoringValueAsync(globalToken.Token);
+            _monitorTask = UpdateSystemMonitoringValueAsync(systemMonitoring, globalToken.Token);
 
             //OPCUA服务端启动
             await OpcUaServerInitAsync();
@@ -747,7 +765,7 @@ namespace Snet.Iot.Daq.viewModel
         /// <summary>把信息处理器事件转换为绑定文本；命名委托用于退出时准确退订。</summary>
         private Task UiMessage_OnInfoEventAsync(object? sender, EventInfoResult e)
         {
-            Info = e.Message;
+            Info = e.Message ?? string.Empty;
             return Task.CompletedTask;
         }
 
@@ -784,7 +802,8 @@ namespace Snet.Iot.Daq.viewModel
             try
             {
                 foreach (var device in Devices.ToArray())
-                    await ReleaseAsync(() => device.DataContext.GetSource<ConsoleDeviceModel>().DisposeAsync().AsTask());
+                    if (device.DataContext is ConsoleDeviceModel model)
+                        await ReleaseAsync(() => model.DisposeAsync().AsTask());
                 Devices.Clear();
                 GlobalConfigModel.TrayDevices.Clear();
                 if (GlobalConfigModel.RefreshAsyncFunc == RefreshAsync) GlobalConfigModel.RefreshAsyncFunc = null;

@@ -46,7 +46,7 @@ namespace Snet.Iot.Daq.Core.handler
         /// <param name="path">保存路径</param>
         public static void SavePluginUIConfig(ObservableCollection<PluginConfigModel> data, string path)
         {
-            FileHandler.StringToFile(path, data.ToJson(true));
+            ProjectHandlerCore.WriteConfigFile(path, data.ToJson(true));
         }
 
         /// <summary>
@@ -56,7 +56,7 @@ namespace Snet.Iot.Daq.Core.handler
         /// <param name="path">保存路径</param>
         public static void SavePluginUIConfig(ObservableCollection<PluginListModel> data, string path)
         {
-            FileHandler.StringToFile(path, data.ToJson(true));
+            ProjectHandlerCore.WriteConfigFile(path, data.ToJson(true));
         }
 
         /// <summary>
@@ -110,30 +110,8 @@ namespace Snet.Iot.Daq.Core.handler
         /// <returns>操作结果，包含生产成功/失败状态</returns>
         public static async Task<OperateResult> TestProduceAsync(this PluginConfigModel plugin, string topic, string content)
         {
-            IMq? mqNew = await plugin.CreateNewObjectAsync<IMq>();
-            if (mqNew is null)
-                return OperateResult.CreateFailureResult("Failed to create MQ instance");
-
-            try
-            {
-                OperateResult operateResult = await mqNew.GetStatusAsync();
-                if (!operateResult.Status)
-                {
-                    operateResult = await mqNew.OnAsync();
-                }
-                if (operateResult.Status)
-                {
-                    // 生产消息
-                    operateResult = await mqNew.ProduceAsync(topic, content);
-                }
-                return operateResult;
-            }
-            finally
-            {
-                // 确保资源可靠释放
-                await mqNew.OffAsync();
-                await mqNew.DisposeAsync();
-            }
+            return await ExecuteTestAsync(await plugin.CreateNewObjectAsync<IMq>(), "Failed to create MQ instance",
+                mq => mq.ProduceAsync(topic, content));
         }
 
 
@@ -147,35 +125,10 @@ namespace Snet.Iot.Daq.Core.handler
         /// <returns>操作结果，成功时 ResultData 包含读取到的数据</returns>
         public static async Task<OperateResult> TestReadAddressAsync(this IAddressModel model, PluginConfigModel plugin)
         {
-            IDaq? daqNew = await plugin.CreateNewObjectAsync<IDaq>();
-            if (daqNew is null)
-                return OperateResult.CreateFailureResult("Failed to create DAQ instance");
-
-            try
-            {
-                OperateResult operateResult = await daqNew.GetStatusAsync();
-                if (!operateResult.Status)
-                {
-                    operateResult = await daqNew.OnAsync();
-                }
-                if (operateResult.Status)
-                {
-                    AddressDetails? address = model.Convert();
-                    if (address is not null)
-                    {
-                        // 执行读取操作
-                        return await daqNew.ReadAsync(new Address() { AddressArray = [address] });
-                    }
-                    return OperateResult.CreateFailureResult("地址转换失败");
-                }
-                return operateResult;
-            }
-            finally
-            {
-                // 确保资源可靠释放
-                await daqNew.OffAsync();
-                await daqNew.DisposeAsync();
-            }
+            return await ExecuteTestAsync(await plugin.CreateNewObjectAsync<IDaq>(), "Failed to create DAQ instance",
+                daq => model.Convert() is { } address
+                    ? daq.ReadAsync(new Address { AddressArray = [address] })
+                    : Task.FromResult(OperateResult.CreateFailureResult("地址转换失败")));
         }
 
         /// <summary>
@@ -189,32 +142,8 @@ namespace Snet.Iot.Daq.Core.handler
         /// <returns>操作结果，包含写入成功/失败状态</returns>
         public static async Task<OperateResult> TestWriteAddressAsync(this IAddressModel model, PluginConfigModel plugin, WriteModel write)
         {
-            IDaq? daqNew = await plugin.CreateNewObjectAsync<IDaq>();
-            if (daqNew is null)
-                return OperateResult.CreateFailureResult("Failed to create DAQ instance");
-
-            try
-            {
-                OperateResult operateResult = await daqNew.GetStatusAsync();
-                if (!operateResult.Status)
-                {
-                    operateResult = await daqNew.OnAsync();
-                }
-                if (operateResult.Status)
-                {
-                    // 组织写入数据
-                    var keys = new ConcurrentDictionary<string, WriteModel> { [model.Address] = write };
-                    // 执行写入操作
-                    operateResult = await daqNew.WriteAsync(keys);
-                }
-                return operateResult;
-            }
-            finally
-            {
-                // 确保资源可靠释放
-                await daqNew.OffAsync();
-                await daqNew.DisposeAsync();
-            }
+            return await ExecuteTestAsync(await plugin.CreateNewObjectAsync<IDaq>(), "Failed to create DAQ instance",
+                daq => daq.WriteAsync(new ConcurrentDictionary<string, WriteModel> { [model.Address] = write }));
         }
 
         /// <summary>
@@ -230,31 +159,35 @@ namespace Snet.Iot.Daq.Core.handler
         public static async Task<OperateResult> TestTransmitDataAsync(this IAddressModel address, PluginConfigModel plugin,
             AddressValue data, string? deviceSnPrefix = null)
         {
-            IMq? mqNew = await plugin.CreateNewObjectAsync<IMq>();
-            if (mqNew is null)
-                return OperateResult.CreateFailureResult("Failed to create MQ instance");
+            return await ExecuteTestAsync(await plugin.CreateNewObjectAsync<IMq>(), "Failed to create MQ instance",
+                mq => MqHandler.ProduceValueAsync(mq, address, data, deviceSnPrefix));
+        }
 
-            try
+        /// <summary>
+        /// 统一管理插件测试使用的临时连接。仅在可用时执行业务操作，断开失败时仍由异步释放处理剩余资源。
+        /// </summary>
+        /// <typeparam name="T">采集或传输插件接口。</typeparam>
+        /// <param name="instance">本次测试独占的临时实例。</param>
+        /// <param name="creationFailure">无法创建实例时返回的提示。</param>
+        /// <param name="action">在已连接的插件上执行的单次测试。</param>
+        /// <returns>连接失败时返回驱动错误，否则返回测试结果。</returns>
+        private static async Task<OperateResult> ExecuteTestAsync<T>(T? instance, string creationFailure,
+            Func<T, Task<OperateResult>> action) where T : class, IOn, IOff, IStatus, IAsyncDisposable
+        {
+            if (instance is null) return OperateResult.CreateFailureResult(creationFailure);
+
+            await using (instance)
             {
-                OperateResult operateResult = await mqNew.GetStatusAsync();
-                if (!operateResult.Status)
+                try
                 {
-                    operateResult = await mqNew.OnAsync();
+                    var status = await instance.GetStatusAsync();
+                    if (!status.Status) status = await instance.OnAsync();
+                    return status.Status ? await action(instance) : status;
                 }
-                if (operateResult.Status)
+                finally
                 {
-                    // 根据精简值设置决定序列化方式
-                    string content = MqHandler.SerializeValue(address, data, deviceSnPrefix);
-                    // 执行消息生产
-                    operateResult = await mqNew.ProduceAsync(address.Topic, content);
+                    await instance.OffAsync();
                 }
-                return operateResult;
-            }
-            finally
-            {
-                // 确保资源可靠释放
-                await mqNew.OffAsync();
-                await mqNew.DisposeAsync();
             }
         }
 

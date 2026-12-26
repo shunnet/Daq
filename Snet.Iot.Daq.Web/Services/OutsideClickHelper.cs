@@ -12,6 +12,31 @@ namespace Snet.Iot.Daq.Web.Services;
 /// </summary>
 public static class OutsideClickHelper
 {
+    /// <summary>按当前菜单状态注册或撤销监听，页面连接中断时不再操作 DOM。</summary>
+    /// <param name="js">当前 Blazor 电路的脚本通道。</param>
+    /// <param name="owner">提供收起菜单回调的组件。</param>
+    /// <param name="reference">当前组件持有的回调引用；只在首次打开时创建。</param>
+    /// <param name="ownerId">当前组件的监听身份。</param>
+    /// <param name="open">菜单是否展开。</param>
+    /// <returns>本次脚本通知任务。同步创建引用以确保异步等待期间组件销毁时仍能清理。</returns>
+    public static ValueTask SetOpenAsync<T>(IJSRuntime js, T owner, ref DotNetObjectReference<T>? reference,
+        string ownerId, bool open) where T : class
+    {
+        if (open) reference ??= DotNetObjectReference.Create(owner);
+        return NotifyAsync(js, open ? reference : null, ownerId);
+    }
+
+    /// <summary>断线不再有可通知的页面，其他脚本错误仍向调用方报告。</summary>
+    private static async ValueTask NotifyAsync<T>(IJSRuntime js, DotNetObjectReference<T>? reference, string ownerId) where T : class
+    {
+        try
+        {
+            if (reference is null) await js.InvokeVoidAsync("snet.outsideClick.unregister", ownerId);
+            else await js.InvokeVoidAsync("snet.outsideClick.register", reference, ownerId);
+        }
+        catch (JSDisconnectedException) { }
+    }
+
     /// <summary>
     /// 先异步让 JS 移除该组件拥有的 document 监听，待其完成（无论成败）后再释放引用，
     /// 确保引用存活到监听确实不再被触发，杜绝 EndInvokeDotNet 的 NullReferenceException。

@@ -141,15 +141,15 @@
     private async Task SetLangAsync(string lang)
     {
         Localization.SetLanguage(lang);
-        await JS.InvokeVoidAsync("snet.setLang", lang);
-        StateHasChanged();
+        try { await JS.InvokeVoidAsync("snet.setLang", lang); }
+        catch (JSDisconnectedException) { }
     }
 
     private async Task ToggleThemeAsync()
     {
         Theme.Toggle();
-        await JS.InvokeVoidAsync("snet.setTheme", Theme.IsDark);
-        StateHasChanged();
+        try { await JS.InvokeVoidAsync("snet.setTheme", Theme.IsDark); }
+        catch (JSDisconnectedException) { }
     }
 
     private void ToggleNavAsync() => _navCollapsed = !_navCollapsed;

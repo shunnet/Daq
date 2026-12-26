@@ -15,7 +15,7 @@
             @foreach (var item in PageItems)
             {
                 <li class="page-item @(item == PageIndex ? "active" : "")">
-                    <button type="button" class="page-link" @onclick="() => OnPageChange.InvokeAsync(item)">@item</button>
+                    <button type="button" class="page-link" aria-current="@(item == PageIndex ? "page" : null)" @onclick="() => OnPageChange.InvokeAsync(item)">@item</button>
                 </li>
             }
             <li class="page-item @(PageIndex >= TotalPages ? "disabled" : "")">
@@ -27,7 +27,7 @@
         <div class="pagebar-meta">
             <span>@string.Format(T("共 {0} 条"), Total)</span>
             <span>@string.Format(T("第 {0} / {1} 页"), PageIndex, TotalPages)</span>
-            <select class="pagebar-size" value="@PageSize" @onchange="OnSizeChangeSelect">
+            <select class="pagebar-size" aria-label="@T("分页")" value="@PageSize" @onchange="OnSizeChangeSelect">
                 <option value="50">50</option>
                 <option value="100">100</option>
                 <option value="200">200</option>
@@ -73,7 +73,7 @@
 
     private async Task OnSizeChangeSelect(ChangeEventArgs e)
     {
-        if (int.TryParse(e.Value?.ToString(), out var size))
+        if (int.TryParse(e.Value?.ToString(), out var size) && size is 50 or 100 or 200 && size != PageSize)
             await OnSizeChange.InvokeAsync(size);
     }
 }

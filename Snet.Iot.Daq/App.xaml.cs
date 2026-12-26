@@ -26,6 +26,10 @@ namespace Snet.Iot.Daq
         /// </summary>
         public readonly static LanguageModel LanguageOperate = Snet.Iot.Daq.Core.Core.LanguageOperate;
 
+        /// <summary>按当前 WPF 界面语言读取 Core 词条。资源缺失时显示原文，防止标签为空或提示框失去操作上下文。</summary>
+        /// <param name="key">资源键，通常为中文原文。</param>
+        public static string Translate(string key) => key.GetLanguageValue(LanguageOperate) ?? key;
+
         /// <summary>
         /// 信息框模型集合
         /// </summary>
@@ -36,7 +40,7 @@ namespace Snet.Iot.Daq
         /// 需要在整个应用程序生命周期内保持存活
         /// （持有 Mutex 的所有权，释放后其他实例就能成为首实例）
         /// </summary>
-        private SingleInstanceHandler _singleInstance;
+        private SingleInstanceHandler? _singleInstance;
 
         /// <summary>
         /// 获取信息框模型集合，定义日志输出文本的颜色高亮规则
@@ -214,7 +218,7 @@ namespace Snet.Iot.Daq
         /// </summary>
         private void OnWakeup(string[] args)
         {
-            _singleInstance.BringToFront();
+            _singleInstance?.BringToFront();
         }
 
         /// <summary>
@@ -249,7 +253,7 @@ namespace Snet.Iot.Daq
 
             // Show() 之后窗口的 HWND 才真正创建
             // 此时立即缓存句柄，后续即使窗口 Hide 到托盘也能唤醒
-            _singleInstance.RegisterMainWindow(window);
+            _singleInstance?.RegisterMainWindow(window);
         }
 
         /// <summary>
@@ -415,7 +419,7 @@ namespace Snet.Iot.Daq
                 return;
             await Application.Current.Dispatcher.InvokeAsync(async () =>
             {
-                await Snet.Windows.Controls.message.MessageBox.Show(msg, LanguageOperate.GetLanguageValue("全局异常捕获"), Snet.Windows.Controls.@enum.MessageBoxButton.OK, Snet.Windows.Controls.@enum.MessageBoxImage.Exclamation);
+                await Snet.Windows.Controls.message.MessageBox.Show(msg, Translate("全局异常捕获"), Snet.Windows.Controls.@enum.MessageBoxButton.OK, Snet.Windows.Controls.@enum.MessageBoxImage.Exclamation);
             }
             , System.Windows.Threading.DispatcherPriority.Loaded);
 

@@ -18,7 +18,9 @@ public class DeviceRuntime : IAsyncDisposable
 {
     #region 常量与类型映射
     private const int ChannelCapacity = 1024;
-    private static readonly TimeSpan FailLogThrottleWindow = TimeSpan.FromSeconds(5);
+    /// <summary>只保留最近五秒内的键，动态日志包含时间戳时也有固定容量上限。</summary>
+    private const int FailLogThrottleMilliseconds = 5000;
+    private const int MaxThrottleEntries = 2048;
     /// <summary>状态推送节流窗口：数据事件高频时避免每条样本都触发整页重渲染（对齐 WPF 状态翻转才通知 + 1s 轮询运行时间）</summary>
     private static readonly TimeSpan StatePushThrottle = TimeSpan.FromMilliseconds(500);
     /// <summary>停止设备时等待 OPC UA 注册/取消注册完成的上限；服务端正在启动或停止时这些操作要排队等生命周期门。</summary>
@@ -29,7 +31,10 @@ public class DeviceRuntime : IAsyncDisposable
     #endregion
 
     #region 字段
-    private readonly ConcurrentDictionary<string, DateTime> _lastFailLog = new();
+    /// <summary>同一把锁保护日志去重集合和按时间排序的过期队列，不在锁内通知页面。</summary>
+    private readonly Lock _throttleLock = new();
+    private readonly HashSet<string> _recentLogs = new(StringComparer.Ordinal);
+    private readonly Queue<(string Key, long Tick)> _logExpiry = new();
     private DateTime _lastStatePush = DateTime.MinValue;
     private PluginConfigModel _daqConfig;
     private IProjectTreeViewModel _deviceNode;
@@ -153,47 +158,54 @@ public class DeviceRuntime : IAsyncDisposable
     }
 
     /// <summary>
-    /// 刷新配置快照（对齐 WPF 每次刷新重读设备配置）：参数/地址集/层级/名称同步到最新项目树。
-    /// 返回是否发生实质变更（参数 JSON 或地址集变化），供调用方决定是否重订阅。
+    /// 在项目树锁内对同一份地址映射计算签名并应用变更。运行中发现变更时先退出，
+    /// 由调用方异步停止旧消费者后重新获取最新配置，避免锁内等待及无变更时重复构建索引。
     /// </summary>
-    /// <param name="deviceNode">已保存的项目设备节点。</param>
-    /// <param name="forwardingBlocked">该路径是否由多台设备共用。</param>
-    /// <returns>配置或转发冲突状态是否变更。</returns>
-    private bool RefreshSettings(IProjectTreeViewModel deviceNode, bool forwardingBlocked)
+    /// <param name="node">当前设备节点。</param>
+    /// <param name="blocked">设备路径是否冲突。</param>
+    /// <param name="versions">同一轮同步共用的采集插件版本索引。</param>
+    /// <param name="reportConflict">是否需要记录新发生的转发冲突。</param>
+    /// <returns>配置已应用时返回真，需要先停止采集时返回假。</returns>
+    private bool TryRefreshSettings(IProjectTreeViewModel node, bool blocked,
+        IReadOnlyDictionary<string, string> versions, out bool reportConflict)
     {
-        lock (_projectTreeLock)
+        var addresses = ProjectHandlerCore.ToAddressMqDictionary(node.Details ?? new());
+        var signature = DeviceSettings.CreateSignature(node, addresses);
+        var changed = signature != _settingsSignature || blocked != _forwardingBlocked;
+        reportConflict = changed && blocked;
+        if (changed && IsRun) return false;
+
+        _daqConfig = node.DaqDetails!;
+        _deviceNode = node;
+        if (changed)
         {
-            _daqConfig = deviceNode.DaqDetails!;
-            _deviceNode = deviceNode;
-            var newDict = ProjectHandlerCore.ToAddressMqDictionary(deviceNode.Details ?? new());
-            var signature = DeviceSettings.CreateSignature(deviceNode, newDict);
-            var changed = signature != _settingsSignature || forwardingBlocked != _forwardingBlocked;
+            _graph = new CommunicationGraph(node.Name, _daqConfig, addresses, blocked);
+            _addressDatas = addresses;
+            var index = new ConcurrentDictionary<string, IAddressModel>(StringComparer.Ordinal);
+            foreach (var address in addresses.Keys)
+                index[address.Address] = address;
+            Volatile.Write(ref _addressIndex, index);
+            _forwardingPath = node.GetHierarchyNames();
+            _hierarchyPath = string.Join(" > ", _forwardingPath);
+            _mqSnPrefix = MqHandler.CreateDeviceSnPrefix(_forwardingPath);
+            _forwardingBlocked = blocked;
             _settingsSignature = signature;
-            if (changed)
-            {
-                _graph = new CommunicationGraph(deviceNode.Name, _daqConfig, newDict, forwardingBlocked);
-                _addressDatas = newDict;
-                var newIndex = new ConcurrentDictionary<string, IAddressModel>(StringComparer.Ordinal);
-                foreach (var address in newDict.Keys)
-                    newIndex[address.Address] = address;
-                // 旧消费者已退出；无关刷新不替换运行中的映射与索引。
-                Volatile.Write(ref _addressIndex, newIndex);
-                _forwardingPath = deviceNode.GetHierarchyNames();
-                _hierarchyPath = string.Join(" > ", _forwardingPath);
-                _mqSnPrefix = MqHandler.CreateDeviceSnPrefix(_forwardingPath);
-                _forwardingBlocked = forwardingBlocked;
-            }
-            DeviceName = deviceNode.Name;
-            DeviceVersion = ResolvePluginVersion(DeviceType);
-            AddressCount = ProjectHandlerCore.CountAddressNodes(deviceNode.Details);
-            return changed;
         }
+        DeviceName = node.Name;
+        DeviceVersion = versions.GetValueOrDefault(DeviceType, "-");
+        AddressCount = ProjectHandlerCore.CountAddressNodes(node.Details);
+        return true;
     }
 
     /// <summary>配置变更与启停共用同一把门，旧任务退出后才替换索引和配置。</summary>
     /// <param name="deviceNode">已保存的项目设备节点。</param>
     /// <param name="duplicatePaths">项目树中无法唯一识别设备的 SN 前缀集合。</param>
-    public async Task ApplySettingsAsync(IProjectTreeViewModel deviceNode, IReadOnlySet<string> duplicatePaths)
+    public Task ApplySettingsAsync(IProjectTreeViewModel deviceNode, IReadOnlySet<string> duplicatePaths)
+        => ApplySettingsAsync(deviceNode, duplicatePaths, DeviceRuntimeManager.LoadPluginVersions());
+
+    /// <summary>批量同步复用同一个插件版本索引，设备锁只保护采集生命周期和内存快照。</summary>
+    internal async Task ApplySettingsAsync(IProjectTreeViewModel deviceNode, IReadOnlySet<string> duplicatePaths,
+        IReadOnlyDictionary<string, string> versions)
     {
         await _collectGate.WaitAsync();
         try
@@ -201,19 +213,15 @@ public class DeviceRuntime : IAsyncDisposable
             if (_disposed) return;
             var first = string.IsNullOrEmpty(_settingsSignature);
             var restart = false;
-            bool reportConflict = false;
+            bool reportConflict;
             bool softStart;
             while (true)
             {
-                bool stopBeforeRefresh;
                 lock (_projectTreeLock)
                 {
                     bool blocked = duplicatePaths.Contains(MqHandler.CreateDeviceSnPrefix(deviceNode.GetHierarchyNames()));
-                    stopBeforeRefresh = IsRun && (blocked != _forwardingBlocked || DeviceSettings.CreateSignature(deviceNode,
-                        ProjectHandlerCore.ToAddressMqDictionary(deviceNode.Details ?? new())) != _settingsSignature);
-                    if (!stopBeforeRefresh)
+                    if (TryRefreshSettings(deviceNode, blocked, versions, out reportConflict))
                     {
-                        reportConflict = RefreshSettings(deviceNode, blocked) && blocked;
                         softStart = deviceNode.IsSoftStart;
                         break;
                     }
@@ -229,25 +237,10 @@ public class DeviceRuntime : IAsyncDisposable
         finally { _collectGate.Release(); }
     }
 
-    /// <summary>按插件类名查 PluginList.json 的包版本（热更新后版本号变化，控制台一目了然）</summary>
-    private static string ResolvePluginVersion(string pluginName)
-    {
-        try
-        {
-            if (!File.Exists(WebPaths.PluginListConfigPath)) return "-";
-            var list = PluginHandlerCore.GetPluginUIConfig<System.Collections.ObjectModel.ObservableCollection<Snet.Iot.Daq.Core.data.PluginListModel>>(WebPaths.PluginListConfigPath);
-            return list?.FirstOrDefault(p => p.Name == pluginName)?.Version ?? "-";
-        }
-        catch
-        {
-            return "-";
-        }
-    }
-
     #endregion
 
     #region 采集控制
-    /// <summary>启动采集（对齐 WPF CollectAsync：订阅地址 → 起通道 → 计时）。
+    /// <summary>启动采集（先启动通道和消费者，再订阅地址并计时）。
     /// 通道与事件订阅仅在首次启动时创建一次，避免重复订阅叠加；SemaphoreSlim 防双击并发重复订阅。</summary>
     public async Task CollectAsync()
     {
@@ -298,10 +291,6 @@ public class DeviceRuntime : IAsyncDisposable
                 LedRed = true;
                 _pushState(this);
                 _pushLog(string.Format(T("[{0}] 启动采集失败: {1}"), DeviceName, result.Message));
-                // 对齐 WPF CollectAsync：订阅集为空（地址未配置 MQ 传输设备）时追加友好提示，
-                // 否则"组包结果为空"这类底层消息用户无法定位原因
-                if (_addressDatas.Count == 0)
-                    _pushLog(string.Format(T("[{0}] {1}"), DeviceName, T("请检查项目详情中传输设备是否正确设置给每个地址")));
                 // 对齐 WPF 重采语义：失败即释放 handler（插件实例缓存创建时的参数快照），
                 // 否则下次采集复用旧实例（如改端口后仍连旧端口）
                 await ReleaseHandlerInternalAsync();
@@ -311,7 +300,7 @@ public class DeviceRuntime : IAsyncDisposable
             IsRun = true;
             _runtime.Start();
             RefreshCollectionStatus(force: true);
-            // 日志显示实际订阅数（配了 MQ 的地址）；AddressCount 是全量点位，语义不同
+            // 日志显示实际订阅数，包含未配置转发的地址。
             _pushLog(string.Format(T("[{0}] 启动采集成功，地址数 {1}"), DeviceName, _addressDatas.Count));
 
             // 采集启动后触发把本设备注入 OPC UA 服务端（不等待；服务端未运行时无操作，服务启动后由管理器再次触发）
@@ -383,6 +372,11 @@ public class DeviceRuntime : IAsyncDisposable
         }
         _mqHandlers.Clear();
         _graph.Reset();
+        lock (_throttleLock)
+        {
+            _recentLogs.Clear();
+            _logExpiry.Clear();
+        }
         if (_bytesHandler is not null)
         {
             try { await _bytesHandler.DisposeAsync(); }
@@ -623,9 +617,10 @@ public class DeviceRuntime : IAsyncDisposable
             if (e.Status) _graph.RecordBatch();
             await channel.Writer.WriteAsync(e, cts.Token);
         }
-        catch (OperationCanceledException)
+        catch (Exception ex) when (cts.IsCancellationRequested &&
+            ex is OperationCanceledException or ObjectDisposedException or ChannelClosedException)
         {
-            // 停止采集的正常路径
+            // 已捕获的回调与停止并发时，取消、通道关闭、令牌源释放均为正常退出。
         }
         catch (Exception ex)
         {
@@ -825,14 +820,15 @@ public class DeviceRuntime : IAsyncDisposable
     {
         _bytesHandler ??= await BytesHandler.InstanceAsync(DeviceName);
 
-        if (addressValue.ResultValue is null)
+        var bytes = addressValue.ResultValue?.GetSource<byte[]>();
+        if (bytes is null)
         {
             _graph.RecordSample(addressValue.AddressName, bm, false);
             ThrottledLog($"{DeviceHierarchy}, {addressValue.AddressName} - {T("扩展参数不正确")}", "t:" + addressValue.AddressName);
             return;
         }
 
-        OperateResult result = await _bytesHandler.TransformAsync(addressValue.ResultValue.GetSource<byte[]>(), addressValue.Time, bm, isStringReverseByteWord: _daqConfig.AutoPack?.IsStringReverseByteWord ?? false);
+        OperateResult result = await _bytesHandler.TransformAsync(bytes, addressValue.Time, bm, isStringReverseByteWord: _daqConfig.AutoPack?.IsStringReverseByteWord ?? false);
         if (!result.GetDetails(out ConcurrentDictionary<string, AddressValue>? res) || res is null)
         {
             _graph.RecordSample(addressValue.AddressName, bm, false);
@@ -960,9 +956,17 @@ public class DeviceRuntime : IAsyncDisposable
     /// <summary>失败日志节流：同一键 5 秒内只记一次，避免高频失败刷爆日志缓冲</summary>
     private void ThrottledLog(string message, string key)
     {
-        var now = DateTime.UtcNow;
-        if (_lastFailLog.TryGetValue(key, out var last) && now - last < FailLogThrottleWindow) return;
-        _lastFailLog[key] = now;
+        lock (_throttleLock)
+        {
+            // 使用单调时钟淘汰过期项；每项至多入队和出队一次，不逐条遍历整张表。
+            long now = Environment.TickCount64;
+            while (_logExpiry.TryPeek(out var oldest) && now - oldest.Tick >= FailLogThrottleMilliseconds)
+                _recentLogs.Remove(_logExpiry.Dequeue().Key);
+            if (!_recentLogs.Add(key)) return;
+            if (_logExpiry.Count >= MaxThrottleEntries)
+                _recentLogs.Remove(_logExpiry.Dequeue().Key);
+            _logExpiry.Enqueue((key, now));
+        }
         _pushLog($"[{DeviceName}] {message}");
     }
 

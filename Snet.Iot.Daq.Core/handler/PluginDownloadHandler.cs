@@ -4,6 +4,7 @@ using Snet.Iot.Daq.Core.data;
 using Snet.Model.data;
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Text;
 
 namespace Snet.Iot.Daq.Core.handler
@@ -32,15 +33,88 @@ namespace Snet.Iot.Daq.Core.handler
 
         /// <summary>包名白名单（仅允许字母数字、下划线、点、连字符；杜绝路径穿越与参数注入）</summary>
         private static readonly System.Text.RegularExpressions.Regex s_packageNameRegex =
-            new(@"^[A-Za-z0-9_\.\-]+$", System.Text.RegularExpressions.RegexOptions.Compiled);
+            new(@"\A[A-Za-z0-9_][A-Za-z0-9_.-]*\z", System.Text.RegularExpressions.RegexOptions.Compiled);
 
         /// <summary>版本号白名单（如 1.0.0 或 1.0.0-beta.1）</summary>
         private static readonly System.Text.RegularExpressions.Regex s_versionRegex =
-            new(@"^[0-9]+(\.[0-9]+){0,3}(-[A-Za-z0-9\.\-]+)?$", System.Text.RegularExpressions.RegexOptions.Compiled);
+            new(@"\A[0-9]+(\.[0-9]+){0,3}(-[A-Za-z0-9.-]+)?\z", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+        /// <summary>发布工具默认生成的类库及其依赖清单，目录清理和 ZIP 覆盖共用相同的识别规则。</summary>
+        private static readonly string[] RuntimeSuffixes = [".Runtime.dll", ".Runtime.deps.json"];
+
+        /// <summary>仅允许可以作为独立目录名和 dotnet 包名的标识，排除路径段及命令行选项。</summary>
+        private static bool IsPackageName(string name)
+            => !string.IsNullOrWhiteSpace(name) && s_packageNameRegex.IsMatch(name)
+               && !name.EndsWith('.') && !name.Contains("..", StringComparison.Ordinal);
+
+        /// <summary>识别由本工具发布的插件目录。用户选择的存储位置可能包含无关目录，不能只按包名清理。</summary>
+        /// <param name="directory">待检查的单个插件输出目录。</param>
+        /// <returns>目录和两个非空标志文件均存在且不是重解析点时返回 true。拒绝无法验证的目录。</returns>
+        public static bool IsPublishedOutput(string directory)
+        {
+            if (string.IsNullOrWhiteSpace(directory)) return false;
+            try
+            {
+                var root = new DirectoryInfo(directory);
+                return IsPackageName(root.Name) && HasRuntimeFiles(root, root.Name);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                return false;
+            }
+        }
+
+        /// <summary>暂存目录名是随机标识，需按最终包名检查发布结果，防止用空目录替换有效版本。</summary>
+        private static bool HasRuntimeFiles(DirectoryInfo root, string packageName)
+        {
+            if (!root.Exists || (root.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+            foreach (var suffix in RuntimeSuffixes)
+            {
+                var file = new FileInfo(Path.Combine(root.FullName, packageName + suffix));
+                if (!file.Exists || (file.Attributes & FileAttributes.ReparsePoint) != 0 || file.Length == 0)
+                    return false;
+            }
+            return true;
+        }
+
+        /// <summary>仅检查 ZIP 的文件目录，不解压或加载程序集；只识别包含匹配包名的根级发布文件的普通 ZIP。</summary>
+        /// <param name="path">待检查的压缩包完整路径。</param>
+        /// <returns>两个标志条目均存在且非空时为 true；链接、损坏、超限及无法打开的文件均返回 false。</returns>
+        public static bool IsPublishedArchive(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return false;
+            try
+            {
+                var file = new FileInfo(path);
+                string packageName = Path.GetFileNameWithoutExtension(file.Name);
+                if (!file.Extension.Equals(".zip", StringComparison.OrdinalIgnoreCase) || !IsPackageName(packageName)
+                    || !file.Exists || (file.Attributes & FileAttributes.ReparsePoint) != 0
+                    || file.Length > PluginArchive.MaxArchiveBytes)
+                    return false;
+
+                using var archive = ZipFile.OpenRead(file.FullName);
+                if (archive.Entries.Count > PluginArchive.MaxEntries) return false;
+                foreach (var suffix in RuntimeSuffixes)
+                {
+                    var entry = archive.GetEntry(packageName + suffix);
+                    if (entry is null || entry.Length == 0 || ((entry.ExternalAttributes >> 16) & 0xF000) == 0xA000
+                        || (entry.ExternalAttributes & (int)FileAttributes.ReparsePoint) != 0)
+                        return false;
+                }
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                return false;
+            }
+        }
 
         // ============ 实例字段 ============
         /// <summary>短同步边界只用于发布任务、令牌和终态，不在锁内等待 I/O。</summary>
         private readonly object lifecycleGate = new();
+
+        /// <summary>仅串行化同进程内的目录重命名和回滚，耗时的还原、发布与清理仍可并行。</summary>
+        private static readonly Lock OutputGate = new();
         private readonly List<Task> activeDownloads = new();
         private Task? disposalTask;
         private bool _disposed;
@@ -99,7 +173,7 @@ namespace Snet.Iot.Daq.Core.handler
             if (models == null || models.Count == 0)
                 return false;
 
-            var downloadTasks = models.Select(m => new { m.PackName, m.Version });
+            var downloadTasks = models.Select(m => (m.PackName, string.IsNullOrEmpty(m.Version) ? null : m.Version));
             return await DownloadInternalAsync(downloadTasks, zip, cancellationToken);
         }
 
@@ -112,13 +186,14 @@ namespace Snet.Iot.Daq.Core.handler
         /// </summary>
         public Task<bool> DownloadAsync(List<string> names, bool zip, CancellationToken cancellationToken = default)
         {
-            var tasks = names.Select(n => new { PackName = n, Version = (string?)null });
+            if (names == null || names.Count == 0) return Task.FromResult(false);
+            var tasks = names.Select(n => (n, (string?)null));
             return DownloadInternalAsync(tasks, zip, cancellationToken);
         }
 
         // ============ 内部核心逻辑 ============
         /// <summary>在同步边界内创建链接令牌并登记完整作业，保证停止或释放不会与令牌注册交错。</summary>
-        private Task<bool> DownloadInternalAsync(IEnumerable<dynamic> packages, bool zip, CancellationToken cancellationToken)
+        private Task<bool> DownloadInternalAsync(IEnumerable<(string PackName, string? Version)> packages, bool zip, CancellationToken cancellationToken)
         {
             lock (lifecycleGate)
             {
@@ -134,7 +209,7 @@ namespace Snet.Iot.Daq.Core.handler
         }
 
         /// <summary>执行一次批量发布及压缩；拥有链接令牌，并将取消转换为原有的 false 返回契约。</summary>
-        private async Task<bool> DownloadCoreAsync(List<dynamic> packageList, bool zip, CancellationTokenSource source)
+        private async Task<bool> DownloadCoreAsync(List<(string PackName, string? Version)> packageList, bool zip, CancellationTokenSource source)
         {
             // 先登记所有权，再允许外部消息回调或 I/O 执行。
             await Task.Yield();
@@ -147,7 +222,7 @@ namespace Snet.Iot.Daq.Core.handler
                 await PublishSemaphore.WaitAsync(token);
                 try
                 {
-                    await PublishSinglePackageAsync(pkg.PackName, pkg.Version as string, token);
+                    await PublishSinglePackageAsync(pkg.PackName, pkg.Version, token);
                     successPackages.Add(pkg.PackName);
                 }
                 catch (OperationCanceledException)
@@ -187,9 +262,7 @@ namespace Snet.Iot.Daq.Core.handler
         private async Task PublishSinglePackageAsync(string packageName, string? version, CancellationToken cancellationToken)
         {
             // 包名/版本白名单校验：杜绝参数注入（如 --source http://evil）与路径穿越（如 ..\..\x）
-            if (string.IsNullOrWhiteSpace(packageName) ||
-                !s_packageNameRegex.IsMatch(packageName) || packageName == "." ||
-                packageName.Contains("..", StringComparison.Ordinal))
+            if (!IsPackageName(packageName))
             {
                 throw new ArgumentException($"非法的包名：{packageName}");
             }
@@ -211,11 +284,16 @@ namespace Snet.Iot.Daq.Core.handler
                 throw new ArgumentException($"输出目录越界：{packageName}");
             }
 
-            string workDir = Path.Combine(Path.GetTempPath(), $"{packageName}_{Guid.NewGuid():N}");
+            if (Directory.Exists(fullOutDir) && !IsPublishedOutput(fullOutDir))
+                throw new IOException($"无法确认同名目录为插件发布产物，已保留原目录：{fullOutDir}");
+
+            string jobId = Guid.NewGuid().ToString("N");
+            string workDir = Path.Combine(Path.GetTempPath(), $"{packageName}_{jobId}");
+            // 同卷暂存，保证还原、发布或取消失败时上一版完整输出仍可使用。
+            string staging = Path.Combine(Path.GetDirectoryName(fullOutDir)!, $".publish-{jobId}");
 
             try
             {
-                await SafeDeleteAsync(outDir, throwOnFailure: true);
                 Directory.CreateDirectory(workDir);
 
                 string projectName = $"{packageName}.Runtime";
@@ -231,14 +309,54 @@ namespace Snet.Iot.Daq.Core.handler
                 await RunDotnetAsync(addArgs, projectDir, cancellationToken);
 
                 await RunDotnetAsync(
-                    ["publish", "-c", "Release", "-o", outDir],
+                    ["publish", "-c", "Release", "-o", staging],
                     projectDir, cancellationToken);
+
+                if (!HasRuntimeFiles(new DirectoryInfo(staging), packageName))
+                    throw new IOException($"插件发布产物不完整：{packageName}");
+                string? backup = CommitOutput(staging, fullOutDir, cancellationToken);
+                if (backup is not null) await SafeDeleteAsync(backup);
 
                 await OnInfoEventHandlerAsync(this, EventInfoResult.CreateSuccessResult($"[OK] {packageName} {version ?? "latest"}"));
             }
             finally
             {
+                await SafeDeleteAsync(staging);
                 await SafeDeleteAsync(workDir);
+            }
+        }
+
+        /// <summary>
+        /// 提交已发布的目录。只在替换之前响应取消，移动失败时恢复原目录；恢复受阻时保留备份供人工处理。
+        /// </summary>
+        /// <param name="staging">当前任务独占的同卷暂存目录。</param>
+        /// <param name="target">校验过的包输出路径。</param>
+        /// <param name="token">本次下载的取消令牌。</param>
+        /// <returns>成功替换后由调用方清理的旧版目录；首次发布时为空。</returns>
+        private static string? CommitOutput(string staging, string target, CancellationToken token)
+        {
+            lock (OutputGate)
+            {
+                token.ThrowIfCancellationRequested();
+                string? backup = null;
+                if (Directory.Exists(target))
+                {
+                    // 编译期间用户可能更换了同名文件夹，提交前必须再次确认。
+                    if (!IsPublishedOutput(target))
+                        throw new IOException($"无法确认同名目录为插件发布产物，已保留原目录：{target}");
+                    backup = staging + ".backup";
+                    Directory.Move(target, backup);
+                }
+                try
+                {
+                    Directory.Move(staging, target);
+                    return backup;
+                }
+                catch
+                {
+                    if (backup is not null && !Directory.Exists(target)) Directory.Move(backup, target);
+                    throw;
+                }
             }
         }
 
@@ -257,11 +375,11 @@ namespace Snet.Iot.Daq.Core.handler
                     string dir = Path.Combine(_pluginStoragePath, pkg);
                     string zip = dir + ".zip";
 
-                    if (!Directory.Exists(dir))
-                        throw new DirectoryNotFoundException($"目录不存在: {dir}");
+                    if (!IsPublishedOutput(dir))
+                        throw new IOException($"无法验证插件发布目录：{dir}");
 
                     // 分块异步压缩支持中途取消；新包完整写成之前保留已有 ZIP。
-                    await PluginArchive.CreateAsync(dir, zip, cancellationToken);
+                    await PluginArchive.CreateAsync(dir, zip, cancellationToken, IsPublishedArchive);
 
                     Interlocked.Increment(ref success);
                     await OnInfoEventHandlerAsync(this,
@@ -383,8 +501,8 @@ namespace Snet.Iot.Daq.Core.handler
             return "dotnet";
         }
 
-        /// <summary>清理本次作业拥有的目录；消息通知可等待，强制清理失败时中止发布。</summary>
-        private async Task SafeDeleteAsync(string path, bool throwOnFailure = false)
+        /// <summary>清理本次作业拥有的目录，失败时通知调用方，保留已完成的发布结果。</summary>
+        private async Task SafeDeleteAsync(string path)
         {
             if (Directory.Exists(path))
             {
@@ -393,8 +511,6 @@ namespace Snet.Iot.Daq.Core.handler
                 {
                     await OnInfoEventHandlerAsync(this,
                         EventInfoResult.CreateFailureResult($"删除目录失败 {path}: {ex.Message}"));
-                    if (throwOnFailure)
-                        throw new IOException($"无法清理旧插件目录: {path}", ex);
                 }
             }
         }

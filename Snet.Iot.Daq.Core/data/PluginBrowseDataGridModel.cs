@@ -17,7 +17,6 @@ namespace Snet.Iot.Daq.Core.data
         /// 插件浏览模型构造函数
         /// </summary>
         /// <param name="index">序号</param>
-        /// <param name="icon">图标</param>
         /// <param name="packName">包名</param>
         /// <param name="version">版本</param>
         /// <param name="describe">描述</param>
@@ -48,16 +47,16 @@ namespace Snet.Iot.Daq.Core.data
         /// <summary>
         /// 包名
         /// </summary>
-        public string PackName { get; set; }
+        public string PackName { get; set; } = string.Empty;
 
         /// <summary>
         /// 版本
         /// </summary>
-        public string Version { get; set; }
+        public string Version { get; set; } = string.Empty;
         /// <summary>
         /// 描述
         /// </summary>
-        public string Describe { get; set; }
+        public string Describe { get; set; } = string.Empty;
         /// <summary>
         /// 更新时间
         /// </summary>

@@ -120,7 +120,7 @@ namespace Snet.Iot.Daq.Core.data
         [Description("父级节点")]
         [System.Text.Json.Serialization.JsonIgnore]
         [Newtonsoft.Json.JsonIgnore]
-        public IProjectTreeViewModel Parent
+        public IProjectTreeViewModel? Parent
         {
             get => GetProperty(() => Parent);
             set => SetProperty(() => Parent, value);

@@ -157,7 +157,7 @@ Pushing a `v*` tag automatically produces **linux-x64 / linux-arm64 / win-x64** 
 
 | Component | Requirement |
 |------|------|
-| 🖥️ **OS** | Windows 10 / 11 (x64) |
+| 🖥️ **OS** | Windows 10 (build 19041 or later) / Windows 11 (x64) |
 | 🔧 **.NET Runtime** | .NET 11.0 Desktop Runtime |
 | 🛠️ **Build Tools** | Visual Studio 2026+ (to compile) |
 | 💾 **Disk Space** | ≥ 200 MB |

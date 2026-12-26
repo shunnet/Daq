@@ -1,5 +1,4 @@
-﻿using Snet.Utility;
-using Snet.Windows.Controls.edit;
+﻿using Snet.Windows.Controls.edit;
 using Snet.Windows.Controls.handler;
 using System.Windows;
 using System.Windows.Controls;
@@ -51,7 +50,9 @@ namespace Snet.Iot.Daq.view
         /// </summary>
         private void TextEditor_TextChanged(object sender, EventArgs e)
         {
-            TextEditor text = sender.GetSource<TextEditor>();
+            if (sender is not TextEditor text)
+                return;
+
             text.SelectionStart = text.Text.Length;
             text.SelectionLength = 0;
             text.ScrollToEnd();

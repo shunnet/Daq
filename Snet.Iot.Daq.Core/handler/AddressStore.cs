@@ -38,7 +38,9 @@ public static class AddressStore
             total = query.Count();
             var pages = (int)Math.Max(1, (total + (long)pageSize - 1) / pageSize);
             actualPage = Math.Clamp(pageIndex, 1, pages);
-            return query.OrderByDescending(row => row.Time).Skip((actualPage - 1) * pageSize).Take(pageSize).ToList();
+            // 批量导入的地址可能使用同一时间，追加唯一主键排序，确保相邻分页边界稳定。
+            return query.OrderByDescending(row => row.Time).ThenByDescending(row => row.Index)
+                .Skip((actualPage - 1) * pageSize).Take(pageSize).ToList();
         }
     }
 

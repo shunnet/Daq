@@ -16,7 +16,6 @@ using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Media;
 
 namespace Snet.Iot.Daq.viewModel
 {
@@ -31,12 +30,12 @@ namespace Snet.Iot.Daq.viewModel
         /// 用于操作完成赋值
         /// </summary>
 
-        private IProjectTreeViewModel ProjectTree;
+        private IProjectTreeViewModel? ProjectTree;
 
         /// <summary>
         /// 父类的集合对象
         /// </summary>
-        private ObservableCollection<IProjectTreeViewModel> BossProjectTree;
+        private ObservableCollection<IProjectTreeViewModel> BossProjectTree = [];
 
 
         /// <summary>
@@ -81,34 +80,6 @@ namespace Snet.Iot.Daq.viewModel
         }
         private List<string> _selectItems = new List<string>();
 
-        ///// <summary>
-        ///// 总数量
-        ///// </summary>
-        //public int Total
-        //{
-        //    get => GetProperty(() => Total);
-        //    set => SetProperty(() => Total, value);
-        //}
-
-        ///// <summary>
-        ///// 每页的页数
-        ///// </summary>
-        //public int PageSize
-        //{
-        //    get => pageSize;
-        //    set => SetProperty(ref pageSize, value);
-        //}
-        //private int pageSize = 200;
-
-        ///// <summary>
-        ///// 页索引
-        ///// </summary>
-        //public int PageIndex
-        //{
-        //    get => pageIndex;
-        //    set => SetProperty(ref pageIndex, value);
-        //}
-        //private int pageIndex = 1;
         #endregion
 
         #region 命令
@@ -121,17 +92,18 @@ namespace Snet.Iot.Daq.viewModel
         {
             await GlobalConfigModel.addressModel.QueryAddressAsync();
             GlobalConfigModel.addressModel.SetSelectItem();
-            if ((await DialogHost.Show(GlobalConfigModel.address, GlobalConfigModel.DialogHostTag_ClickClose)).ToBool())
+            if ((await DialogHost.Show(GlobalConfigModel.address, GlobalConfigModel.DialogHostTag_ClickClose))?.ToBool() == true)
             {
                 var existingAddresses = new HashSet<string>(DetailsNode.Select(c => c.AddressDetails.Address));
                 var existingNames = new HashSet<string>(DetailsNode.Select(c => c.AddressDetails.AnotherName));
                 foreach (var item in GlobalConfigModel.addressModel.GetSelectItem())
                 {
-                    if (!existingAddresses.Contains(item.Address) && !existingNames.Contains(item.AnotherName))
+                    // 对话框打开后配置可能更新，统一使用地址库中的最新对象校验并建立绑定。
+                    if (item.Guid.GetAddress() is { } address && !existingAddresses.Contains(address.Address) && !existingNames.Contains(address.AnotherName))
                     {
-                        DetailsNode.Add(new ProjectDetailsTreeViewModel(item.Guid.GetAddress()));
-                        existingAddresses.Add(item.Address);
-                        existingNames.Add(item.AnotherName);
+                        DetailsNode.Add(new ProjectDetailsTreeViewModel(address));
+                        existingAddresses.Add(address.Address);
+                        existingNames.Add(address.AnotherName);
                     }
                 }
                 await SaveDetailsAsync();
@@ -146,17 +118,18 @@ namespace Snet.Iot.Daq.viewModel
         private async Task AllAddressAddDeviceAsync()
         {
             GlobalConfigModel.deviceModel.SetValue(PluginType.Mq);
-            if ((await DialogHost.Show(GlobalConfigModel.device, GlobalConfigModel.DialogHostTag_ClickClose)).ToBool())
+            if ((await DialogHost.Show(GlobalConfigModel.device, GlobalConfigModel.DialogHostTag_ClickClose))?.ToBool() == true)
             {
-                PluginConfigModel plugin = GlobalConfigModel.deviceModel.GetValue().Guid.GetPlugin();
-                foreach (var items in DetailsNode)
+                if (GlobalConfigModel.deviceModel.GetValue() is not { } plugin)
+                    return;
+
+                foreach (var node in DetailsNode)
                 {
-                    IProjectDetailsTreeViewModel item = new ProjectDetailsTreeViewModel(plugin);
-                    if (!items?.Children.Any(c => c.MqDetails.SN == item.MqDetails.SN) ?? true)
-                    {
-                        items?.Children.Add(item);
-                        items?.UpdateSpecialData();
-                    }
+                    // 先查重再创建节点，批量添加时避免为已有绑定重复分配对象。
+                    if (node.Children.Any(child => child.MqDetails.SN == plugin.SN))
+                        continue;
+                    node.Children.Add(new ProjectDetailsTreeViewModel(plugin));
+                    node.UpdateSpecialData();
                 }
                 if (DetailsNode.Count > 0)
                 {
@@ -174,26 +147,32 @@ namespace Snet.Iot.Daq.viewModel
         private IAsyncRelayCommand? addDevice;
         private async Task AddDeviceAsync()
         {
+            if (DetailsNodeSelectedItem is not { AddressDetails: not null } node)
+                return;
+
             GlobalConfigModel.deviceModel.SetValue(PluginType.Mq);
-            if ((await DialogHost.Show(GlobalConfigModel.device, GlobalConfigModel.DialogHostTag_ClickClose)).ToBool())
+            if ((await DialogHost.Show(GlobalConfigModel.device, GlobalConfigModel.DialogHostTag_ClickClose))?.ToBool() == true)
             {
 
-                PluginConfigModel plugin = GlobalConfigModel.deviceModel.GetValue().Guid.GetPlugin();
-                IProjectDetailsTreeViewModel item = new ProjectDetailsTreeViewModel(plugin);
+                if (GlobalConfigModel.deviceModel.GetValue() is not { } plugin)
+                    return;
 
-                if (DetailsNodeSelectedItem?.Children.Any(c => c.MqDetails.SN == item.MqDetails.SN) == false)
+                if (!DetailsNode.Contains(node))
+                    return;
+
+                if (!node.Children.Any(child => child.MqDetails.SN == plugin.SN))
                 {
-                    DetailsNodeSelectedItem?.Children.Add(item);  //选中的节点添加子集
-                    DetailsNodeSelectedItem?.UpdateSpecialData();
-                    DetailsNodeSelectedItem = item; //在把子集设置为选中的节点
-                    if (DetailsNodeSelectedItem is not null)
-                        await DetailsNodeSelectedItem.SetAsync(DetailsNode);
+                    var item = new ProjectDetailsTreeViewModel(plugin);
+                    node.Children.Add(item);
+                    node.UpdateSpecialData();
+                    DetailsNodeSelectedItem = item;
+                    await item.SetAsync(DetailsNode);
 
                     await SaveDetailsAsync();
                 }
                 else
                 {
-                    await Windows.Controls.message.MessageBox.Show("此设备已添加！".GetLanguageValue(App.LanguageOperate), "温馨提示".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
+                    await Windows.Controls.message.MessageBox.Show(App.Translate("此设备已添加！"), App.Translate("温馨提示"), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
                 }
             }
         }
@@ -249,21 +228,21 @@ namespace Snet.Iot.Daq.viewModel
         private IAsyncRelayCommand? remove;
         private async Task RemoveAsync()
         {
-            if (DetailsNodeSelectedItem != null)
+            if (DetailsNodeSelectedItem is { } target)
             {
-                if (await Windows.Controls.message.MessageBox.Show("确定移除选中的项吗？".GetLanguageValue(App.LanguageOperate), "温馨提示".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OKCancel, Windows.Controls.@enum.MessageBoxImage.Question))
+                if (await Windows.Controls.message.MessageBox.Show(App.Translate("确定移除选中的项吗？"), App.Translate("温馨提示"), Windows.Controls.@enum.MessageBoxButton.OKCancel, Windows.Controls.@enum.MessageBoxImage.Question))
                 {
                     //拷贝
-                    IProjectDetailsTreeViewModel? Parent = DetailsNodeSelectedItem?.Parent;
+                    IProjectDetailsTreeViewModel? Parent = target.Parent;
                     //移除
-                    DetailsNode.RemoveNode(DetailsNodeSelectedItem);
+                    DetailsNode.RemoveNode(target);
                     //更新特殊数据
                     Parent?.UpdateSpecialData();
                     // 清空选中项，防止绑定未更新
-                    DetailsNodeSelectedItem = null;
+                    if (ReferenceEquals(DetailsNodeSelectedItem, target)) DetailsNodeSelectedItem = null;
                     //保存配置
                     await SaveDetailsAsync();
-                    await Windows.Controls.message.MessageBox.Show("移除成功".GetLanguageValue(App.LanguageOperate), "温馨提示".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Information);
+                    await Windows.Controls.message.MessageBox.Show(App.Translate("移除成功"), App.Translate("温馨提示"), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Information);
                 }
             }
         }
@@ -278,14 +257,14 @@ namespace Snet.Iot.Daq.viewModel
         {
             if (DetailsNodeSelectedItem != null)
             {
-                if (await Windows.Controls.message.MessageBox.Show("确定移除所有项吗？".GetLanguageValue(App.LanguageOperate), "温馨提示".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OKCancel, Windows.Controls.@enum.MessageBoxImage.Question))
+                if (await Windows.Controls.message.MessageBox.Show(App.Translate("确定移除所有项吗？"), App.Translate("温馨提示"), Windows.Controls.@enum.MessageBoxButton.OKCancel, Windows.Controls.@enum.MessageBoxImage.Question))
                 {
                     DetailsNode.Clear();
                     // 清空选中项，防止绑定未更新
                     DetailsNodeSelectedItem = null;
                     //保存配置
                     await SaveDetailsAsync();
-                    await Windows.Controls.message.MessageBox.Show("移除成功".GetLanguageValue(App.LanguageOperate), "温馨提示".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Information);
+                    await Windows.Controls.message.MessageBox.Show(App.Translate("移除成功"), App.Translate("温馨提示"), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Information);
                 }
             }
         }
@@ -297,62 +276,72 @@ namespace Snet.Iot.Daq.viewModel
         private IAsyncRelayCommand? read;
         public async Task ReadAsync()
         {
-            IAddressModel address = DetailsNodeSelectedItem.AddressDetails;
-            PluginConfigModel daq = ProjectTree.DaqDetails;
+            // 读取期间用户仍可切换行。转发必须沿用发起读取的地址及其绑定的设备。
+            if (DetailsNodeSelectedItem is not { AddressDetails: { } address } node || ProjectTree?.DaqDetails is not { } daq)
+                return;
+
+            var targets = node.Children.ToArray();
             OperateResult result = await address.TestReadAddressAsync(daq);
+            if (!ReferenceEquals(node.AddressDetails, address) || !ReferenceEquals(ProjectTree.DaqDetails, daq) || !DetailsNode.Contains(node))
+                return;
+
             if (result.GetDetails(out string? msg, out ConcurrentDictionary<string, AddressValue>? data)
                 && data is not null && data.TryGetValue(address.Address, out var value))
             {
                 if (value.Quality == QualityType.Normal)
                 {
-                    if (DetailsNodeSelectedItem.Children.Count > 0)
+                    if (targets.Length > 0)
                     {
                         StringBuilder error_strs = new StringBuilder();
                         string deviceSnPrefix = MqHandler.CreateDeviceSnPrefix(ProjectTree.GetHierarchyNames());
                         if (ProjectHandlerCore.GetDuplicateDevicePaths(BossProjectTree.GetAllDeviceNodes()).Contains(deviceSnPrefix))
                         {
                             await Windows.Controls.message.MessageBox.Show(string.Format(
-                                "设备路径重复，已暂停此设备的 MQ 和 OPC UA 转发：{0}".GetLanguageValue(App.LanguageOperate),
-                                ProjectTree.GetHierarchyPath()), "结果".GetLanguageValue(App.LanguageOperate));
+                                App.Translate("设备路径重复，已暂停此设备的 MQ 和 OPC UA 转发：{0}"),
+                                ProjectTree.GetHierarchyPath()), App.Translate("结果"));
                             return;
                         }
-                        foreach (var item in DetailsNodeSelectedItem.Children)
+                        foreach (var item in targets)
                         {
+                            // 等待上一台设备发送期间绑定可能被移除，停止已失效的转发。
+                            if (!node.Children.Contains(item) || !ReferenceEquals(node.AddressDetails, address) || !ReferenceEquals(ProjectTree.DaqDetails, daq))
+                                return;
+
                             string desName = $"{item.Name}{item.SpecialData}";  //详细名称
                             PluginConfigModel mq = item.MqDetails;
                             result = await address.TestTransmitDataAsync(mq, value, deviceSnPrefix);
                             if (!result.GetDetails(out msg))
                             {
                                 // 后续成功不能清空此前失败；仅出现第一个失败时添加提示头。
-                                if (error_strs.Length == 0) error_strs.AppendLine("存在传输失败数据如下".GetLanguageValue(App.LanguageOperate));
+                                if (error_strs.Length == 0) error_strs.AppendLine(App.Translate("存在传输失败数据如下"));
                                 error_strs.AppendLine();
-                                error_strs.AppendLine($"{desName} - {"传输失败".GetLanguageValue(App.LanguageOperate)}");
+                                error_strs.AppendLine($"{desName} - {App.Translate("传输失败")}");
                                 error_strs.AppendLine(msg);
                             }
                         }
                         if (error_strs.Length > 1)
                         {
-                            await Windows.Controls.message.MessageBox.Show($"{"读取成功".GetLanguageValue(App.LanguageOperate)}\r\n{value.AddressName}\r\n{value.ResultValue}\r\n\r\n{error_strs}", "结果".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Information);
+                            await Windows.Controls.message.MessageBox.Show($"{App.Translate("读取成功")}\r\n{value.AddressName}\r\n{value.ResultValue}\r\n\r\n{error_strs}", App.Translate("结果"), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Information);
                         }
                         else
                         {
-                            await Windows.Controls.message.MessageBox.Show($"{"读取成功".GetLanguageValue(App.LanguageOperate)}\r\n{value.AddressName}\r\n{value.ResultValue}\r\n\r\n{"传输成功".GetLanguageValue(App.LanguageOperate)}", "结果".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Information);
+                            await Windows.Controls.message.MessageBox.Show($"{App.Translate("读取成功")}\r\n{value.AddressName}\r\n{value.ResultValue}\r\n\r\n{App.Translate("传输成功")}", App.Translate("结果"), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Information);
                         }
                     }
                     else
                     {
-                        await Windows.Controls.message.MessageBox.Show($"{"读取成功".GetLanguageValue(App.LanguageOperate)}\r\n{value.AddressName}\r\n{value.ResultValue}", "结果".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Information);
+                        await Windows.Controls.message.MessageBox.Show($"{App.Translate("读取成功")}\r\n{value.AddressName}\r\n{value.ResultValue}", App.Translate("结果"), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Information);
                     }
                 }
                 else
                 {
                     msg = value.Message;
-                    await Windows.Controls.message.MessageBox.Show($"{"读取失败".GetLanguageValue(App.LanguageOperate)}:{msg}", "结果".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
+                    await Windows.Controls.message.MessageBox.Show($"{App.Translate("读取失败")}:{msg}", App.Translate("结果"), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
                 }
             }
             else
             {
-                await Windows.Controls.message.MessageBox.Show($"{"读取失败".GetLanguageValue(App.LanguageOperate)}:{msg}", "结果".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
+                await Windows.Controls.message.MessageBox.Show($"{App.Translate("读取失败")}:{msg}", App.Translate("结果"), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
             }
         }
 
@@ -363,14 +352,21 @@ namespace Snet.Iot.Daq.viewModel
         private IAsyncRelayCommand? write;
         public async Task WriteAsync()
         {
-            GlobalConfigModel.param.SetBasics(new WriteModel() { AddressDataType = DetailsNodeSelectedItem.AddressDetails.Type, EncodingType = DetailsNodeSelectedItem.AddressDetails.EncodingType });
-            if ((await DialogHost.Show(GlobalConfigModel.param, GlobalConfigModel.DialogHostTag)).ToBool())
+            // 写入目标与打开参数窗口时的地址保持一致。
+            if (DetailsNodeSelectedItem is not { AddressDetails: { } address } node || ProjectTree?.DaqDetails is not { } daq)
+                return;
+
+            GlobalConfigModel.param.SetBasics(new WriteModel { AddressDataType = address.Type, EncodingType = address.EncodingType });
+            if ((await DialogHost.Show(GlobalConfigModel.param, GlobalConfigModel.DialogHostTag))?.ToBool() == true)
             {
-                WriteModel write = GlobalConfigModel.param.GetBasics().GetSource<WriteModel>();
-                IAddressModel address = DetailsNodeSelectedItem.AddressDetails;
-                PluginConfigModel daq = ProjectTree.DaqDetails;
+                if (GlobalConfigModel.param.GetBasics() is not WriteModel write)
+                    return;
+
+                if (!ReferenceEquals(node.AddressDetails, address) || !ReferenceEquals(ProjectTree.DaqDetails, daq) || !DetailsNode.Contains(node))
+                    return;
+
                 OperateResult result = await address.TestWriteAddressAsync(daq, write);
-                await Windows.Controls.message.MessageBox.Show($"{"写入".GetLanguageValue(App.LanguageOperate)}{(result.Status ? "成功".GetLanguageValue(App.LanguageOperate) : "失败".GetLanguageValue(App.LanguageOperate) + $":{result.Message}")}", "结果".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, result.Status ? Windows.Controls.@enum.MessageBoxImage.Information : Windows.Controls.@enum.MessageBoxImage.Error);
+                await Windows.Controls.message.MessageBox.Show($"{App.Translate("写入")}{(result.Status ? App.Translate("成功") : App.Translate("失败") + $":{result.Message}")}", App.Translate("结果"), Windows.Controls.@enum.MessageBoxButton.OK, result.Status ? Windows.Controls.@enum.MessageBoxImage.Information : Windows.Controls.@enum.MessageBoxImage.Error);
             }
         }
         #endregion
@@ -383,15 +379,10 @@ namespace Snet.Iot.Daq.viewModel
         private IAsyncRelayCommand? treeView_ContextMenuOpening;
         private Task TreeView_ContextMenuOpeningAsync(ContextMenuEventArgs? e)
         {
-            if (e?.Source is not TreeView treeView)
-                return Task.CompletedTask;
-
-            // 最终裁决：
-            // 只要当前不是”行右键”，就禁止弹出
-            if (treeView.SelectedItem == null)
-            {
+            // 右键可能命中文本或图标，菜单必须以所属树的选中项为准。
+            if (e?.OriginalSource is DependencyObject source &&
+                ContextMenuHandler.FindAncestor<TreeView>(source) is { SelectedItem: null })
                 e.Handled = true;
-            }
             return Task.CompletedTask;
         }
 
@@ -405,24 +396,16 @@ namespace Snet.Iot.Daq.viewModel
             if (e?.OriginalSource is not DependencyObject source)
                 return Task.CompletedTask;
 
-            System.Windows.DependencyObject dep = (System.Windows.DependencyObject)e.OriginalSource;
-
-            while (dep != null && dep is not TreeViewItem)
-                dep = VisualTreeHelper.GetParent(dep);
-
-            if (dep is TreeViewItem treeItem)
+            if (ContextMenuHandler.FindAncestor<TreeViewItem>(source) is { } treeItem)
             {
-                if (treeItem != null)
+                IProjectDetailsTreeViewModel? model = treeItem.DataContext.GetSource<IProjectDetailsTreeViewModel>();
+                DetailsNodeSelectedItem = model;
+                if (DetailsNodeSelectedItem != null)
                 {
-                    IProjectDetailsTreeViewModel? model = treeItem?.DataContext.GetSource<IProjectDetailsTreeViewModel>();
-                    DetailsNodeSelectedItem = model;
-                    if (DetailsNodeSelectedItem != null)
-                    {
-                        DetailsNode.EnsureSingleSelection(DetailsNodeSelectedItem);
-                        DetailsNodeSelectedItem.ExpandParents();
-                    }
+                    DetailsNode.EnsureSingleSelection(DetailsNodeSelectedItem);
+                    DetailsNodeSelectedItem.ExpandParents();
                 }
-                treeItem?.Focus();
+                treeItem.Focus();
                 e.Handled = true;
             }
             else
@@ -478,7 +461,10 @@ namespace Snet.Iot.Daq.viewModel
         private IAsyncRelayCommand? autoSuggestBox_SuggestionChosen;
         private async Task AutoSuggestBox_SuggestionChosenAsync(object? sender)
         {
-            QueryContent = sender.GetSource<Wpf.Ui.Controls.AutoSuggestBoxSuggestionChosenEventArgs>().SelectedItem.ToString();
+            if (sender is not Wpf.Ui.Controls.AutoSuggestBoxSuggestionChosenEventArgs { SelectedItem: string text })
+                return;
+
+            QueryContent = text;
             await QueryProjectAsync();
         }
         #endregion
@@ -499,7 +485,7 @@ namespace Snet.Iot.Daq.viewModel
                 }
                 else
                 {
-                    await Windows.Controls.message.MessageBox.Show("未检索到对应项".GetLanguageValue(App.LanguageOperate), "温馨提示".GetLanguageValue(App.LanguageOperate), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
+                    await Windows.Controls.message.MessageBox.Show(App.Translate("未检索到对应项"), App.Translate("温馨提示"), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
                 }
             }
         }
@@ -507,6 +493,7 @@ namespace Snet.Iot.Daq.viewModel
         /// <summary>更新设备点位数，保存当前详情树，并等待控制台应用新的采集与转发关系。</summary>
         private async Task SaveDetailsAsync()
         {
+            if (ProjectTree is null) return;
             ProjectTree.UpdateSpecialData();
             await ProjectTree.SetAsync(BossProjectTree);
             await GlobalConfigModel.RefreshAsync();

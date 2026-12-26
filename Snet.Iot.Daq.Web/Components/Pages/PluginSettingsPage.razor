@@ -486,8 +486,8 @@
     private bool _loadingParam;
 
     /// <summary>参数编辑视图：form = GetArgsAsync 动态表单，json = 原始 JSON 文本</summary>
-    private void ShowParamForm() { _paramTab = "form"; StateHasChanged(); }
-    private void ShowParamJson() { _paramTab = "json"; StateHasChanged(); }
+    private void ShowParamForm() => _paramTab = "form";
+    private void ShowParamJson() => _paramTab = "json";
     private string _paramTab = "form";
     private List<ParamField> _paramFields = new();
     private string? _paramJsonError;
@@ -525,7 +525,7 @@
 
     protected override async Task OnInitializedAsync()
     {
-        _plugins = LoadPluginList();
+        _plugins = PluginCatalog.Load();
         _newConfigPluginName = _plugins.FirstOrDefault(p => p.Type.ToString() == _newConfigType)?.Name ?? "";
         AppState.EntityChanged += OnEntityChanged;
         MenuCoordinator.Register(CloseMenu);
@@ -539,7 +539,7 @@
         _ = InvokeAsync(() =>
         {
             if (kind is AppStateService.ChangeKind.Catalog or AppStateService.ChangeKind.Reload)
-                _plugins = LoadPluginList();
+                _plugins = PluginCatalog.Load();
             StateHasChanged();
         });
     }
@@ -547,7 +547,9 @@
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (!firstRender) return;
-        var savedTab = await JS.InvokeAsync<int?>("snet.pluginSettingsTab.get");
+        int? savedTab;
+        try { savedTab = await JS.InvokeAsync<int?>("snet.pluginSettingsTab.get"); }
+        catch (JSDisconnectedException) { return; }
         if (savedTab is 0 or 1 && savedTab != _tab)
         {
             _tab = savedTab.Value;
@@ -558,7 +560,8 @@
     private async Task SelectTabAsync(int tab)
     {
         _tab = tab;
-        await JS.InvokeVoidAsync("snet.pluginSettingsTab.set", tab);
+        try { await JS.InvokeVoidAsync("snet.pluginSettingsTab.set", tab); }
+        catch (JSDisconnectedException) { }
     }
 
     /// <summary>全局互斥回调：其他菜单打开前先收起本页菜单</summary>
@@ -620,15 +623,7 @@
         _configAction = null;
         _pluginAction = null;
         if (open) _configAction = item;
-        if (open)
-        {
-            _jsRef ??= DotNetObjectReference.Create(this);
-            await JS.InvokeVoidAsync("snet.outsideClick.register", _jsRef, _outsideClickOwner);
-        }
-        else
-        {
-            await JS.InvokeVoidAsync("snet.outsideClick.unregister", _outsideClickOwner);
-        }
+        await OutsideClickHelper.SetOpenAsync(JS, this, ref _jsRef, _outsideClickOwner, open);
     }
 
     private bool IsPluginActionsOpen(PluginListModel item) => ReferenceEquals(_pluginAction, item);
@@ -642,15 +637,7 @@
         _pluginAction = null;
         _configAction = null;
         if (open) _pluginAction = item;
-        if (open)
-        {
-            _jsRef ??= DotNetObjectReference.Create(this);
-            await JS.InvokeVoidAsync("snet.outsideClick.register", _jsRef, _outsideClickOwner);
-        }
-        else
-        {
-            await JS.InvokeVoidAsync("snet.outsideClick.unregister", _outsideClickOwner);
-        }
+        await OutsideClickHelper.SetOpenAsync(JS, this, ref _jsRef, _outsideClickOwner, open);
     }
 
     [JSInvokable]
@@ -659,32 +646,6 @@
         _configAction = null;
         _pluginAction = null;
         InvokeAsync(StateHasChanged);
-    }
-
-    private List<PluginListModel> LoadPluginList()
-    {
-        if (!File.Exists(WebPaths.PluginListConfigPath)) return new();
-        try
-        {
-            var list = PluginHandlerCore.GetPluginUIConfig<ObservableCollection<PluginListModel>>(WebPaths.PluginListConfigPath)?.ToList() ?? new();
-            // 路径规范化：旧数据目录（data/）迁移或 WPF 互拷后 Path 可能失效，回退到本数据目录 lib/{type}/{原目录名}
-            foreach (var p in list)
-            {
-                var path = p.PluginDetails?.Path;
-                if (!string.IsNullOrEmpty(path) && !Directory.Exists(path))
-                {
-                    var dirName = Path.GetFileName(Path.TrimEndingDirectorySeparator(path));
-                    var fallback = Path.Combine(WebPaths.FilePath, p.Type.ToString().ToLower(), dirName);
-                    if (Directory.Exists(fallback) && p.PluginDetails is not null) p.PluginDetails.Path = fallback;
-                }
-            }
-            // 加载去重（历史热更新可能遗留同名条目）
-            return list.GroupBy(p => p.Name).Select(g => g.Last()).ToList();
-        }
-        catch
-        {
-            return new();
-        }
     }
 
     /// <summary>参数 JSON 序列化：中文不转义（UnsafeRelaxedJsonEscaping），UTF-8 原文存储</summary>
@@ -699,7 +660,8 @@
     private async Task TriggerUploadAsync()
     {
         _uploadStatus = null;
-        await JS.InvokeVoidAsync("snet.clickFileInput");
+        try { await JS.InvokeVoidAsync("snet.clickFileInput"); }
+        catch (JSDisconnectedException) { }
     }
 
     private async Task OnUploadAsync(InputFileChangeEventArgs e)
@@ -719,7 +681,11 @@
             Toast.Error(T("插件包超过 100MB 限制"));
             return;
         }
-        var type = Enum.Parse<PluginType>(_uploadType);
+        if (!Enum.TryParse<PluginType>(_uploadType, out var type) || type is not (PluginType.Daq or PluginType.Mq))
+        {
+            Toast.Error(T("插件路径不合法"));
+            return;
+        }
         var zipName = Path.GetFileNameWithoutExtension(file.Name);
         // 安全：插件名白名单（防 ".." / "." / 空名 等路径穿越），并对齐 NuGet 包名规则
         if (string.IsNullOrEmpty(zipName) || zipName is "." or ".." || !PluginNameRegex.IsMatch(zipName))
@@ -727,9 +693,9 @@
             Toast.Error(T("插件包名不合法"));
             return;
         }
-        var typePath = Path.Combine(WebPaths.FilePath, _uploadType.ToLower());
+        var typePath = Path.Combine(WebPaths.FilePath, type.ToString().ToLowerInvariant());
         var libPath = Path.Combine(typePath, zipName);
-        if (!Path.GetFullPath(libPath).StartsWith(Path.GetFullPath(typePath) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+        if (!PluginDirectory.IsPackage(WebPaths.FilePath, type, libPath))
         {
             Toast.Error(T("插件路径不合法"));
             return;
@@ -803,7 +769,7 @@
     private async Task InstallUploadedAsync(string tempPath, PluginType type, string zipName,
         List<(PluginModel Model, object? Param)> result, bool hotUpdate)
     {
-        var typePath = Path.Combine(WebPaths.FilePath, type.ToString().ToLower());
+        var typePath = Path.Combine(WebPaths.FilePath, type.ToString().ToLowerInvariant());
         var libPath = Path.Combine(typePath, zipName);
         await PluginHandlerCore.MutationGate.WaitAsync();
         var stoppedDevices = new List<DeviceRuntime>();
@@ -811,8 +777,15 @@
         string[] suspendedServers = [];
         try
         {
+            // 用户确认等待期间目录或插件清单可能已变化，必须在变更门内重新校验。
+            if (!PluginDirectory.IsPackage(WebPaths.FilePath, type, libPath))
+                throw new InvalidDataException(T("插件路径不合法"));
+            var newList = PluginCatalog.Load(forUpdate: true);
+            var oldNames = newList.Where(p => PluginCatalog.SamePath(p.PluginDetails?.Path, libPath)).Select(p => p.Name).ToArray();
             if (hotUpdate)
             {
+                if (oldNames.Length == 0 && !PluginDownloadHandler.IsPublishedOutput(libPath))
+                    throw new InvalidDataException(T("插件路径不合法"));
                 // 停用使用该插件的运行设备（类名→包名映射由 RuntimeManager 统一处理，对齐 WPF libPath == DaqPluginPath 判定）
                 stoppedDevices = await RuntimeManager.StopDevicesUsingPluginAsync(type, zipName);
                 // 卸载程序集前优雅停止 UA/MQTT 服务端：释放监听端口。
@@ -841,13 +814,13 @@
             }
 
             var names = new List<string>();
-            // 落盘用副本：界面列表保持旧引用——上传成功不自动刷新列表，由工具栏"刷新"按钮手动加载
-            var newList = LoadPluginList();
+            // 新包可能已删除部分接口，必须同时清除同包的旧清单条目。
+            newList.RemoveAll(p => PluginCatalog.SamePath(p.PluginDetails?.Path, libPath));
             foreach (var (model, _) in result)
             {
                 model.Path = libPath;
                 // 热更新/重复上传时先移除同名旧列表项，避免落盘出现重复
-                newList.RemoveAll(p => p.Name == model.Name);
+                newList.RemoveAll(p => p.Type == type && p.Name == model.Name);
                 newList.Add(new PluginListModel(model.Name, type, model.Version, DateTime.Now, model));
                 names.Add(model.Name);
             }
@@ -855,8 +828,7 @@
             try
             {
                 // 独立探测不改变正式注册；替换前卸载旧包，再从最终目录注册并验证。
-                foreach (var name in names.Concat(
-                    newList.Where(p => SamePluginPath(p.PluginDetails?.Path, libPath)).Select(p => p.Name)).Distinct())
+                foreach (var name in names.Concat(oldNames).Distinct())
                 {
                     try { await PluginHandlerCore.PluginOperate.RemovePluginAsync(name); } catch { /* 未注册忽略 */ }
                 }
@@ -973,9 +945,6 @@
         _uploading = false;
     }
 
-    /// <summary>保存插件清单（写门串行 + 重试写，对齐 ProjectConfig 落盘方式）。失败抛 IOException（调用方 catch 提示）</summary>
-    private async Task SavePluginListAsync() => await SavePluginListAsync(_plugins);
-
     /// <summary>按指定列表落盘（上传成功路径用副本落盘，界面列表不刷新）</summary>
     private async Task SavePluginListAsync(List<PluginListModel> list)
     {
@@ -993,12 +962,10 @@
         }
     }
 
-    private Task RefreshPluginList()
+    private void RefreshPluginList()
     {
-        _plugins = LoadPluginList();
+        _plugins = PluginCatalog.Load();
         _uploadStatus = null; // 手动刷新视为已查看上传结果，清除成功/失败状态条
-        StateHasChanged();
-        return Task.CompletedTask;
     }
 
     /// <summary>卡片"移除"按钮：记录待移除插件并弹出确认</summary>
@@ -1006,7 +973,7 @@
     {
         _removingPlugin = item;
         // 同 dll 目录（PluginDetails.Path 一致）的其他插件条目将一并移除（对齐 WPF PrivateRemovalPlugin）
-        _removingSharedCount = Math.Max(0, _plugins.Count(p => SamePluginPath(p.PluginDetails?.Path, item.PluginDetails?.Path)) - 1);
+        _removingSharedCount = Math.Max(0, _plugins.Count(p => PluginCatalog.SamePath(p.PluginDetails?.Path, item.PluginDetails?.Path)) - 1);
         _confirmRemove = true;
     }
 
@@ -1023,14 +990,25 @@
         {
             await OperateInfoAsync($"移除插件：{selected.Name}");
             var path = selected.PluginDetails?.Path;
+            // 缓存的清单可能指向已迁移的 WPF 数据目录。外部目录不得删除，旧界面也不能卸载其他会话刚替换的插件。
+            var current = PluginCatalog.Load(forUpdate: true);
+            if (!PluginDirectory.IsPackage(WebPaths.FilePath, selected.Type, path)
+                || !current.Any(p => p.Type == selected.Type && p.Name == selected.Name && p.Time == selected.Time
+                    && PluginCatalog.SamePath(p.PluginDetails?.Path, path)))
+                throw new InvalidDataException(T("插件路径不合法"));
             var packName = string.IsNullOrEmpty(path) ? selected.Name : Path.GetFileName(Path.TrimEndingDirectorySeparator(path));
             await RuntimeManager.StopDevicesUsingPluginAsync(selected.Type, packName);
             var removed = await PluginHandlerCore.PluginOperate.RemovePluginAsync(selected.Name);
             if (!removed && !string.IsNullOrEmpty(path) && Directory.Exists(path))
                 throw new IOException(T("插件移除失败"));
-            if (!string.IsNullOrEmpty(path) && Directory.Exists(path)) Directory.Delete(path, true);
-            var current = LoadPluginList();
-            current.RemoveAll(p => SamePluginPath(p.PluginDetails?.Path, path) || p.Name == selected.Name);
+            if (Directory.Exists(path))
+            {
+                // 等待设备和驱动退出时目录可能被外部改动，执行删除前再次确认归属。
+                if (!PluginDirectory.IsPackage(WebPaths.FilePath, selected.Type, path))
+                    throw new InvalidDataException(T("插件路径不合法"));
+                Directory.Delete(path, true);
+            }
+            current.RemoveAll(p => p.Type == selected.Type && PluginCatalog.SamePath(p.PluginDetails?.Path, path));
             await SavePluginListAsync(current);
             _plugins = current;
             _uploadStatus = new UploadStatus(string.Format(T("插件已移除：{0}"), selected.Name), false);
@@ -1043,17 +1021,6 @@
             Toast.Error(T("插件移除失败") + ": " + ex.Message);
         }
         finally { PluginHandlerCore.MutationGate.Release(); }
-        StateHasChanged();
-    }
-
-    /// <summary>同 dll 目录判定（对齐 WPF PluginDetails.Path 一致即同包），忽略大小写与尾分隔符差异</summary>
-    private static bool SamePluginPath(string? a, string? b)
-    {
-        if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b)) return false;
-        return string.Equals(
-            a.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-            b.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-            StringComparison.OrdinalIgnoreCase);
     }
 
     private async Task VerifyStatusAsync()
@@ -1624,7 +1591,6 @@
         await LoadParamDefAsync();
     }
 
-    /// <summary>从参数 JSON 顶层读取 SN 字段（大小写不敏感）</summary>
     // ================= 组包 / WebApi 设置（对齐 WPF SettingsAutoPack/UpdateAutoPack/RemoveAutoPack + SettingsWebApi 系列） =================
 
     private void OpenAutoPack(PluginConfigModel item)
@@ -1717,47 +1683,9 @@
             return ProjectHandlerCore.IsPluginReferenced(AppState.ProjectDict, guid);
     }
 
-    /// <summary>插件配置文件名 = ConfigFormat 模板格式化 SN（对齐 WPF AddPluginConfigAsync），无模板时回退原始 SN</summary>
-    private static string BuildConfigFileName(PluginListModel? plugin, string sn)
-    {
-        var format = plugin?.PluginDetails.ConfigFormat;
-        if (string.IsNullOrWhiteSpace(format)) return sn;
-        try
-        {
-            return string.Format(format, sn);
-        }
-        catch (FormatException)
-        {
-            // 插件清单 ConfigFormat 异常（多占位符/不配对花括号）：回退原始 SN，不让外部数据中断保存
-            return sn;
-        }
-    }
-
     /// <summary>插件参数文件目录 config/{daq|mq}（对齐 WPF GlobalConfigModel.ConfigPath 布局）</summary>
     private static string TypeConfigDir(PluginType type) =>
         type == PluginType.Daq ? WebPaths.DaqPluginConfigPath : WebPaths.MqPluginConfigPath;
-
-    private static string? ExtractSnFromParam(string param)
-    {
-        if (string.IsNullOrWhiteSpace(param)) return null;
-        try
-        {
-            using var doc = System.Text.Json.JsonDocument.Parse(param);
-            if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object) return null;
-            foreach (var prop in doc.RootElement.EnumerateObject())
-            {
-                if (prop.Name.Equals("SN", StringComparison.OrdinalIgnoreCase))
-                    return prop.Value.ValueKind == System.Text.Json.JsonValueKind.String
-                        ? prop.Value.GetString()
-                        : prop.Value.ToString();
-            }
-        }
-        catch
-        {
-            return null;
-        }
-        return null;
-    }
 
     private static string FormatParam(string param)
     {
@@ -1800,23 +1728,10 @@
             Toast.Error($"{T("参数校验失败")}：{invalid.Description} {invalid.Error}");
             return;
         }
-        var sn = ExtractSnFromParam(param);
+        var sn = PluginConfigModel.ExtractSnFromParam(param);
         if (string.IsNullOrWhiteSpace(sn))
         {
             Toast.Warning(T("参数中缺少 SN，请在参数 JSON 中填写 SN"));
-            return;
-        }
-
-        var candidateFileName = BuildConfigFileName(
-            _editingConfig is null
-                ? _plugins.FirstOrDefault(p => p.Name == _newConfigPluginName && p.Type.ToString() == _newConfigType)
-                : _plugins.FirstOrDefault(p => p.Name == _editingConfig.Name && p.Type == _editingConfig.Type),
-            sn);
-        var candidateDir = _editingConfig is null ? TypeConfigDir(Enum.Parse<PluginType>(_newConfigType)) :
-            (string.IsNullOrWhiteSpace(_editingConfig.ConfigPath) ? TypeConfigDir(_editingConfig.Type) : _editingConfig.ConfigPath);
-        if (!PluginConfigModel.TryResolveConfigFilePath(candidateDir, candidateFileName, out _))
-        {
-            Toast.Error(T("SN 不能包含路径或非法文件名字符"));
             return;
         }
 
@@ -1838,13 +1753,13 @@
                 AppStateService.NormalizeConfigPath(_editingConfig);
                 if (string.IsNullOrWhiteSpace(_editingConfig.ConfigPath))
                     _editingConfig.ConfigPath = TypeConfigDir(_editingConfig.Type);
-                // 对齐 WPF UpdatePluginConfigAsync 子串替换语义（不依赖 ConfigFormat）：
-                // 旧 SN 从原参数提取后在既有文件名中替换；参数中无旧 SN 时回退 ConfigFormat 模板
-                var oldRawSn = ExtractSnFromParam(_editingConfig.Param);
                 var oldFileName = _editingConfig.SN;
-                var newFileName = !string.IsNullOrWhiteSpace(oldRawSn) && oldFileName.Contains(oldRawSn)
-                    ? oldFileName.Replace(oldRawSn, sn)
-                    : BuildConfigFileName(plugin, sn);
+                var newFileName = _editingConfig.GetConfigFileName(sn, plugin?.PluginDetails.ConfigFormat);
+                if (!PluginConfigModel.TryResolveConfigFilePath(_editingConfig.ConfigPath, newFileName, out _))
+                {
+                    Toast.Error(T("SN 不能包含路径或非法文件名字符"));
+                    return;
+                }
                 if (AppState.PluginDict.Values.Any(p => p.Guid != _editingConfig.Guid && p.SN == newFileName))
                 {
                     Toast.Error(T("SN 已存在"));
@@ -1881,9 +1796,13 @@
                 }
                 // 对齐 WPF AddPluginConfigAsync：SN = 文件名，同步写入 per-SN 参数文件
                 var configDir = TypeConfigDir(plugin.Type);
-                var fileName = BuildConfigFileName(plugin, sn);
-                if (!PluginConfigModel.TryResolveConfigFilePath(configDir, fileName, out var configFile) ||
-                    File.Exists(configFile) || AppState.PluginDict.Values.Any(p => p.SN == fileName))
+                var fileName = PluginConfigModel.BuildConfigFileName(plugin.PluginDetails.ConfigFormat, sn);
+                if (!PluginConfigModel.TryResolveConfigFilePath(configDir, fileName, out var configFile))
+                {
+                    Toast.Error(T("SN 不能包含路径或非法文件名字符"));
+                    return;
+                }
+                if (File.Exists(configFile) || AppState.PluginDict.Values.Any(p => p.SN == fileName))
                 {
                     Toast.Error(T("添加失败，插件配置文件已经存在"));
                     return;
@@ -1900,7 +1819,7 @@
                     ConfigPath = configDir,
                     Status = false
                 };
-                if (!config.UpdateLocalConfig())
+                if (!config.CreateLocalConfig())
                 {
                     Toast.Error(T("插件配置写入失败"));
                     return;

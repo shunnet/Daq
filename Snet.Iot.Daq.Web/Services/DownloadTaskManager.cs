@@ -144,6 +144,11 @@ public sealed class DownloadTaskManager : IAsyncDisposable
         { PackName = m.PackName, Version = m.Version }).ToList();
         var names = packages.Select(m => m.PackName).ToList();
         if (names.Count == 0) throw new ArgumentException("请选择至少一个插件", nameof(models));
+        // lib/daq 和 lib/mq 是正式安装区，下载阶段不能把它们当作普通发布产物替换。
+        if (names.Any(name => string.Equals(name, "daq", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(name, "mq", StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException("插件包名不合法");
+        var batchName = string.Join(", ", names);
         DownloadJob job;
         lock (_gate)
         {
@@ -152,16 +157,14 @@ public sealed class DownloadTaskManager : IAsyncDisposable
             // 入队前清理终态任务（否则第 10 次下载后队列永久满）
             _jobs.RemoveAll(j => j.Status is "完成" or "失败" or "已取消");
             // 同名去重 + 队列上限，防反复点击积压
-            if (_jobs.Any(j => j.PackName == string.Join(", ", names.Take(3)) && j.Status is "排队" or "下载中"))
-            {
-                _logger.Push($"[Warn] 同名插件下载任务已存在: {names.FirstOrDefault()}");
-                return Task.FromResult(_jobs.First(j => j.PackName == string.Join(", ", names.Take(3))).Id);
-            }
+            // 不能只比前三个包，否则用户勾选的后续包会被误判成重复任务而遗漏。
+            var active = _jobs.FirstOrDefault(j => j.PackName == batchName && j.Status is "排队" or "下载中" or "安装中");
+            if (active is not null) return Task.FromResult(active.Id);
             if (_jobs.Count >= 10)
                 throw new InvalidOperationException("下载队列已满（上限 10）");
             // 取消令牌在入队即创建：SDK 探测窗口内的「停止下载」也能生效
             _stopCts ??= new CancellationTokenSource();
-            job = new DownloadJob(id, string.Join(", ", names.Take(3)), "排队", 0, null);
+            job = new DownloadJob(id, batchName, "排队", 0, null);
             _jobs.Add(job);
             _runningTasks.RemoveAll(static task => task.IsCompleted);
             _runningTasks.Add(RunAsync(job, packages, _stopCts.Token));
@@ -191,7 +194,7 @@ public sealed class DownloadTaskManager : IAsyncDisposable
             token.ThrowIfCancellationRequested();
             Update(job with { Status = "下载中", Progress = 10 });
             _logger.Push($"[Info] 开始下载插件: {job.PackName}");
-            using var handler = new PluginDownloadHandler(WebPaths.FilePath);
+            await using var handler = new PluginDownloadHandler(WebPaths.FilePath);
             var ok = await handler.DownloadAsync(packages, zip: true, token);
             token.ThrowIfCancellationRequested();
             if (!ok)
@@ -260,7 +263,8 @@ public sealed class DownloadTaskManager : IAsyncDisposable
                 try
                 {
                     var srcPath = Path.Combine(WebPaths.FilePath, name);
-                    if (!Directory.Exists(srcPath)) continue;
+                    if (!PluginDownloadHandler.IsPublishedOutput(srcPath))
+                        throw new InvalidDataException("插件发布目录无效");
                     // 探测 Daq / Mq 接口
                     foreach (var type in new[] { Snet.Model.@enum.PluginType.Daq, Snet.Model.@enum.PluginType.Mq })
                     {
@@ -270,10 +274,18 @@ public sealed class DownloadTaskManager : IAsyncDisposable
                         var result = await PluginHandlerCore.ProbePluginAsync(srcPath, iName, token);
                         if (result.Count == 0) continue;
                         // 归位到 lib/{type小写}/{name}/
-                        var typePath = Path.Combine(WebPaths.FilePath, type.ToString().ToLower());
+                        var typePath = Path.Combine(WebPaths.FilePath, type.ToString().ToLowerInvariant());
                         var targetPath = Path.Combine(typePath, name);
+                        if (!PluginDirectory.IsPackage(WebPaths.FilePath, type, targetPath))
+                            throw new InvalidDataException("插件路径不合法");
                         Directory.CreateDirectory(typePath);
-                        var isHotUpdate = Directory.Exists(targetPath) || LoadPluginList().Any(p => p.Name == name);
+                        var pluginList = PluginCatalog.Load(forUpdate: true);
+                        // 一个包可包含多个不同类名；以目录为准，避免热更新后清单残留已移除的接口。
+                        var oldPlugins = pluginList.Where(p => p.Type == type
+                            && PluginCatalog.SamePath(p.PluginDetails?.Path, targetPath)).ToList();
+                        if (Directory.Exists(targetPath) && oldPlugins.Count == 0 && !PluginDownloadHandler.IsPublishedOutput(targetPath))
+                            throw new InvalidDataException("安装目录已存在且不属于已登记的插件");
+                        var isHotUpdate = Directory.Exists(targetPath) || oldPlugins.Count > 0;
                         string? backupPath = null;
                         if (isHotUpdate)
                         {
@@ -287,11 +299,6 @@ public sealed class DownloadTaskManager : IAsyncDisposable
                             {
                                 suspendedServers = await _hosted.SuspendServerServicesAsync();
                                 serversSuspended = true;
-                            }
-                            // 卸载旧程序集并回收，避免文件锁/旧实例残留（对齐 WPF PrivateRemovalPlugin）
-                            foreach (var old in LoadPluginList().Where(p => p.Name == name))
-                            {
-                                try { await PluginHandlerCore.PluginOperate.RemovePluginAsync(old.Name); } catch { /* 未注册/已卸载忽略 */ }
                             }
                         }
                         if (Directory.Exists(targetPath))
@@ -323,9 +330,10 @@ public sealed class DownloadTaskManager : IAsyncDisposable
                         }
                         // 独立探测不会改变正式注册，归位后仍须从最终目录加载插件，
                         // 不重注册则设备启动采集报"插件尚未加载"（对齐 WPF InitPlugin(libPath) 流程）
-                        foreach (var (model, _) in result)
+                        // 目录归位成功后才卸载，移动失败时原注册仍可直接恢复采集。
+                        foreach (var pluginName in oldPlugins.Select(p => p.Name).Concat(result.Select(p => p.Model.Name)).Distinct())
                         {
-                            try { await PluginHandlerCore.PluginOperate.RemovePluginAsync(model.Name); } catch { /* 未注册忽略 */ }
+                            try { await PluginHandlerCore.PluginOperate.RemovePluginAsync(pluginName); } catch { /* 未注册忽略 */ }
                         }
                         try
                         {
@@ -344,12 +352,12 @@ public sealed class DownloadTaskManager : IAsyncDisposable
                             }
                             throw;
                         }
-                        var pluginList = LoadPluginList();
+                        foreach (var old in oldPlugins) pluginList.Remove(old);
                         foreach (var (model, _) in result)
                         {
                             model.Path = targetPath;
                             var plugin = new PluginListModel(model.Name, type, model.Version, DateTime.Now, model);
-                            var index = pluginList.FindIndex(p => p.Name == plugin.Name);
+                            var index = pluginList.FindIndex(p => p.Type == type && p.Name == plugin.Name);
                             if (index >= 0) pluginList[index] = plugin;
                             else pluginList.Add(plugin);
                         }
@@ -425,19 +433,6 @@ public sealed class DownloadTaskManager : IAsyncDisposable
     #endregion
 
     #region 列表读取与状态更新
-    private static List<PluginListModel> LoadPluginList()
-    {
-        if (!File.Exists(WebPaths.PluginListConfigPath)) return new();
-        try
-        {
-            return PluginHandlerCore.GetPluginUIConfig<System.Collections.ObjectModel.ObservableCollection<PluginListModel>>(WebPaths.PluginListConfigPath)?.ToList() ?? new();
-        }
-        catch
-        {
-            return new();
-        }
-    }
-
     private void Update(DownloadJob job)
     {
         lock (_gate)
