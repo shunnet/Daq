@@ -18,7 +18,13 @@
 </p>
 
 <p align="center">
-  <a href="https://www.bilibili.com/video/BV1gskrzxE85/"><b>🎬 Hands-on Demo (Bilibili, Chinese)</b></a> ·
+  <a href="https://www.bilibili.com/video/BV1392jzPEB4/"><b>🎬 Bilibili walkthrough · Why does the dashboard still show the fan as off?</b></a><br/>
+  Trace the fan signal from its device address to the MQTT topic and check the forwarding logs.<br/>
+  <sub>Mandarin narration · Simplified Chinese subtitles</sub>
+</p>
+
+<p align="center">
+  <a href="https://www.bilibili.com/video/BV1gskrzxE85/"><b>🎬 Earlier hands-on demo (Bilibili, Chinese)</b></a> ·
   <a href="https://github.com/shunnet/Daq/releases/latest"><b>📥 Download Latest Release</b></a>
 </p>
 

@@ -18,7 +18,13 @@
 </p>
 
 <p align="center">
-  <a href="https://www.bilibili.com/video/BV1gskrzxE85/"><b>🎬 B 站实操</b></a> ·
+  <a href="https://www.bilibili.com/video/BV1392jzPEB4/"><b>🎬 B 站项目介绍 · 风机开了，大屏为什么没动？</b></a><br/>
+  跟踪一号风机的开关信号，逐步核对采集地址、MQTT 主题和转发记录。<br/>
+  <sub>普通话讲解 · 简体中文字幕</sub>
+</p>
+
+<p align="center">
+  <a href="https://www.bilibili.com/video/BV1gskrzxE85/"><b>🎬 B 站旧版实操</b></a> ·
   <a href="https://github.com/shunnet/Daq/releases/latest"><b>📥 下载最新版</b></a>
 </p>
 
