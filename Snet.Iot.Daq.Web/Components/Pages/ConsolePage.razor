@@ -3,16 +3,13 @@
 @rendermode @(new InteractiveServerRenderMode(prerender: false))
 @inherits LocalizedComponentBase
 @using Microsoft.AspNetCore.Authorization
-@using Snet.Iot.Daq.Core.handler
 @using Snet.Iot.Daq.Web.Components.Shared
-@using Snet.Utility
 @attribute [Authorize]
 @inject DeviceRuntimeManager RuntimeManager
 @inject MonitorSampler Sampler
 @inject LoggerBuffer LogBuffer
 @inject AppStateService AppState
 @inject ToastService Toast
-@inject DaqHostedService Host
 @inject IJSRuntime JS
 
 @code {
@@ -34,11 +31,16 @@
 <div class="card console-devices">
     <div class="card-header page-card-header">
         <h1 class="card-title"><i class="bi bi-activity me-2"></i>@T("控制台")</h1>
-        <div class="d-flex gap-2">
-            <button class="btn btn-sm" @onclick="() => OpenGraph(null)"><i class="bi bi-diagram-3"></i>@T("通信图谱")</button>
+        <div class="console-tools">
+            <button class="console-tool" aria-label="@T("通信图谱")" title="@T("通信图谱")" @onclick="() => OpenGraph(null)">
+                <i class="bi bi-diagram-3"></i><span>@T("通信图谱")</span>
+            </button>
+            <ConsoleServices IsAdmin="_isAdmin" />
             @if (_isAdmin)
             {
-                <button class="btn btn-sm" disabled="@_refreshing" @onclick="RefreshAsync"><i class="bi bi-arrow-clockwise"></i>@T("刷新")</button>
+                <button class="console-tool" aria-label="@T("刷新")" title="@T("刷新")" disabled="@_refreshing" @onclick="RefreshAsync">
+                    <i class="bi bi-arrow-clockwise"></i><span>@T("刷新")</span>
+                </button>
             }
         </div>
     </div>
@@ -134,51 +136,6 @@
                 <div class="monitor-bar"><div class="monitor-bar-fill monitor-bar-ram" style="width: @Math.Min(100, _ramMb)%"></div></div>
             </div>
         </div>
-        <!-- 服务端管理（对齐 WPF 控制台 MqttServer/OpcUaServer 按钮）：卡片式布局，操作按钮仅管理员可见，卡片+状态所有人可见 -->
-        <div class="server-grid">
-            <div class="server-card @(AppState.MqttService is not null ? "on" : "")">
-                <div class="server-head">
-                    <i class="bi bi-broadcast"></i>
-                    <span class="server-name">MQTT</span>
-                    <span class="tag @(AppState.MqttService is not null ? "tag-success" : "")">@(AppState.MqttService is not null ? @T("已启动") : @T("未启动"))</span>
-                </div>
-                @if (_isAdmin)
-                {
-                    <div class="server-actions">
-                        @if (AppState.MqttService is null)
-                        {
-                            <button class="btn btn-sm btn-primary" @onclick='() => StartServerAsync("mqtt")'><i class="bi bi-play"></i>@T("启动")</button>
-                        }
-                        else
-                        {
-                            <button class="btn btn-sm" @onclick='() => StopServerAsync("mqtt")'><i class="bi bi-stop"></i>@T("停止")</button>
-                        }
-                        <button class="btn btn-sm" @onclick='() => EditServerConfigAsync("mqtt")'><i class="bi bi-pencil"></i>@T("修改")</button>
-                    </div>
-                }
-            </div>
-            <div class="server-card @(AppState.UaService is not null ? "on" : "")">
-                <div class="server-head">
-                    <i class="bi bi-cpu"></i>
-                    <span class="server-name">OPC UA</span>
-                    <span class="tag @(AppState.UaService is not null ? "tag-success" : "")">@(AppState.UaService is not null ? @T("已启动") : @T("未启动"))</span>
-                </div>
-                @if (_isAdmin)
-                {
-                    <div class="server-actions">
-                        @if (AppState.UaService is null)
-                        {
-                            <button class="btn btn-sm btn-primary" @onclick='() => StartServerAsync("ua")'><i class="bi bi-play"></i>@T("启动")</button>
-                        }
-                        else
-                        {
-                            <button class="btn btn-sm" @onclick='() => StopServerAsync("ua")'><i class="bi bi-stop"></i>@T("停止")</button>
-                        }
-                        <button class="btn btn-sm" @onclick='() => EditServerConfigAsync("ua")'><i class="bi bi-pencil"></i>@T("修改")</button>
-                    </div>
-                }
-            </div>
-        </div>
     </div>
 
     <div class="card console-log">
@@ -199,23 +156,7 @@
     <DeviceGraph InitialId="@_initialGraphId" OnClose="() => _graphOpen = false" />
 }
 
-@if (_editServerKind is not null)
-{
-    <ModalDialog Title="@T("修改服务配置")" TitleIcon="bi-gear" OnClose="CloseServerConfig">
-        <ChildContent>
-            <div class="form-field">
-                <label>@T("服务配置")</label>
-                <textarea class="mono param-json config-json-input" @bind="_serverConfigJson"></textarea>
-            </div>
-        </ChildContent>
-        <Footer>
-            <button class="btn" @onclick="CloseServerConfig"><i class="bi bi-x-lg"></i>@T("取消")</button>
-            <button class="btn btn-primary" @onclick="SaveServerConfigAsync"><i class="bi bi-check-lg"></i>@T("保存")</button>
-        </Footer>
-    </ModalDialog>
-}
-
-    <Toast />
+<Toast />
 @code {
     private bool _graphOpen;
     private string? _initialGraphId;
@@ -223,6 +164,7 @@
     /// <summary>只传入首次定位所需的设备标识，后续切换由共享图谱处理，不持有已释放的设备。</summary>
     private void OpenGraph(string? deviceId)
     {
+        MenuCoordinator.CloseAllOthers();
         _initialGraphId = deviceId;
         _graphOpen = true;
     }
@@ -231,23 +173,24 @@
     private double _ramMb;
     private double _totalRamMb;
     private List<string> _logLines = new();
-    private string? _editServerKind;
-    private string _serverConfigJson = "";
-    private bool _serverBusy;
 
     protected override void OnInitialized()
     {
         base.OnInitialized();
         RuntimeManager.RuntimesChanged += OnRuntimesChanged;
         RuntimeManager.RuntimeStateChanged += OnRuntimeStateChanged;
-        AppState.ServerStateChanged += OnServerStateChanged;
         AppState.EntityChanged += OnEntityChanged;
         Sampler.Sample += OnSample;
         LogBuffer.Changed += OnLogChanged;
-        _logLines = LogBuffer.Snapshot();
+        _logLines = LogBuffer.Snapshot(Localization.CurrentLanguage);
     }
 
-    private void OnServerStateChanged() => InvokeAsync(StateHasChanged);
+    /// <summary>语言切换只重新选取当前电路的宿主日志，不清空其他设备输出。</summary>
+    protected override Task OnLanguageChangedCoreAsync()
+    {
+        _logLines = LogBuffer.Snapshot(Localization.CurrentLanguage);
+        return Task.CompletedTask;
+    }
 
     /// <summary>感知更新：快照同步由 DeviceRuntimeManager 订阅 EntityChanged 完成（不依赖本电路在线），这里只负责重渲染</summary>
     private void OnEntityChanged(AppStateService.ChangeKind kind) => InvokeAsync(StateHasChanged);
@@ -291,7 +234,7 @@
             Interlocked.Exchange(ref _renderPending, 0);
             if (_disposed) return;
             if (Interlocked.Exchange(ref _logChanged, 0) != 0)
-                _logLines = LogBuffer.Snapshot();
+                _logLines = LogBuffer.Snapshot(Localization.CurrentLanguage);
             StateHasChanged();
         });
     }
@@ -299,6 +242,7 @@
     /// <summary>避免连续点击重复排队，只有本轮项目同步结束后才提示实际加载数量。</summary>
     private async Task RefreshAsync()
     {
+        MenuCoordinator.CloseAllOthers();
         if (_refreshing) return;
         _refreshing = true;
         try
@@ -429,117 +373,6 @@
         Toast.Success(on ? T("添加软启采集成功") : T("取消软启采集成功"));
     }
 
-    /// <summary>启动服务端（对齐 WPF MqttServerStartAsync / OpcUaServerStartAsync：首次写默认配置再启动）</summary>
-    private async Task StartServerAsync(string kind)
-    {
-        if (_serverBusy) return;
-        await OperateInfoAsync($"启动服务端：{kind}");
-        _serverBusy = true;
-        try
-        {
-            var (ok, msg) = await Host.StartServerAsync(kind);
-            Toast.Show(msg, ok ? "success" : "error");
-        }
-        finally
-        {
-            _serverBusy = false;
-        }
-    }
-
-    /// <summary>停止服务端（对齐 WPF MqttServerStopAsync / OpcUaServerStopAsync）</summary>
-    private async Task StopServerAsync(string kind)
-    {
-        if (_serverBusy) return;
-        await OperateInfoAsync($"停止服务端：{kind}");
-        _serverBusy = true;
-        try
-        {
-            var (ok, msg) = await Host.StopServerAsync(kind);
-            Toast.Show(msg, ok ? "success" : "warning");
-        }
-        finally
-        {
-            _serverBusy = false;
-        }
-    }
-
-    /// <summary>修改服务端配置（对齐 WPF MqttServerUpdateAsync / OpcUaServerUpdateAsync：弹窗编辑 Basics JSON 后写盘）</summary>
-    private async Task EditServerConfigAsync(string kind)
-    {
-        _editServerKind = kind;
-        var path = kind == "mqtt" ? WebPaths.MqttServerConfigPath : WebPaths.UaServerConfigPath;
-        _serverConfigJson = File.Exists(path) ? await File.ReadAllTextAsync(path) : "{}";
-    }
-
-    private void CloseServerConfig()
-    {
-        _editServerKind = null;
-        _serverConfigJson = "";
-    }
-
-    private async Task SaveServerConfigAsync()
-    {
-        var kind = _editServerKind;
-        if (kind is null) return;
-        try
-        {
-            using var doc = System.Text.Json.JsonDocument.Parse(_serverConfigJson);
-            if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object)
-            {
-                Toast.Error(T("参数 JSON 错误"));
-                return;
-            }
-            Directory.CreateDirectory(WebPaths.ServerConfigPath);
-            var path = kind == "mqtt" ? WebPaths.MqttServerConfigPath : WebPaths.UaServerConfigPath;
-            // JSON 语法正确还不够，先确保可以反序列化为对应配置类型。
-            if (kind == "mqtt")
-                _ = _serverConfigJson.ToJsonEntity<Snet.Mqtt.service.MqttServiceData.Basics>()
-                    ?? throw new InvalidDataException(T("MQTT 配置无效"));
-            else
-                _ = _serverConfigJson.ToJsonEntity<Snet.Opc.ua.service.OpcUaServiceData.Basics>()
-                    ?? throw new InvalidDataException(T("OPC UA 配置无效"));
-
-            var existed = File.Exists(path);
-            var oldConfig = existed ? await File.ReadAllTextAsync(path) : null;
-            var wasRunning = (kind == "mqtt" && AppState.MqttService is not null)
-                || (kind == "ua" && AppState.UaService is not null);
-            await ProjectHandlerCore.WriteToFileAsync(path, _serverConfigJson);
-            // 运行中修改：停止后按新配置重启（对齐 WPF 修改后需重启服务生效）
-            if (wasRunning)
-            {
-                var (stopped, stopMessage) = await Host.StopServerAsync(kind);
-                if (!stopped)
-                {
-                    if (oldConfig is not null)
-                        await ProjectHandlerCore.WriteToFileAsync(path, oldConfig);
-                    else if (File.Exists(path))
-                        File.Delete(path);
-                    Toast.Error(T("服务停止失败，配置未应用") + ": " + stopMessage);
-                    return;
-                }
-                var (started, message) = await Host.StartServerAsync(kind);
-                if (!started)
-                {
-                    if (oldConfig is not null)
-                        await ProjectHandlerCore.WriteToFileAsync(path, oldConfig);
-                    else if (File.Exists(path))
-                        File.Delete(path);
-                    var (restored, restoreMessage) = await Host.StartServerAsync(kind);
-                    Toast.Error(restored
-                        ? T("新配置启动失败，已恢复原配置") + ": " + message
-                        : T("新配置启动失败，原配置恢复后仍无法启动") + $": {message}; {restoreMessage}");
-                    return;
-                }
-            }
-            CloseServerConfig();
-            Toast.Success(T("保存成功"));
-        }
-        catch (Exception ex)
-        {
-            Toast.Error(T("参数 JSON 错误") + ": " + ex.Message);
-        }
-    }
-
     public override void Dispose()
     {
         _disposed = true;
@@ -547,7 +380,6 @@
         MenuCoordinator.Unregister(CloseMenu);
         RuntimeManager.RuntimesChanged -= OnRuntimesChanged;
         RuntimeManager.RuntimeStateChanged -= OnRuntimeStateChanged;
-        AppState.ServerStateChanged -= OnServerStateChanged;
         AppState.EntityChanged -= OnEntityChanged;
         Sampler.Sample -= OnSample;
         LogBuffer.Changed -= OnLogChanged;

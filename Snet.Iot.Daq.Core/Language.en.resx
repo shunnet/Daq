@@ -2392,4 +2392,67 @@
   <data name="OPC UA 已加载指定证书" xml:space="preserve">
     <value>OPC UA application certificate loaded</value>
   </data>
+  <data name="服务配置已变更，请重新打开后再保存。" xml:space="preserve">
+    <value>Service settings changed. Reopen the editor before saving.</value>
+  </data>
+  <data name="当前登录已失效，请重新登录。" xml:space="preserve">
+    <value>Your session has expired. Sign in again.</value>
+  </data>
+  <data name="最大连接数" xml:space="preserve">
+    <value>Maximum connections</value>
+  </data>
+  <data name="标识" xml:space="preserve">
+    <value>Tag</value>
+  </data>
+  <data name="认证类型" xml:space="preserve">
+    <value>Authentication</value>
+  </data>
+  <data name="匿名" xml:space="preserve">
+    <value>Anonymous</value>
+  </data>
+  <data name="证书" xml:space="preserve">
+    <value>Certificate</value>
+  </data>
+  <data name="地址空间名称" xml:space="preserve">
+    <value>Address space name</value>
+  </data>
+  <data name="服务端应用证书路径" xml:space="preserve">
+    <value>Server certificate path</value>
+  </data>
+  <data name="服务端应用证书密钥" xml:space="preserve">
+    <value>Server certificate key</value>
+  </data>
+  <data name="受信任用户公钥存储路径" xml:space="preserve">
+    <value>Trusted user public key folder</value>
+  </data>
+  <data name="自动信任未知证书" xml:space="preserve">
+    <value>Trust unknown certificates automatically</value>
+  </data>
+  <data name="自动创建地址" xml:space="preserve">
+    <value>Create addresses automatically</value>
+  </data>
+  <data name="服务端关闭时关闭IDaq对象" xml:space="preserve">
+    <value>Close IDaq instances when the server stops</value>
+  </data>
+  <data name="留空保留原值" xml:space="preserve">
+    <value>Leave blank to keep current value</value>
+  </data>
+  <data name="保存并启动" xml:space="preserve">
+    <value>Save and start</value>
+  </data>
+  <data name="MQTT 监听已就绪" xml:space="preserve">
+    <value>MQTT listener ready</value>
+  </data>
+  <data name="插件清单读取失败" xml:space="preserve">
+    <value>Could not read the plugin list</value>
+  </data>
+  <data name="清除已保存的密码" xml:space="preserve">
+    <value>Clear saved password</value>
+  </data>
+  <data name="清除已保存的证书密钥" xml:space="preserve">
+    <value>Clear saved certificate key</value>
+  </data>
+  <data name="服务已重新启动，请重新确认停止操作。" xml:space="preserve">
+    <value>The service has restarted. Confirm the stop request again.</value>
+  </data>
 </root>

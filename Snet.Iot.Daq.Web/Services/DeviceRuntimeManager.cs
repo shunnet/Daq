@@ -18,6 +18,8 @@ public class DeviceRuntimeManager : IAsyncDisposable
     private readonly object _syncLock = new();
     private Task _pendingSync = Task.CompletedTask;
     private readonly AppStateService _appState;
+    /// <summary>上次通知所见的 UA 服务引用，用实例变化区分重启与普通配置、忙碌状态刷新。</summary>
+    private Snet.Opc.ua.service.OpcUaServiceOperate? _observedUaService;
     /// <summary>终止标志与共享释放任务只在同步锁内访问。</summary>
     private bool _disposed;
     private Task? _disposeTask;
@@ -183,9 +185,11 @@ public class DeviceRuntimeManager : IAsyncDisposable
     /// <summary>响应全局配置变化；使用可退订的命名回调，避免管理器释放后重新创建设备。</summary>
     private void OnEntityChanged(AppStateService.ChangeKind kind) => SyncFromProjects(_appState);
 
-    /// <summary>服务端状态变化：触发所有设备检查 OPC UA 注入（后台执行，不阻塞状态通知）。</summary>
+    /// <summary>只在新的 UA 实例发布后触发设备注入，避免每次 MQTT 操作或编辑配置扫描所有设备。</summary>
     private void OnServerStateChanged()
     {
+        var current = _appState.UaService;
+        if (ReferenceEquals(Interlocked.Exchange(ref _observedUaService, current), current) || current is null) return;
         foreach (var runtime in _runtimes.Values) runtime.TriggerUaForwarding();
     }
 

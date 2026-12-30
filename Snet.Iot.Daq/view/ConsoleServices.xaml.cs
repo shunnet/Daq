@@ -1,15 +1,13 @@
 using Snet.Core.handler;
-using Snet.Iot.Daq.Core.notifications;
+using Snet.Iot.Daq.Core.services;
 using Snet.Iot.Daq.data;
 using Snet.Iot.Daq.tray;
 using Snet.Iot.Daq.viewModel;
 using Snet.Model.data;
-using MqttStep = Snet.Mqtt.service.MqttServiceData.Steps;
 using Snet.Windows.Core.data;
 using Snet.Windows.Core.@enum;
 using SkinHandler = Snet.Windows.Core.handler.SkinHandler;
 using System.ComponentModel;
-using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -276,56 +274,10 @@ public partial class ConsoleServices : UserControl
             row.Content = i < items.Length ? new
             {
                 Time = items[i].Time.LocalDateTime.ToString("HH:mm:ss"),
-                Message = EventSummary(items[i]),
+                Message = ServiceEventSummary.Format(items[i], Translate),
                 items[i].IsError
             } : null;
         }
-    }
-
-    /// <summary>宿主事件根据资源键重译。驱动只展示消息首行，跳过协议头及 JSON 数据，正文留在运行日志。</summary>
-    internal static string EventSummary(TrayLogEntry entry)
-    {
-        if ((entry.Notice?.TitleKey ?? entry.MessageKey) is string key) return Translate(key);
-        string fallback = Translate(entry.IsError ? "服务异常" : "服务事件");
-        string message = entry.Message ?? "";
-        int json = message.IndexOf('{');
-        if (json >= 0)
-        {
-            try
-            {
-                using var document = JsonDocument.Parse(message.AsMemory(json));
-                if (!document.RootElement.TryGetProperty("Message", out var text) || text.ValueKind != JsonValueKind.String)
-                    return fallback;
-                message = text.GetString() ?? "";
-            }
-            catch (JsonException) { return fallback; }
-        }
-        // 只认所属驱动的固定事件名，避免把客户端标识、主题、消息体或证书路径复制到摘要和悬浮提示。
-        int end = message.IndexOf(" ]", StringComparison.Ordinal);
-        if (entry.DeviceId == "service:mqtt" && end > 2 && message.StartsWith("[ ", StringComparison.Ordinal))
-        {
-            string? eventKey = message.AsSpan(2, end - 2) switch
-            {
-                nameof(MqttStep.服务启动事件) => "MQTT 服务启动成功",
-                nameof(MqttStep.服务停止事件) => "MQTT 服务已停止",
-                nameof(MqttStep.客户端连接事件) => "MQTT 客户端已连接",
-                nameof(MqttStep.客户端断开事件) => "MQTT 客户端已断开",
-                nameof(MqttStep.客户端订阅事件) => "MQTT 客户端已订阅主题",
-                nameof(MqttStep.客户端取消订阅事件) => "MQTT 客户端已取消订阅",
-                nameof(MqttStep.客户端消息事件) => "收到 MQTT 客户端消息",
-                nameof(MqttStep.客户端身份验证事件) => entry.IsError ? "MQTT 客户端身份验证失败" : "MQTT 客户端身份验证成功",
-                _ => null
-            };
-            if (eventKey != null) return Translate(eventKey);
-        }
-        if (entry.DeviceId == "service:ua")
-        {
-            if (message.StartsWith("证书认证已启用", StringComparison.Ordinal)) return Translate("OPC UA 已启用证书认证");
-            if (message.StartsWith("服务端应用证书使用指定证书", StringComparison.Ordinal)) return Translate("OPC UA 已加载指定证书");
-        }
-        int newline = message.IndexOfAny(['\r', '\n', '{']);
-        string first = (newline < 0 ? message : message[..newline]).Trim();
-        return first.Length == 0 ? fallback : first;
     }
 
     /// <summary>由相同控制器处理按钮操作，保留当前页，在弹窗返回后继续查看本次操作的结果。</summary>

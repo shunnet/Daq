@@ -1,0 +1,166 @@
+@namespace Snet.Iot.Daq.Web.Components.Shared
+@inherits LocalizedComponentBase
+@implements IAsyncDisposable
+@using Snet.Iot.Daq.Core.services
+@inject DaqHostedService Host
+@inject AppStateService AppState
+@inject MonitorSampler Sampler
+@inject MenuCoordinator Menus
+@inject AuthService Auth
+@inject ToastService Toast
+@inject IJSRuntime JS
+
+@{
+    int failed = _servers.Count(s => s.Running == false);
+    string summary = failed > 0 ? string.Format(T("{0} 项失败"), failed) : $"{_servers.Count(s => s.Running == true)}/{_servers.Length}";
+}
+<button class="console-tool service-trigger" aria-expanded="@(_open ? "true" : "false")"
+        title="@T("内置服务")" aria-label="@($"{T("内置服务")} {summary}")" @onclick="Toggle">
+    <i class="bi bi-hdd-stack"></i><span>@T("内置服务")</span>
+    <strong class="@(failed > 0 ? "fault" : "")" aria-live="polite">@summary</strong>
+    <i class="bi @(_open ? "bi-chevron-up" : "bi-chevron-down")"></i>
+</button>
+
+@if (_open)
+{
+    <div class="services-layer @(Localization.CurrentLanguage == "en" ? "english" : "")" @onclick="Close">
+        <section class="services-panel @(_selected != null ? "drawer" : "quick")" role="dialog" aria-label="@T("内置服务")"
+                 tabindex="-1" @ref="_panel" @onclick:stopPropagation @onkeydown="OnKeyDown">
+            @if (_selected is not { } selected)
+            {
+                @foreach (var state in _servers)
+                {
+                    <div class="service-row" @key="state">
+                        <button class="service-main" title="@T("查看服务详情")" @onclick="() => Select(state)">
+                            @Icon(state)
+                            <span class="service-name">
+                                <span><b>@state.Name</b>@Status(state)</span>
+                                <small>@T(PortLabel(state)) <b>@state.PortText(T)</b></small>
+                            </span>
+                        </button>
+                        @if (IsAdmin)
+                        {
+                            <div class="service-actions">
+                                @Configure(state, false)
+                                @Logs(state, false)
+                                @Command(state, false)
+                            </div>
+                        }
+                        <button class="more" aria-label="@($"{state.Name} {T("查看服务详情")}")" @onclick="() => Select(state)">
+                            <i class="bi bi-chevron-right"></i>
+                        </button>
+                    </div>
+                }
+            }
+            else
+            {
+                <div class="drawer-head">
+                    <button @onclick="Back"><i class="bi bi-arrow-left"></i>@T("返回内置服务")</button>
+                    <button aria-label="@T("关闭")" @onclick="Close"><i class="bi bi-x-lg"></i></button>
+                </div>
+                <div class="service-tabs">
+                    @foreach (var state in _servers)
+                    {
+                        <button aria-pressed="@(selected == state ? "true" : "false")" @onclick="() => Select(state)">
+                            @Icon(state)<b>@state.Name</b>@Status(state)
+                        </button>
+                    }
+                </div>
+                @if (selected.FailureText(T) is string failure)
+                {
+                    <div class="fault notice" role="alert"><b><i class="bi bi-exclamation-circle"></i>@failure</b>@selected.FailureHint(T)</div>
+                }
+                else
+                {
+                    <div class="metrics">
+                        <div><small><i class="bi bi-ethernet"></i>@T(PortLabel(selected))</small><strong>@selected.PortText(T)</strong></div>
+                        <div title="@selected.ChangedAt?.ToString("yyyy-MM-dd HH:mm:ss")">
+                            <small><i class="bi bi-clock"></i>@T(selected.Running == true ? "启动时间" : "停止时间")</small>
+                            <strong>@(selected.ChangedAt?.ToString("HH:mm:ss") ?? "—")</strong>
+                        </div>
+                    </div>
+                    @if (selected.PendingPort != null || !selected.HasConfiguration)
+                    {
+                        <p class="service-hint">@(selected.PendingHint(T) ?? T("首次启动前可先保存服务配置。"))</p>
+                    }
+                }
+                @if (IsAdmin)
+                {
+                    <div class="drawer-actions">@Configure(selected, true)@Command(selected, true)</div>
+                }
+                <div class="events-head">
+                    <b><i class="bi bi-file-earmark-text"></i>@T("最近事件")</b>
+                    @if (IsAdmin)
+                    {
+                        @Logs(selected, true)
+                    }
+                </div>
+                @if (_events.Length == 0)
+                {
+                    <p class="empty">@T("暂无日志")</p>
+                }
+                @foreach (var entry in _events)
+                {
+                    <div class="recent">
+                        <i class="bi @(entry.IsError ? "bi-exclamation-circle" : "bi-check-circle")"></i>
+                        <time>@entry.Time.LocalDateTime.ToString("HH:mm:ss")</time>
+                        <span>@(IsAdmin || entry.Message == null ? ServiceEventSummary.Format(entry, T) : T(entry.IsError ? "服务异常" : "服务事件"))</span>
+                    </div>
+                }
+            }
+        </section>
+    </div>
+}
+
+@if (IsAdmin && _target is { } target)
+{
+    @if (_settings != null)
+    {
+        <ServiceSettings Settings="_settings" State="target" Start="_start" Busy="_working" OnSave="SubmitAsync" OnClose="Cancel" />
+    }
+    else if (_showLogs)
+    {
+        <ServiceLogs State="target" OnClose="ResetDialog" />
+    }
+    else
+    {
+        <ModalDialog Title="@($"{target.Name} · {T("停止服务")}")" TitleIcon="bi-stop-circle" IsConfirmation OnClose="Cancel">
+            <ChildContent>@string.Format(T("停止 {0} 将断开客户端并中断相关转发，确定继续吗？"), target.Name)</ChildContent>
+            <Footer>
+                <button class="btn" disabled="@_working" @onclick="Cancel">@T("取消")</button>
+                <button class="btn btn-danger" disabled="@(_working || target.IsBusy || target.Running != true)" @onclick="SubmitAsync">
+                    <i class="bi bi-stop-fill"></i>@T("停止服务")
+                </button>
+            </Footer>
+        </ModalDialog>
+    }
+}
+
+@code {
+    /// <summary>列表和详情复用协议图标，不依赖颜色区分服务。</summary>
+    private RenderFragment Icon(BuiltInServiceState state) => @<i class="bi @(state == Host.MqttServer ? "bi-rss" : "bi-box")"></i>;
+
+    /// <summary>图标与文字同时表示状态，正在执行期间保留真实监听状态。</summary>
+    private RenderFragment Status(BuiltInServiceState state) => @<small class="state @Tone(state)">
+        <i class="bi @(state.Running switch { true => "bi-check-circle", false => "bi-exclamation-circle", _ => "bi-dash-circle" })"></i>@T(state.StatusKey)
+    </small>;
+
+    /// <summary>短、长操作按钮使用相同的目标和交互流程。</summary>
+    private RenderFragment Command(BuiltInServiceState state, bool detail) => @<button class="command @Tone(state)"
+        disabled="@state.IsBusy" @onclick="() => RequestCommand(state)">
+        <i class="bi @(state.IsBusy ? "bi-clock" : state.Running switch { true => "bi-stop-fill", false => "bi-arrow-clockwise", _ => "bi-play-fill" })"></i>
+        @T(detail ? state.DetailActionKey : state.ActionKey)
+    </button>;
+
+    /// <summary>独立修改配置时不触发服务重启。</summary>
+    private RenderFragment Configure(BuiltInServiceState state, bool detail) => @<button
+        disabled="@state.IsBusy" @onclick="() => OpenAsync(state, start: false)">
+        <i class="bi bi-gear"></i>@T(detail ? "修改配置" : "配置")
+    </button>;
+
+    /// <summary>按来源打开对应协议的运行日志。</summary>
+    private RenderFragment Logs(BuiltInServiceState state, bool detail) => @<button
+        @onclick="() => OpenAsync(state, start: false, logs: true)">
+        <i class="bi bi-file-earmark-text"></i>@T(detail ? "运行日志" : "日志")
+    </button>;
+}

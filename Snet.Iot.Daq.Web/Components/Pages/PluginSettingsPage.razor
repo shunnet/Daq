@@ -892,7 +892,7 @@
                 try
                 {
                     var started = await Hosted.StartServerAsync(kind);
-                    if (!started.Ok) Toast.Warning(started.Message);
+                    if (!started.Ok) Toast.Warning(T(started.Message));
                 }
                 catch (Exception ex) { Toast.Warning(T("热更新后服务端恢复失败") + ": " + ex.Message); }
             }

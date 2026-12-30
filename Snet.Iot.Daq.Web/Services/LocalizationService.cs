@@ -30,10 +30,13 @@ public sealed class LocalizationService
     /// <param name="key">资源键；项目约定中文显示文本可直接作为资源键。</param>
     /// <returns>当前语言的资源值；资源缺失时返回原始键，确保界面仍可读。</returns>
     /// <exception cref="ArgumentNullException"><paramref name="key"/> 为 <see langword="null"/>。</exception>
-    public string T(string key)
+    public string T(string key) => Translate(key, CurrentLanguage);
+
+    /// <summary>后台宿主没有浏览器作用域。按明确的语言取词，不创建虚拟会话或改变系统区域性。</summary>
+    internal static string Translate(string key, string language)
     {
         ArgumentNullException.ThrowIfNull(key);
-        var culture = CurrentLanguage == "en" ? EnglishCulture : ChineseCulture;
+        var culture = language == "en" ? EnglishCulture : ChineseCulture;
         return Language.ResourceManager.GetString(key, culture) ?? key;
     }
 

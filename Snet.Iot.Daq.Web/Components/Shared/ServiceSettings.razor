@@ -1,0 +1,126 @@
+@namespace Snet.Iot.Daq.Web.Components.Shared
+@inherits LocalizedComponentBase
+@using Snet.Iot.Daq.Core.services
+@using Mqtt = Snet.Mqtt.service.MqttServiceData.Basics
+@using Ua = Snet.Opc.ua.service.OpcUaServiceData.Basics
+@using AuthenticationType = Snet.Opc.core.Data.AuType
+
+<ModalDialog Title="@($"{State.Name} · {T(Start ? "启动服务" : "修改配置")}")" TitleIcon="bi-gear" OnClose="OnClose">
+    <ChildContent>
+        @if (State.Running == true)
+        {
+            <p class="form-hint-text">@T("保存的配置将在下次启动时生效。")</p>
+        }
+        <form id="service-settings" @onsubmit="SaveAsync" @onsubmit:preventDefault>
+            <fieldset disabled="@Busy">
+                @if (Settings is Mqtt mqtt)
+                {
+                    <label>@T("端口")<input type="number" required min="1" max="65535" @bind="mqtt.Port" /></label>
+                    <label>@T("最大连接数")<input type="number" required min="1" max="@int.MaxValue" @bind="mqtt.MaxNumber" /></label>
+                    <label>@T("用户名")<input autocomplete="off" @bind="mqtt.UserName" /></label>
+                    @Password
+                }
+                else if (Settings is Ua ua)
+                {
+                    <label>@T("标识")<input required @bind="ua.Tag" /></label>
+                    <label>@T("Ip 地址")<input required @bind="ua.IpAddress" /></label>
+                    <label>@T("端口")<input type="number" required min="1" max="65535" @bind="ua.Port" /></label>
+                    <label>@T("认证类型")
+                        <select @bind="ua.AType">
+                            <option value="@AuthenticationType.Anonymous">@T("匿名")</option>
+                            <option value="@AuthenticationType.UserName">@T("用户名")</option>
+                            <option value="@AuthenticationType.Certificate">@T("证书")</option>
+                        </select>
+                    </label>
+                    @if (ua.AType == AuthenticationType.UserName)
+                    {
+                        <label>@T("用户名")<input autocomplete="off" required @bind="ua.UserName" /></label>
+                        @Password
+                    }
+                    <label>@T("地址空间名称")<input required @bind="ua.AddressSpaceName" /></label>
+                    <label>@T("服务端应用证书路径")<input @bind="ua.Cer" /></label>
+                    <label>@T("服务端应用证书密钥")
+                        <input type="password" autocomplete="new-password" placeholder="@T("留空保留原值")" disabled="@_clearKey" @bind="_key" />
+                    </label>
+                    @if (!string.IsNullOrEmpty(ua.SecreKey))
+                    {
+                        <label><input type="checkbox" @bind="_clearKey" />@T("清除已保存的证书密钥")</label>
+                    }
+                    <label>@T("受信任用户公钥存储路径")<input @bind="ua.TrustedUserPath" /></label>
+                    <label><input type="checkbox" @bind="ua.AutoAcceptUntrustedCertificates" />@T("自动信任未知证书")</label>
+                    <label><input type="checkbox" @bind="ua.AutoCreateAddress" />@T("自动创建地址")</label>
+                    <label><input type="checkbox" @bind="ua.CloseDaqOnStop" />@T("服务端关闭时关闭IDaq对象")</label>
+                }
+            </fieldset>
+        </form>
+    </ChildContent>
+    <Footer>
+        <button class="btn" disabled="@Busy" @onclick="OnClose"><i class="bi bi-x-lg"></i>@T("取消")</button>
+        <button class="btn btn-primary" form="service-settings" type="submit" disabled="@(Busy || State.IsBusy || (Start && State.Running == true))">
+            <i class="bi @(Start ? "bi-play-fill" : "bi-check-lg")"></i>@T(Busy ? "正在处理" : Start ? "保存并启动" : "保存")
+        </button>
+    </Footer>
+</ModalDialog>
+
+@code {
+    /// <summary>宿主返回的独立驱动配置，保留表单未展示的内部标识。</summary>
+    [Parameter, EditorRequired] public object Settings { get; set; } = null!;
+    /// <summary>通过共享状态识别其他会话已启动的实例。</summary>
+    [Parameter, EditorRequired] public BuiltInServiceState State { get; set; } = null!;
+    /// <summary>本次确认是否同时启动服务。</summary>
+    [Parameter] public bool Start { get; set; }
+    /// <summary>等待宿主提交期间阻止重复提交。</summary>
+    [Parameter] public bool Busy { get; set; }
+    /// <summary>校验通过后由父组件统一提交。</summary>
+    [Parameter] public EventCallback OnSave { get; set; }
+    /// <summary>取消后丢弃当前编辑副本。</summary>
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    // 密码框只绑定本次输入，已有密钥不会随表单下发到浏览器。
+    private string _password = "";
+    private string _key = "";
+
+    private bool _clearPassword;
+    private bool _clearKey;
+
+    /// <summary>保留和清除是两种不同操作。已有密码只显示是否配置，不返回原文。</summary>
+    private RenderFragment Password => @<div class="password-editor">
+        <label>@T("密码")
+            <input type="password" autocomplete="new-password" placeholder="@T("留空保留原值")" disabled="@_clearPassword" required="@(Settings is Ua ua && string.IsNullOrWhiteSpace(ua.Password))" @bind="_password" />
+        </label>
+        @if (Settings is Mqtt { Password.Length: > 0 })
+        {
+            <label><input type="checkbox" @bind="_clearPassword" />@T("清除已保存的密码")</label>
+        }
+    </div>;
+
+    /// <summary>只在本次提交时填入新密钥。写入失败后还原编辑副本，允许撤销清除或改回保留。</summary>
+    private async Task SaveAsync()
+    {
+        if (Busy || State.IsBusy || (Start && State.Running == true)) return;
+        var mqtt = Settings as Mqtt;
+        var ua = Settings as Ua;
+        var password = mqtt?.Password ?? ua?.Password;
+        var key = ua?.SecreKey;
+        try
+        {
+            var changed = _clearPassword ? "" : _password.Length > 0 ? _password : password;
+            if (mqtt != null) mqtt.Password = changed;
+            if (ua != null)
+            {
+                if (ua.AType == AuthenticationType.UserName) ua.Password = changed;
+                ua.SecreKey = _clearKey ? "" : _key.Length > 0 ? _key : key;
+            }
+            await OnSave.InvokeAsync();
+        }
+        finally
+        {
+            if (mqtt != null) mqtt.Password = password;
+            if (ua != null)
+            {
+                ua.Password = password;
+                ua.SecreKey = key;
+            }
+        }
+    }
+}

@@ -26,13 +26,11 @@
             <span class="brand-version">@_version</span>
         </span>
         <div class="spacer"></div>
-        @if (_isAdmin)
-        {
-            <div class="segmented">
-                <button class="@(Localization.CurrentLanguage == "zh" ? "active" : "")" @onclick="SetZhAsync">中</button>
-                <button class="@(Localization.CurrentLanguage == "en" ? "active" : "")" @onclick="SetEnAsync">EN</button>
-            </div>
-        }
+        @* 显示偏好属于当前浏览器，普通用户也可切换语言，不影响服务管理权限。 *@
+        <div class="segmented">
+            <button class="@(Localization.CurrentLanguage == "zh" ? "active" : "")" @onclick="SetZhAsync">中</button>
+            <button class="@(Localization.CurrentLanguage == "en" ? "active" : "")" @onclick="SetEnAsync">EN</button>
+        </div>
         <button class="btn btn-icon" title="@T("主题")" @onclick="ToggleThemeAsync">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 @if (Theme.IsDark)

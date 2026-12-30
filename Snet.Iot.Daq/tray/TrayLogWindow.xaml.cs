@@ -3,7 +3,6 @@ using Snet.Iot.Daq.Core.notifications;
 using Snet.Model.data;
 using Snet.Windows.Controls.combobox;
 using System.ComponentModel;
-using System.Text;
 using System.Windows;
 using System.Windows.Threading;
 using Wpf.Ui.Controls;
@@ -14,7 +13,6 @@ namespace Snet.Iot.Daq.tray;
 public partial class TrayLogWindow : FluentWindow
 {
     private const string TargetPrefix = "target:";
-    private const int DisplayLimit = 128 * 1024;
     private readonly TrayNoticeTracker _tracker;
     private readonly DispatcherTimer _refresh = new(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
     private readonly DependencyPropertyDescriptor _selection = DependencyPropertyDescriptor.FromProperty(
@@ -118,44 +116,11 @@ public partial class TrayLogWindow : FluentWindow
         var entries = source.Key.StartsWith(TargetPrefix, StringComparison.Ordinal)
             ? buffer.Snapshot(targetId: source.Key[TargetPrefix.Length..])
             : buffer.Snapshot(source.Key.Length == 0 ? null : source.Key);
-        var lines = new Stack<string>();
-        int length = 0;
-        for (int i = entries.Length - 1; i >= 0; i--)
-        {
-            var line = Format(entries[i]);
-            length += line.Length + Environment.NewLine.Length;
-            if (length > DisplayLimit) break;
-            lines.Push(line);
-        }
+        var lines = TrayLogFormatter.Lines(entries, Translate, _targetNames);
         string text = lines.Count == 0 ? App.Translate("暂无日志") : string.Join(Environment.NewLine, lines);
         if (!force && Output.Text == text) return;
         Output.Text = text;
         Output.ScrollToEnd();
-    }
-
-    /// <summary>恢复行同时展示异常时间、确认恢复的实际起点及总耗时，跨天不截断小时数。</summary>
-    private string Format(TrayLogEntry entry)
-    {
-        var line = new StringBuilder();
-        if (entry.Notice?.Duration is TimeSpan elapsed)
-        {
-            line.Append($"{Translate("异常时间")} {(entry.Time - elapsed).LocalDateTime:yyyy-MM-dd HH:mm:ss}  ");
-            line.Append($"{Translate("恢复时间")} {entry.Time.LocalDateTime:yyyy-MM-dd HH:mm:ss}  ");
-            line.Append($"{Translate("持续时间")} {(long)elapsed.TotalHours:00}:{elapsed.Minutes:00}:{elapsed.Seconds:00}  ");
-        }
-        else
-            line.Append($"{entry.Time.LocalDateTime:yyyy-MM-dd HH:mm:ss}  ");
-        if (entry.IsError && entry.Notice is null) line.Append('[').Append(Translate("异常")).Append("]  ");
-        // 控制台的一部分日志已经带完整设备层级，不再二次拼接。
-        if (entry.Name is { Length: > 0 } name && entry.TargetId is null &&
-            entry.Message?.StartsWith(name, StringComparison.Ordinal) == true)
-            return line.Append(entry.Message).ToString();
-        if (!string.IsNullOrWhiteSpace(entry.Name)) line.Append(entry.Name);
-        if (entry.TargetId is { } id)
-            line.Append(" → ").Append(entry.Notice?.TargetName ?? _targetNames.GetValueOrDefault(id, id));
-        if (!string.IsNullOrWhiteSpace(entry.Name) || entry.TargetId is not null) line.Append("  ·  ");
-        var key = entry.Notice?.TitleKey ?? entry.MessageKey;
-        return line.Append(key == null ? entry.Message : Translate(key)).ToString();
     }
 
     /// <summary>同种状态在当前语言下只解析一次资源，日志正文不参与翻译。</summary>

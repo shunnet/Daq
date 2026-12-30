@@ -1,6 +1,6 @@
 using Snet.Iot.Daq.Core.monitoring;
 using Snet.Iot.Daq.Core.notifications;
-using Snet.Iot.Daq.view;
+using Snet.Iot.Daq.Core.services;
 using Xunit;
 
 namespace Snet.Iot.Daq.Tests;
@@ -12,6 +12,26 @@ public sealed class ServiceRecentLogTests
     private const string Mqtt = "service:mqtt";
     /// <summary>与 MQTT 独立更新的 OPC UA 服务来源。</summary>
     private const string Ua = "service:ua";
+
+    /// <summary>两个界面均保留恢复起止时间、跨天时长以及转发目标；只翻译事件词条。</summary>
+    [Fact]
+    public void LogLinesShareTimestampsAndKeepDriverText()
+    {
+        var now = DateTimeOffset.Now;
+        var elapsed = new TimeSpan(1, 2, 3, 4);
+        var recovery = new TrayNotice(TrayNoticeKind.Service, Mqtt, "MQTT", "服务恢复", now, true, elapsed);
+        var entries = new TrayLogEntry[]
+        {
+            new(now, Mqtt, "MQTT", null, null, recovery, false),
+            new(now, Ua, "OPC UA", "forward", "driver report", null, true)
+        };
+        var lines = TrayLogFormatter.Lines(entries, key => $"<{key}>", new Dictionary<string, string> { ["forward"] = "F1" });
+        Assert.Contains($"<异常时间> {(now - elapsed).LocalDateTime:yyyy-MM-dd HH:mm:ss}", lines[0]);
+        Assert.Contains($"<恢复时间> {now.LocalDateTime:yyyy-MM-dd HH:mm:ss}", lines[0]);
+        Assert.Contains("<持续时间> 26:03:04", lines[0]);
+        Assert.EndsWith("MQTT  ·  <服务恢复>", lines[0]);
+        Assert.EndsWith("[<异常>]  OPC UA → F1  ·  driver report", lines[1]);
+    }
 
     /// <summary>首次读取包含空状态，其他来源不触发刷新，返回数组可独立修改或重新读取。</summary>
     [Fact]
@@ -104,15 +124,17 @@ public sealed class ServiceRecentLogTests
         Assert.Same(entry, Assert.Single(tracker.Faults.Snapshot(Mqtt)));
         Assert.Null(entry.Message);
         Assert.Equal("监听端口已被占用", entry.MessageKey);
-        Assert.Equal(App.Translate("监听端口已被占用"), ConsoleServices.EventSummary(entry));
+        Assert.Equal(App.Translate("监听端口已被占用"), ServiceEventSummary.Format(entry, App.Translate));
 
         const string raw = "[ MqttService ] TRUE\r\n{\"Message\":\"[ 服务停止事件 ]服务已停止\"}";
         tracker.RecordLog(Mqtt, "MQTT", raw);
         var driver = tracker.Logs.Snapshot(Mqtt)[^1];
         Assert.Null(driver.MessageKey);
         Assert.Equal(raw, driver.Message);
-        Assert.Equal(App.Translate("MQTT 服务已停止"), ConsoleServices.EventSummary(driver));
-        Assert.Equal("[ 服务停止事件 ]服务已停止", ConsoleServices.EventSummary(driver with { DeviceId = Ua }));
+        Assert.Equal(App.Translate("MQTT 服务已停止"), ServiceEventSummary.Format(driver, App.Translate));
+        Assert.Equal("EN:MQTT 服务已停止", ServiceEventSummary.Format(driver, key => "EN:" + key));
+        Assert.Equal("MQTT 服务已停止", ServiceEventSummary.Format(driver, key => key));
+        Assert.Equal("[ 服务停止事件 ]服务已停止", ServiceEventSummary.Format(driver with { DeviceId = Ua }, App.Translate));
     }
 
     /// <summary>结构化事件只显示首行。驱动消息缺字段或在字符上限处被截断时不泄漏 JSON 片段。</summary>
@@ -123,13 +145,15 @@ public sealed class ServiceRecentLogTests
         var tracker = new TrayNoticeTracker();
         tracker.RecordLog(Ua, "OPC UA", raw, isError: true);
         var item = Assert.Single(tracker.Logs.Snapshot(Ua));
-        Assert.Equal("BadConnectionClosed", ConsoleServices.EventSummary(item));
-        Assert.Equal(App.Translate("服务异常"), ConsoleServices.EventSummary(item with { Message = raw[..^2] }));
-        Assert.Equal(App.Translate("服务事件"), ConsoleServices.EventSummary(item with { Message = "{}", IsError = false }));
+        Assert.Equal("BadConnectionClosed", ServiceEventSummary.Format(item, App.Translate));
+        Assert.Equal(App.Translate("服务异常"), ServiceEventSummary.Format(item with { Message = raw[..^2] }, App.Translate));
+        Assert.Equal(App.Translate("服务事件"), ServiceEventSummary.Format(item with { Message = "{}", IsError = false }, App.Translate));
     }
 
     /// <summary>只翻译所属服务的已知事件类型。连接参数、负载和证书路径不进入摘要或悬浮提示。</summary>
     [Theory]
+    [InlineData(Mqtt, "[ 服务启动事件 ]", false, "MQTT 监听已就绪")]
+    [InlineData(Mqtt, "[ 服务启动事件 ]", true, "MQTT 服务启动失败")]
     [InlineData(Mqtt, "[ 客户端消息事件 ]", false, "收到 MQTT 客户端消息")]
     [InlineData(Mqtt, "[ 客户端身份验证事件 ]", true, "MQTT 客户端身份验证失败")]
     [InlineData(Mqtt, "[ 客户端身份验证事件 ]", false, "MQTT 客户端身份验证成功")]
@@ -140,7 +164,7 @@ public sealed class ServiceRecentLogTests
         string raw = System.Text.Json.JsonSerializer.Serialize(new { Message = prefix + "private-detail" });
         tracker.RecordLog(id, null, raw, isError: error);
         var item = Assert.Single(tracker.Logs.Snapshot(id));
-        Assert.Equal(App.Translate(expected), ConsoleServices.EventSummary(item));
+        Assert.Equal(App.Translate(expected), ServiceEventSummary.Format(item, App.Translate));
         Assert.Equal(raw, item.Message);
     }
 

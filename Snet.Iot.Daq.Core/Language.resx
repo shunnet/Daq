@@ -2392,4 +2392,67 @@
   <data name="OPC UA 已加载指定证书" xml:space="preserve">
     <value>OPC UA 已加载指定证书</value>
   </data>
+  <data name="服务配置已变更，请重新打开后再保存。" xml:space="preserve">
+    <value>服务配置已变更，请重新打开后再保存。</value>
+  </data>
+  <data name="当前登录已失效，请重新登录。" xml:space="preserve">
+    <value>当前登录已失效，请重新登录。</value>
+  </data>
+  <data name="最大连接数" xml:space="preserve">
+    <value>最大连接数</value>
+  </data>
+  <data name="标识" xml:space="preserve">
+    <value>标识</value>
+  </data>
+  <data name="认证类型" xml:space="preserve">
+    <value>认证类型</value>
+  </data>
+  <data name="匿名" xml:space="preserve">
+    <value>匿名</value>
+  </data>
+  <data name="证书" xml:space="preserve">
+    <value>证书</value>
+  </data>
+  <data name="地址空间名称" xml:space="preserve">
+    <value>地址空间名称</value>
+  </data>
+  <data name="服务端应用证书路径" xml:space="preserve">
+    <value>服务端应用证书路径</value>
+  </data>
+  <data name="服务端应用证书密钥" xml:space="preserve">
+    <value>服务端应用证书密钥</value>
+  </data>
+  <data name="受信任用户公钥存储路径" xml:space="preserve">
+    <value>受信任用户公钥存储路径</value>
+  </data>
+  <data name="自动信任未知证书" xml:space="preserve">
+    <value>自动信任未知证书</value>
+  </data>
+  <data name="自动创建地址" xml:space="preserve">
+    <value>自动创建地址</value>
+  </data>
+  <data name="服务端关闭时关闭IDaq对象" xml:space="preserve">
+    <value>服务端关闭时关闭IDaq对象</value>
+  </data>
+  <data name="留空保留原值" xml:space="preserve">
+    <value>留空保留原值</value>
+  </data>
+  <data name="保存并启动" xml:space="preserve">
+    <value>保存并启动</value>
+  </data>
+  <data name="MQTT 监听已就绪" xml:space="preserve">
+    <value>MQTT 监听已就绪</value>
+  </data>
+  <data name="插件清单读取失败" xml:space="preserve">
+    <value>插件清单读取失败</value>
+  </data>
+  <data name="清除已保存的密码" xml:space="preserve">
+    <value>清除已保存的密码</value>
+  </data>
+  <data name="清除已保存的证书密钥" xml:space="preserve">
+    <value>清除已保存的证书密钥</value>
+  </data>
+  <data name="服务已重新启动，请重新确认停止操作。" xml:space="preserve">
+    <value>服务已重新启动，请重新确认停止操作。</value>
+  </data>
 </root>

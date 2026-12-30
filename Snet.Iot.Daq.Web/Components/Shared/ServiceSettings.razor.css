@@ -1,0 +1,16 @@
+/* 长参数名允许换行，避免英文或窄屏挤压输入区域。 */
+fieldset, .password-editor { display: grid; gap: 12px; min-width: 0; }
+label {
+    display: grid;
+    grid-template-columns: minmax(0, 35%) minmax(0, 1fr);
+    align-items: center;
+    gap: 12px;
+    font-size: 13px;
+    line-height: 1.4;
+    color: var(--text-secondary);
+}
+input, select { min-width: 0; }
+label:has(input[type="checkbox"]) { display: flex; gap: 8px; }
+@media (max-width: 530px) {
+    label { grid-template-columns: 1fr; gap: 4px; }
+}

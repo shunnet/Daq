@@ -33,17 +33,28 @@ public class AppStateService
     /// <summary>获取当前项目树根节点集合；遍历和结构修改须持有 <see cref="ProjectTreeLock"/>，持久化由配置写门串行。</summary>
     public ObservableCollection<IProjectTreeViewModel> ProjectDict { get; } = new();
 
-    /// <summary>OPC UA 服务端实例（对应 WPF GlobalConfigModel.uaService）</summary>
-    public OpcUaServiceOperate? UaService { get; set; }
+    /// <summary>宿主在服务就绪后发布实例，采集线程和页面无需持有服务操作门即可读取。</summary>
+    private volatile OpcUaServiceOperate? _uaService;
+    private volatile MqttServiceOperate? _mqttService;
 
-    /// <summary>MQTT 服务端实例（对应 WPF GlobalConfigModel.mqttService）</summary>
-    public MqttServiceOperate? MqttService { get; set; }
+    /// <summary>已启动的 OPC UA 服务端。停止操作在释放实例前先撤销引用。</summary>
+    public OpcUaServiceOperate? UaService { get => _uaService; set => _uaService = value; }
 
-    /// <summary>服务端状态变更通知（UA/MQTT 启动/停止后触发，供控制台刷新）</summary>
+    /// <summary>已启动的 MQTT 服务端。编辑器保存的配置不会替换正在监听的实例。</summary>
+    public MqttServiceOperate? MqttService { get => _mqttService; set => _mqttService = value; }
+
+    /// <summary>内置服务的操作进度、配置或运行状态变化，供所有在线电路同步刷新。</summary>
     public event Action? ServerStateChanged;
 
-    /// <summary>通知订阅组件刷新 OPC UA 与 MQTT 服务端状态。</summary>
-    public void NotifyServerStateChanged() => ServerStateChanged?.Invoke();
+    /// <summary>隔离正在释放的页面，单个回调失败不能影响服务启停及其他电路的状态更新。</summary>
+    public void NotifyServerStateChanged()
+    {
+        foreach (var callback in Delegate.EnumerateInvocationList(ServerStateChanged))
+        {
+            try { callback(); }
+            catch (Exception ex) { Console.Error.WriteLine($"[AppStateService] 服务状态通知失败 ({ex.GetType().Name})"); }
+        }
+    }
 
     /// <summary>区分配置来源，使每个电路只重新查询受影响的列表。</summary>
     public enum ChangeKind

@@ -1,0 +1,90 @@
+@namespace Snet.Iot.Daq.Web.Components.Shared
+@inherits LocalizedComponentBase
+@using Snet.Iot.Daq.Core.services
+@using Snet.Iot.Daq.Core.notifications
+@inject DaqHostedService Host
+@inject MonitorSampler Sampler
+
+<ModalDialog Title="@($"{State.Name} · {T("运行日志")}")" TitleIcon="bi-file-earmark-text" OnClose="OnClose">
+    <ChildContent>
+        <div class="log-tabs" role="group" aria-label="@T("日志类别")">
+            @foreach (string key in Categories)
+            {
+                <button class="btn btn-sm @(_category == key ? "btn-primary" : "")"
+                        aria-pressed="@(_category == key ? "true" : "false")" @onclick="() => Select(key)">@T(key)</button>
+            }
+            <label><input type="checkbox" @bind="_follow" />@T("自动刷新")</label>
+        </div>
+        @if (_lines.Count == 0)
+        {
+            <p class="text-center my-4">@T("暂无日志")</p>
+        }
+        else
+        {
+            <div class="log-content"><LogView Lines="_lines" /></div>
+        }
+    </ChildContent>
+</ModalDialog>
+
+@code {
+    /// <summary>选中服务的稳定标识用于筛选，避免通过日志文本猜测来源。</summary>
+    [Parameter, EditorRequired] public BuiltInServiceState State { get; set; } = null!;
+    /// <summary>关闭后归还焦点给原操作按钮。</summary>
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private static readonly string[] Categories = ["实时日志", "异常日志", "恢复记录"];
+    private string _category = Categories[0];
+    private List<string> _lines = [];
+    private long _version = -1;
+    private bool _disposed;
+    private bool _follow = true;
+
+    /// <summary>只在日志窗口存在期间订阅节拍，复用宿主已限量的日志缓冲。</summary>
+    protected override void OnInitialized()
+    {
+        base.OnInitialized();
+        Select(_category);
+        Sampler.Sample += OnSample;
+    }
+
+    /// <summary>切换日志类型或语言后重新格式化当前服务的快照。</summary>
+    private void Select(string category)
+    {
+        _category = category;
+        _version = -1;
+        Refresh();
+    }
+
+    /// <summary>翻译宿主状态记录，驱动返回的原文保持不变。</summary>
+    protected override Task OnLanguageChangedCoreAsync()
+    {
+        Select(_category);
+        return Task.CompletedTask;
+    }
+
+    /// <summary>后台通知按当前电路调度，在无新增日志时跳过快照和渲染。</summary>
+    private void OnSample(MonitorSampler.MonitorSample sample) => _ = InvokeAsync(() =>
+    {
+        if (!_disposed && _follow && Refresh()) StateHasChanged();
+    });
+
+    /// <summary>先取版本再读快照，期间到达的新事件下个节拍仍会被读取。</summary>
+    private bool Refresh()
+    {
+        TrayNoticeTracker notices = Host.ServiceNotices;
+        var buffer = _category switch { "异常日志" => notices.Faults, "恢复记录" => notices.Recoveries, _ => notices.Logs };
+        long version = buffer.Version;
+        if (_version == version) return false;
+        _version = version;
+        _lines = TrayLogFormatter.Lines(buffer.Snapshot(State.Id), T);
+        return true;
+    }
+
+    /// <summary>解除监控与语言事件，关闭后不再接收宿主回调。</summary>
+    public override void Dispose()
+    {
+        _disposed = true;
+        Sampler.Sample -= OnSample;
+        base.Dispose();
+    }
+}

@@ -7,6 +7,7 @@ using Snet.Iot.Daq.Core.data;
 using Snet.Iot.Daq.Core.handler;
 using Snet.Iot.Daq.Core.@interface;
 using Snet.Iot.Daq.Core.mvvm;
+using Snet.Iot.Daq.Core.services;
 using Snet.Iot.Daq.data;
 using Snet.Iot.Daq.utility;
 using Snet.Iot.Daq.view;
@@ -338,22 +339,6 @@ namespace Snet.Iot.Daq.viewModel
             return WriteMessageAsync(App.Translate(key));
         }
 
-        /// <summary>读取驱动原有配置。只有尚未创建文件时才能提供默认参数，空白、损坏或内容为 null 的文件必须保留。</summary>
-        /// <param name="mqtt">选择与文件对应的配置类型。</param>
-        /// <param name="json">已存在文件的原文，首次交互启动时为 null。</param>
-        internal static object ReadServiceSettings(bool mqtt, string? json)
-        {
-            if (mqtt)
-                return json == null ? new MqttServiceData.Basics() : json.ToJsonEntity<MqttServiceData.Basics>() ?? throw new InvalidDataException();
-            var ua = json == null ? new OpcUaServiceData.Basics() : json.ToJsonEntity<OpcUaServiceData.Basics>() ?? throw new InvalidDataException();
-            return UaForwarding.ApplyPlatformDefaults(ua, json);
-        }
-
-        /// <summary>从实际交给驱动的配置对象提取端口，不使用推测的协议默认值。</summary>
-        /// <param name="settings">读取成功或已提交的服务配置。</param>
-        internal static int ServicePort(object settings) =>
-            settings is MqttServiceData.Basics mqtt ? mqtt.Port : ((OpcUaServiceData.Basics)settings).Port;
-
         /// <summary>读取已保存参数，按需进入编辑器。未确认、损坏或退出中的配置不会写回，也不会按默认端口启动。</summary>
         /// <param name="mqtt">选择 MQTT 或 OPC UA 本地服务。</param>
         /// <param name="start">启动服务；为假时仅保存配置。</param>
@@ -386,8 +371,11 @@ namespace Snet.Iot.Daq.viewModel
                 }
                 string? json = exists ? await File.ReadAllTextAsync(path, globalToken.Token) : null;
                 errorKey = mqtt ? "MQTT 配置无效" : "OPC UA 配置无效";
-                settings = ReadServiceSettings(mqtt, json);
-                if (exists) state.SetConfiguration(true, ServicePort(settings));
+                var loaded = BuiltInServiceSettings.Read(mqtt, json);
+                // 后台恢复只使用有效端口。交互编辑仍需保留旧值，让用户可直接修正越界配置。
+                if (!interactive) BuiltInServiceSettings.Validate(loaded);
+                settings = loaded;
+                if (exists) state.SetConfiguration(true, BuiltInServiceSettings.Port(settings));
                 if (interactive)
                 {
                     if (Volatile.Read(ref _stopping) != 0 || DialogHost.IsDialogOpen(GlobalConfigModel.DialogHostTag)) return;
@@ -402,6 +390,7 @@ namespace Snet.Iot.Daq.viewModel
                     }
                     var edited = GlobalConfigModel.param.GetBasics();
                     if (edited?.GetType() != settings.GetType()) throw new InvalidDataException();
+                    BuiltInServiceSettings.Validate(edited);
                     settings = edited;
                 }
 
@@ -413,8 +402,8 @@ namespace Snet.Iot.Daq.viewModel
                     {
                         // 编辑器可能就地修改对象。只有写入成功后才更新待生效端口，取消或写入失败不改变原配置。
                         errorKey = "服务配置保存失败";
-                        await ProjectHandlerCore.WriteToFileAsync(path, settings.ToJson(true));
-                        state.SetConfiguration(true, ServicePort(settings));
+                        await ProjectHandlerCore.WriteToFileAsync(path, settings.ToJson(true), globalToken.Token);
+                        state.SetConfiguration(true, BuiltInServiceSettings.Port(settings));
                         RecordService(state, !start && state.Running == true
                             ? "保存的配置将在下次启动时生效。" : "服务配置已保存");
                     }
@@ -470,33 +459,24 @@ namespace Snet.Iot.Daq.viewModel
             }
         }
 
-        /// <summary>服务启动返回失败或抛错时均解除事件并释放实例，避免下一次重试看到失效的服务。</summary>
+        /// <summary>由公共生命周期管理候选实例，宿主只负责发布成功结果或展示本次失败原因。</summary>
+        /// <param name="service">尚未发布给设备线程的服务实例。</param>
+        /// <param name="state">与托盘共用的服务状态。</param>
+        /// <param name="detach">启动未成功时解除信息事件订阅。</param>
         private async Task<bool> StartServerAsync<T>(T service, ConsoleServiceState state, Action detach)
             where T : Snet.Model.@interface.IOn, IAsyncDisposable
         {
-            bool keep = false;
-            try
+            string? key = await BuiltInServiceLifecycle.StartAsync(service, state, detach,
+                () => Volatile.Read(ref _stopping) != 0, globalToken.Token);
+            if (key == null) return true;
+            if (key == "已取消操作")
+                RecordService(state, key);
+            else
             {
-                var result = await service.OnAsync(globalToken.Token);
-                if (Volatile.Read(ref _stopping) != 0)
-                    RecordService(state, "已取消操作");
-                else if (!result.Status)
-                {
-                    string key = state.StartError(result.Message);
-                    state.SetRunning(false, key);
-                    await ShowServiceAsync(state, key, isError: true);
-                }
-                else keep = true;
-                return keep;
+                state.SetRunning(false, key);
+                await ShowServiceAsync(state, key, isError: true);
             }
-            finally
-            {
-                if (!keep)
-                {
-                    detach();
-                    await service.DisposeAsync();
-                }
-            }
+            return false;
         }
 
         /// <summary>停止指定服务。主动停服不计为断线；日志或停机异常也不会遗留失效引用。</summary>
@@ -544,12 +524,8 @@ namespace Snet.Iot.Daq.viewModel
             bool stopped;
             try
             {
-                try
-                {
-                    RecordService(state, "服务停止");
-                    stopped = (await service.OffAsync()).Status;
-                }
-                finally { await ((IAsyncDisposable)service).DisposeAsync(); }
+                RecordService(state, "服务停止");
+                stopped = await BuiltInServiceLifecycle.StopAsync(service);
             }
             catch (Exception ex)
             {

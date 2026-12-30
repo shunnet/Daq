@@ -1,0 +1,3 @@
+.log-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.log-content ::deep .log-view { height: min(46dvh, 400px); word-break: normal; overflow-wrap: anywhere; }
+.log-tabs label { display: flex; align-items: center; gap: 6px; margin-left: auto; font-size: 12px; color: var(--text-secondary); }

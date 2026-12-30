@@ -645,7 +645,7 @@ namespace Snet.Iot.Daq.Core.handler
         /// <param name="path">保存路径，自动创建上级目录。</param>
         /// <param name="data">UTF-8 文本内容。</param>
         /// <param name="token">提交替换之前可取消的令牌。</param>
-        internal static async Task WriteToFileAsync(string path, string data, CancellationToken token)
+        public static async Task WriteToFileAsync(string path, string data, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             var destination = Path.GetFullPath(path);

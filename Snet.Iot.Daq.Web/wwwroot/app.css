@@ -618,7 +618,6 @@ a:hover { color: var(--primary-hover); }
 /* 按钮尺寸统一：btn / btn-sm / btn-lg 同尺寸同样式 */
 /* btn-sm / btn-lg：高度继承全局 34px（不再各自覆盖） */
 /* 控制台 card-header 操作按钮：仅左侧分隔线，无边框/背景，线上下贯穿 header 高度 */
-.console-devices .card-header .btn,
 .console-log .card-header .btn {
     background: transparent;
     border: none;
@@ -629,7 +628,6 @@ a:hover { color: var(--primary-hover); }
     margin: -10px -16px -11px 0; /* 上下贯穿无留白；右 -16 抵消 header 右 padding，右侧留白与左侧一致 */
 }
 .console-log .card-header .btn { margin-right: -12px; } /* 信息卡片内边距 12px，多抵消的 4px 收回 */
-.console-devices .card-header .btn:hover,
 .console-log .card-header .btn:hover { background: transparent; }
 
 .toolbar {
@@ -1540,12 +1538,40 @@ select.pagebar-size, select.form-select {
    ============================================================ */
 /* 控制台页面根：撑满内容区，设备区（console-devices）占满剩余高度 */
 .app-main > .console-page {
+    position: relative;
     flex: 1;
     min-height: 0;
     display: flex;
     flex-direction: column;
 }
-.console-devices { flex: 1; min-height: 0; padding-bottom: 0; } /* 底部内边距移除：与监控/信息的间距统一由 console-bottom margin-top 控制 */
+/* 快捷面板和详情抽屉均以控制台为定位边界，保持顶栏、语言和主题切换可用。 */
+.console-devices { position: static; flex: 1; min-height: 0; padding-bottom: 0; } /* 底部内边距移除：与监控/信息的间距统一由 console-bottom margin-top 控制 */
+/* 小高度下长表单的关闭按钮也须位于应用顶栏前方，避免被顶栏拦截。 */
+.app-body:has(.console-page .modal-overlay) { z-index: var(--z-modal); }
+.console-devices > .card-header { position: static; flex-wrap: nowrap; flex-shrink: 0; }
+.console-devices > .card-header::after { content: none; }
+.console-tools { display: flex; align-items: center; gap: 4px; }
+.console-tool {
+    min-height: 34px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 0 10px;
+    background: transparent;
+    border: 0;
+    color: var(--text-secondary);
+    font-size: 13px;
+    border-radius: var(--radius-sm);
+    white-space: nowrap;
+}
+.console-tool:is(:hover, [aria-expanded="true"]) { color: var(--primary); background: var(--primary-soft); }
+.console-tool:focus-visible { outline: 2px solid var(--primary); }
+@media (max-width: 820px) {
+    .console-tool > span { display: none; }
+    .console-tool { padding-inline: 7px; }
+    .console-devices > .card-header { padding-inline: 10px; gap: 3px; }
+}
 .console-devices .device-wall {
     flex: 1;
     min-height: 0;
@@ -1806,6 +1832,8 @@ html[lang^="zh"] .device-info .row span.label::after { content: "\FF1A"; }
 }
 
 .monitor-grid {
+    flex: 1;
+    align-content: center;
     display: grid;
     grid-template-columns: 1fr;
     gap: 12px;
@@ -1825,77 +1853,6 @@ html[lang^="zh"] .device-info .row span.label::after { content: "\FF1A"; }
 .monitor-bar-cpu { background: var(--primary); }
 .monitor-bar-ram { background: var(--info); }
 
-/* 服务端管理卡片（UA/MQTT 状态 + 启动/停止/修改）：与监控指标同一视觉语言 */
-/* 整体靠下：grid 撑满监控卡剩余高度（flex 列），卡片贴底；分割线为第 1 行的全宽行，垂直居中于空隙正中 */
-.server-grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    grid-template-rows: 1fr auto; /* 第 1 行弹性空隙，第 2 行卡片贴底 */
-    gap: 10px;
-    margin-top: 12px;
-    flex: 1; /* 撑满监控卡剩余高度 */
-}
-.server-grid::before {
-    content: "";
-    grid-column: 1 / -1;
-    grid-row: 1;
-    align-self: center; /* 线在第 1 行（空隙）垂直居中 */
-    height: 1px;
-    background: var(--border);
-}
-.server-grid > .server-card { grid-row: 2; min-height: 0; }
-/* 移动端：服务端卡片（MQTT/OPC UA）上下堆叠而非并排（重置桌面两列网格与 grid-row 定位，
-   分隔线 ::before 留在第 1 行 = 监控指标与服务端卡片之间） */
-@media (max-width: 767px) {
-    .server-grid { grid-template-columns: 1fr; grid-template-rows: none; }
-    .server-grid > .server-card { grid-row: auto; }
-}
-.server-card {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding: 10px 12px;
-    background: var(--surface-2);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    /* 状态条定位基准；overflow 裁剪让状态条两端随卡片圆角收角 */
-    position: relative;
-    overflow: hidden;
-    transition: border-color .2s, background .2s;
-}
-/* 启动态：左侧渐变状态条 + 极淡绿色底（替代整卡绿描边，状态醒目但不扎眼） */
-.server-card.on {
-    border-color: var(--border);
-    background: linear-gradient(90deg, var(--success-soft), transparent 60%), var(--surface-2);
-}
-.server-card.on::before {
-    content: "";
-    position: absolute;
-    left: 0;
-    top: 0;
-    bottom: 0;
-    width: 3px;
-    background: linear-gradient(180deg, var(--success), color-mix(in srgb, var(--success) 30%, transparent));
-}
-.server-head {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-}
-.server-head > i { color: var(--primary); font-size: 16px; flex: none; }
-.server-head .server-name {
-    flex: 1;
-    font-weight: 600;
-    font-size: 13px;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-.server-actions { display: flex; gap: 6px; }
-.server-actions .btn { flex: 1; padding: 0 6px; }
-
 /* 插件路径提示 */
 .plugin-path-hint {
     font-size: 12px;
@@ -1913,7 +1870,6 @@ html[lang^="zh"] .device-info .row span.label::after { content: "\FF1A"; }
 .upload-type-select { width: 120px; flex: none; }
 
 /* 服务配置 JSON 编辑区：多行起始高度（原内联 style 迁移） */
-.config-json-input { min-height: 180px; }
 
 /* 上传状态反馈条 */
 .upload-status {
