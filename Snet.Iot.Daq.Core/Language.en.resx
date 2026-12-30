@@ -2269,4 +2269,127 @@
   <data name="最长在线时长" xml:space="preserve">
     <value>Longest uptime</value>
   </data>
+  <data name="监听端口已被占用" xml:space="preserve">
+    <value>The listening port is already in use</value>
+  </data>
+  <data name="无法绑定监听地址或端口" xml:space="preserve">
+    <value>Cannot bind to the specified address or port</value>
+  </data>
+  <data name="服务证书异常" xml:space="preserve">
+    <value>Service certificate error</value>
+  </data>
+  <data name="服务配置读取失败" xml:space="preserve">
+    <value>Could not read the service configuration</value>
+  </data>
+  <data name="服务配置保存失败" xml:space="preserve">
+    <value>Could not save the service configuration</value>
+  </data>
+  <data name="未找到服务配置" xml:space="preserve">
+    <value>No service configuration found</value>
+  </data>
+  <data name="返回内置服务" xml:space="preserve">
+    <value>Back to services</value>
+  </data>
+  <data name="查看服务详情" xml:space="preserve">
+    <value>View service details</value>
+  </data>
+  <data name="修改配置" xml:space="preserve">
+    <value>Edit configuration</value>
+  </data>
+  <data name="配置" xml:space="preserve">
+    <value>Configure</value>
+  </data>
+  <data name="日志" xml:space="preserve">
+    <value>Logs</value>
+  </data>
+  <data name="监听端口" xml:space="preserve">
+    <value>Listening port</value>
+  </data>
+  <data name="配置端口" xml:space="preserve">
+    <value>Configured port</value>
+  </data>
+  <data name="启动时间" xml:space="preserve">
+    <value>Started at</value>
+  </data>
+  <data name="停止时间" xml:space="preserve">
+    <value>Stopped at</value>
+  </data>
+  <data name="正在处理" xml:space="preserve">
+    <value>Busy</value>
+  </data>
+  <data name="启动服务" xml:space="preserve">
+    <value>Start service</value>
+  </data>
+  <data name="停止服务" xml:space="preserve">
+    <value>Stop service</value>
+  </data>
+  <data name="重试启动" xml:space="preserve">
+    <value>Retry start</value>
+  </data>
+  <data name="最近事件" xml:space="preserve">
+    <value>Recent events</value>
+  </data>
+  <data name="未配置" xml:space="preserve">
+    <value>Not set</value>
+  </data>
+  <data name="停止失败" xml:space="preserve">
+    <value>Stop failed</value>
+  </data>
+  <data name="{0} 项失败" xml:space="preserve">
+    <value>{0} failed</value>
+  </data>
+  <data name="端口 {0} 已被占用" xml:space="preserve">
+    <value>Port {0} is already in use</value>
+  </data>
+  <data name="请更换端口，或释放该端口后重试。" xml:space="preserve">
+    <value>Choose another port or free this port and retry.</value>
+  </data>
+  <data name="请检查服务配置和运行日志后重试。" xml:space="preserve">
+    <value>Check the configuration and runtime log before retrying.</value>
+  </data>
+  <data name="端口 {0} 将在下次启动时生效。" xml:space="preserve">
+    <value>Port {0} will take effect on the next start.</value>
+  </data>
+  <data name="保存的配置将在下次启动时生效。" xml:space="preserve">
+    <value>Saved settings apply the next time the service starts.</value>
+  </data>
+  <data name="服务事件" xml:space="preserve">
+    <value>Service event</value>
+  </data>
+  <data name="首次启动前可先保存服务配置。" xml:space="preserve">
+    <value>You can save settings before starting the service for the first time.</value>
+  </data>
+  <data name="服务配置已保存" xml:space="preserve">
+    <value>Service settings saved</value>
+  </data>
+  <data name="已取消操作" xml:space="preserve">
+    <value>Operation cancelled</value>
+  </data>
+  <data name="MQTT 客户端已连接" xml:space="preserve">
+    <value>MQTT client connected</value>
+  </data>
+  <data name="MQTT 客户端已断开" xml:space="preserve">
+    <value>MQTT client disconnected</value>
+  </data>
+  <data name="MQTT 客户端已订阅主题" xml:space="preserve">
+    <value>MQTT client subscribed</value>
+  </data>
+  <data name="MQTT 客户端已取消订阅" xml:space="preserve">
+    <value>MQTT client unsubscribed</value>
+  </data>
+  <data name="收到 MQTT 客户端消息" xml:space="preserve">
+    <value>MQTT message received</value>
+  </data>
+  <data name="MQTT 客户端身份验证成功" xml:space="preserve">
+    <value>MQTT client authenticated</value>
+  </data>
+  <data name="MQTT 客户端身份验证失败" xml:space="preserve">
+    <value>MQTT client authentication failed</value>
+  </data>
+  <data name="OPC UA 已启用证书认证" xml:space="preserve">
+    <value>OPC UA certificate authentication enabled</value>
+  </data>
+  <data name="OPC UA 已加载指定证书" xml:space="preserve">
+    <value>OPC UA application certificate loaded</value>
+  </data>
 </root>

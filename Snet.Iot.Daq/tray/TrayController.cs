@@ -5,6 +5,7 @@ using Snet.Iot.Daq.view;
 using Snet.Iot.Daq.viewModel;
 using DialogHost = MaterialDesignThemes.Wpf.DialogHost;
 using Snet.Log;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Windows;
@@ -24,6 +25,8 @@ internal sealed class TrayController : IDisposable
     private readonly TrayMonitor _monitor = new();
     private readonly TrayNoticeTracker _tracker = GlobalConfigModel.TrayNotices;
     private readonly DispatcherTimer _timer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
+    /// <summary>只观察当前控制台会话的两个轻量状态对象，不在托盘重建或持有驱动。</summary>
+    private ConsoleModel? _observed;
     private TrayLogWindow? _logs;
     private Task _sampling = Task.CompletedTask;
     /// <summary>同时只接受一个会改变配置、设备状态或窗口生命周期的操作。</summary>
@@ -50,6 +53,7 @@ internal sealed class TrayController : IDisposable
         _menu = new TrayMenu(root, _tracker, (action, id) =>
             action == TrayAction.Exit ? RequestExitAsync() : ExecuteAsync(action, id), SaveAsync, Warn);
         _host = new TrayIconHost(window, root, window.RestoreFromTray, Build, Warn, () => OpenLog(null, TrayLogKind.Live));
+        ObserveServices(GlobalConfigModel.ActiveConsole);
         _timer.Tick += OnTick;
         GlobalConfigModel.TrayDevices.CollectionChanged += OnDevicesChanged;
     }
@@ -75,7 +79,39 @@ internal sealed class TrayController : IDisposable
     {
         if (_disposed || _exiting) return;
         var console = GlobalConfigModel.ActiveConsole;
-        _menu.Build(Preferences, console?.MqttRunning, console?.UaRunning, !_busy && console != null);
+        ObserveServices(console);
+        _menu.Build(Preferences, console?.MqttServer, console?.UaServer, !_busy && console != null);
+    }
+
+    /// <summary>控制台会话切换或退出时成对解除订阅，避免旧页面覆盖新会话状态。</summary>
+    private void ObserveServices(ConsoleModel? console)
+    {
+        if (ReferenceEquals(_observed, console)) return;
+        if (_observed != null)
+        {
+            _observed.MqttServer.PropertyChanged -= ServiceChanged;
+            _observed.UaServer.PropertyChanged -= ServiceChanged;
+        }
+        _observed = console;
+        if (console == null) return;
+        console.MqttServer.PropertyChanged += ServiceChanged;
+        console.UaServer.PropertyChanged += ServiceChanged;
+    }
+
+    /// <summary>服务启停不等待下一轮设备统计，直接更新图标和已展开的菜单。告警仍由单路采样确认。</summary>
+    private void ServiceChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (_disposed || _exiting) return;
+        if (e.PropertyName is nameof(ConsoleServiceState.Running) or nameof(ConsoleServiceState.IsBusy) or nameof(ConsoleServiceState.Error))
+            Present(_tracker.Frame);
+    }
+
+    /// <summary>使用此刻的服务状态，防止较早启动的后台采样覆盖刚完成的启停结果。</summary>
+    private void Present(TraySnapshot frame)
+    {
+        var failure = _observed?.MqttRunning == false || _observed?.UaRunning == false;
+        _host.Update(TrayMenu.Summary(frame, failure), Preferences.DynamicIcon ? TrayMenu.Badge(frame, failure) : null);
+        _menu.Refresh(frame, !_busy && _observed != null);
     }
 
     /// <summary>后台采样慢于周期时跳过该帧，避免排队和计数器交错。</summary>
@@ -93,6 +129,7 @@ internal sealed class TrayController : IDisposable
             long configuration = _configuration;
             var models = GlobalConfigModel.TrayDevices.ToArray();
             var console = GlobalConfigModel.ActiveConsole;
+            ObserveServices(console);
             var mqtt = console?.MqttRunning;
             var ua = console?.UaRunning;
             var options = Preferences;
@@ -102,10 +139,7 @@ internal sealed class TrayController : IDisposable
                 return _tracker.Sample(frame, mqtt, ua, n => Enabled(options, n), DateTimeOffset.Now);
             });
             if (_disposed || _exiting || configuration != _configuration) return;
-            var current = _tracker.Frame;
-            var failure = mqtt == false || ua == false;
-            _host.Update(TrayMenu.Summary(current, failure), Preferences.DynamicIcon ? TrayMenu.Badge(current, failure) : null);
-            _menu.Refresh(current, mqtt, ua);
+            Present(_tracker.Frame);
             if (configuration != _publishedConfiguration)
             {
                 _publishedConfiguration = configuration;
@@ -162,10 +196,22 @@ internal sealed class TrayController : IDisposable
         return ExecuteAsync(TrayAction.Exit, null);
     }
 
-    /// <summary>串行执行托盘操作。先让菜单关闭，再进入对话框或打开图谱。</summary>
-    private Task ExecuteAsync(TrayAction action, string? id) => RunAsync(async () =>
+    /// <summary>仅接收本会话的服务操作，日志窗口、暂停确认及弹窗互斥均沿用托盘入口。</summary>
+    internal Task ExecuteServiceAsync(TrayAction action, ConsoleServiceState service)
     {
         var console = GlobalConfigModel.ActiveConsole;
+        if (console == null || (service != console.MqttServer && service != console.UaServer) ||
+            action is not (TrayAction.StartService or TrayAction.StopService or TrayAction.EditService or TrayAction.Logs))
+            return Task.CompletedTask;
+        return ExecuteAsync(action, service.Id, console);
+    }
+
+    /// <summary>串行执行托盘操作。先让菜单关闭，再进入对话框或打开图谱。</summary>
+    private Task ExecuteAsync(TrayAction action, string? id, ConsoleModel? owner = null) => RunAsync(async () =>
+    {
+        var console = GlobalConfigModel.ActiveConsole;
+        // 控制台入口排队期间可能已切换会话，不把旧窗口的请求转交给新服务。
+        if (owner != null && owner != console) return;
         switch (action)
         {
             case TrayAction.Show: _window.RestoreFromTray(); break;
@@ -191,7 +237,9 @@ internal sealed class TrayController : IDisposable
                 break;
             case TrayAction.StartService:
             case TrayAction.StopService:
-                if (console != null) await ServiceAsync(console, id == "service:mqtt", action == TrayAction.StartService);
+            case TrayAction.EditService:
+                if (console != null && (id == console.MqttServer.Id || id == console.UaServer.Id))
+                    await ServiceAsync(console, id == console.MqttServer.Id ? console.MqttServer : console.UaServer, action);
                 break;
             case TrayAction.Exit:
                 if (Preferences.ConfirmExit && !await ConfirmAsync(string.Format(Translate("退出将停止采集和内置服务。正在运行的采集设备有 {0} 台，确定退出吗？"), _tracker.Frame.Running))) return;
@@ -236,6 +284,8 @@ internal sealed class TrayController : IDisposable
         {
             _busy = false;
             _batch = false;
+            // 操作等待期间重新打开的菜单最初不可用，完成后立即恢复，不要求用户关闭再打开。
+            if (!_disposed && !_exiting) _menu.Refresh(_tracker.Frame, GlobalConfigModel.ActiveConsole != null);
             if (_exitRequested)
             {
                 _exitRequested = false;
@@ -260,20 +310,30 @@ internal sealed class TrayController : IDisposable
     }
 
     /// <summary>使用控制台既有配置编辑器、服务生命周期门与停机后的设备刷新逻辑。</summary>
-    private async Task ServiceAsync(ConsoleModel console, bool mqtt, bool start)
+    private async Task ServiceAsync(ConsoleModel console, ConsoleServiceState service, TrayAction action)
     {
-        bool? State() => mqtt ? console.MqttRunning : console.UaRunning;
-        if (start == (State() == true)) return;
-        if (start)
+        bool CanRun() => !service.IsBusy && console == GlobalConfigModel.ActiveConsole &&
+            (action == TrayAction.EditService || (action == TrayAction.StopService) == (service.Running == true));
+
+        if (!CanRun()) return;
+        if (action == TrayAction.StopService)
+        {
+            if (!await ConfirmAsync(string.Format(Translate("停止 {0} 将断开客户端并中断相关转发，确定继续吗？"), service.Name))) return;
+        }
+        else
         {
             _window.RestoreFromTray();
             if (DialogHost.IsDialogOpen(GlobalConfigModel.DialogHostTag)) return;
         }
-        else if (!await ConfirmAsync(string.Format(Translate("停止 {0} 将断开客户端并中断相关转发，确定继续吗？"), mqtt ? "MQTT" : "OPC UA"))) return;
-        if (console != GlobalConfigModel.ActiveConsole || start == (State() == true)) return;
-        var command = mqtt
-            ? (start ? console.MqttServerStart : console.MqttServerStop)
-            : (start ? console.OpcUaServerStart : console.OpcUaServerStop);
+
+        if (!CanRun()) return;
+        bool mqtt = service == console.MqttServer;
+        var command = action switch
+        {
+            TrayAction.EditService => mqtt ? console.MqttServerUpdate : console.OpcUaServerUpdate,
+            TrayAction.StopService => mqtt ? console.MqttServerStop : console.OpcUaServerStop,
+            _ => mqtt ? console.MqttServerStart : console.OpcUaServerStart
+        };
         if (command.CanExecute(null)) await command.ExecuteAsync(null);
     }
 
@@ -348,6 +408,7 @@ internal sealed class TrayController : IDisposable
         _timer.Stop();
         _timer.Tick -= OnTick;
         GlobalConfigModel.TrayDevices.CollectionChanged -= OnDevicesChanged;
+        ObserveServices(null);
         _logs?.Close();
         _host.Dispose();
     }

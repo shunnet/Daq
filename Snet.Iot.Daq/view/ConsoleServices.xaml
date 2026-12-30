@@ -1,0 +1,398 @@
+<UserControl
+    x:Class="Snet.Iot.Daq.view.ConsoleServices"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="clr-namespace:Snet.Iot.Daq.view"
+    xmlns:model="clr-namespace:Snet.Iot.Daq.viewModel"
+    xmlns:snet="https://snet.cn"
+    xmlns:ui="http://materialdesigninxaml.net/winfx/xaml/themes"
+    xmlns:uis="http://schemas.lepo.co/wpfui/2022/xaml"
+    snet:ResxLocalizationProvider.DefaultAssembly="Snet.Iot.Daq.Core"
+    snet:ResxLocalizationProvider.DefaultDictionary="Language"
+    Focusable="False"
+    Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+    PreviewKeyDown="OnPreviewKeyDown"
+    UseLayoutRounding="True">
+    <UserControl.Resources>
+        <!-- 工具栏和服务操作只替换复合内容的外框，键盘焦点与指针悬停独立处理。 -->
+        <Style x:Key="Flat" TargetType="uis:Button">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+            <Setter Property="Padding" Value="7,3" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="MinHeight" Value="28" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="uis:Button">
+                        <Grid>
+                            <Border
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="5" />
+                            <Border x:Name="Feedback" CornerRadius="5" />
+                            <ContentPresenter
+                                Margin="{TemplateBinding Padding}"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center"
+                                RecognizesAccessKey="True" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Feedback" Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Feedback" Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.55" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="Edit" BasedOn="{StaticResource Flat}" TargetType="uis:Button">
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsBusy}" Value="True">
+                    <Setter Property="IsEnabled" Value="False" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="Toggle" BasedOn="{StaticResource Edit}" TargetType="uis:Button">
+            <Setter Property="Foreground" Value="{DynamicResource SystemFillColorSuccessBrush}" />
+            <Setter Property="Background" Value="{DynamicResource SystemFillColorSuccessBackgroundBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource ControlStrokeColorDefaultBrush}" />
+            <Setter Property="MinWidth" Value="74" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Running}" Value="True">
+                    <Setter Property="Foreground" Value="{DynamicResource SystemFillColorCriticalBrush}" />
+                    <Setter Property="Background" Value="{DynamicResource SystemFillColorCriticalBackgroundBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Running}" Value="False">
+                    <Setter Property="Foreground" Value="{DynamicResource ServiceAccent}" />
+                    <Setter Property="Background" Value="{DynamicResource SystemFillColorAttentionBackgroundBrush}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="Caption" TargetType="snet:TextBlockEx">
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style x:Key="Divider" TargetType="Border">
+            <Setter Property="Background" Value="{DynamicResource DividerStrokeColorDefaultBrush}" />
+            <Setter Property="Height" Value="16" />
+            <Setter Property="Width" Value="1" />
+            <Setter Property="Margin" Value="3,0" />
+        </Style>
+        <Style x:Key="Protocol" TargetType="uis:SymbolIcon">
+            <Setter Property="Symbol" Value="Rss20" />
+            <Setter Property="Foreground" Value="{DynamicResource ServiceAccent}" />
+            <Setter Property="FontSize" Value="20" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Id}" Value="service:ua">
+                    <Setter Property="Symbol" Value="Cube20" />
+                    <Setter Property="Foreground" Value="{DynamicResource UaAccent}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+
+        <!-- 两个服务、两级面板共用同一个状态标记，图标和文字同时传达状态。 -->
+        <DataTemplate x:Key="ServiceLabel" DataType="{x:Type model:ConsoleServiceState}">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <snet:TextBlockEx Text="{Binding Name}" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" />
+                <Border x:Name="Chip" Margin="9,0,0,0" Padding="6,2" CornerRadius="4"
+                        Background="{DynamicResource SubtleFillColorSecondaryBrush}"
+                        TextElement.Foreground="{DynamicResource TextFillColorSecondaryBrush}">
+                    <StackPanel Orientation="Horizontal">
+                        <uis:SymbolIcon x:Name="StatusIcon" FontSize="13" Symbol="SubtractCircle20" />
+                        <snet:TextBlockEx FontSize="12" Margin="4,0,0,0" Text="{Binding StatusText}" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Running}" Value="True">
+                    <Setter TargetName="StatusIcon" Property="Symbol" Value="CheckmarkCircle20" />
+                    <Setter TargetName="Chip" Property="Background" Value="{DynamicResource SystemFillColorSuccessBackgroundBrush}" />
+                    <Setter TargetName="Chip" Property="TextElement.Foreground" Value="{DynamicResource SystemFillColorSuccessBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsCompact, RelativeSource={RelativeSource AncestorType=local:ConsoleServices}}" Value="True">
+                    <Setter TargetName="StatusIcon" Property="Visibility" Value="Collapsed" />
+                    <Setter TargetName="Chip" Property="Padding" Value="2,2,5,2" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Running}" Value="False">
+                    <Setter TargetName="StatusIcon" Property="Symbol" Value="Warning20" />
+                    <Setter TargetName="Chip" Property="Background" Value="{DynamicResource SystemFillColorCriticalBackgroundBrush}" />
+                    <Setter TargetName="Chip" Property="TextElement.Foreground" Value="{DynamicResource SystemFillColorCriticalBrush}" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+        <DataTemplate x:Key="PortTitle">
+            <Grid>
+                <snet:TextBlockEx x:Name="Saved" Style="{StaticResource Caption}" Text="{snet:Loc 配置端口}" />
+                <snet:TextBlockEx x:Name="Live" Style="{StaticResource Caption}" Text="{snet:Loc 监听端口}" Visibility="Collapsed" />
+            </Grid>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Running}" Value="True">
+                    <Setter TargetName="Saved" Property="Visibility" Value="Collapsed" />
+                    <Setter TargetName="Live" Property="Visibility" Value="Visible" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <!-- 协议对象作为模板上下文，避免按行号推断命令目标。窄窗将次要操作收为图标。 -->
+        <DataTemplate x:Key="ServiceRow" DataType="{x:Type model:ConsoleServiceState}">
+            <Grid Margin="0,9">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <uis:Button x:Name="ShowDetails" HorizontalAlignment="Left" Padding="5,4"
+                            Style="{StaticResource Flat}" Click="ShowDetails" ToolTip="{snet:Loc 查看服务详情}">
+                    <StackPanel Orientation="Horizontal">
+                        <Border x:Name="Tile" Width="38" Height="38" Margin="0,0,11,0" CornerRadius="8"
+                                Background="{DynamicResource SubtleFillColorSecondaryBrush}">
+                            <uis:SymbolIcon Style="{StaticResource Protocol}" />
+                        </Border>
+                        <StackPanel>
+                            <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource ServiceLabel}" />
+                            <StackPanel Orientation="Horizontal" Margin="0,3,0,0">
+                                <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource PortTitle}" />
+                                <snet:TextBlockEx FontWeight="SemiBold" Margin="8,0,0,0" Text="{Binding PortText}" />
+                            </StackPanel>
+                        </StackPanel>
+                    </StackPanel>
+                </uis:Button>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <uis:Button x:Name="EditService" Click="EditService" Style="{StaticResource Edit}"
+                                ToolTip="{snet:Loc 修改配置}" AutomationProperties.Name="{snet:Loc 修改配置}">
+                        <StackPanel Orientation="Horizontal">
+                            <uis:SymbolIcon Symbol="Settings20" FontSize="15" />
+                            <snet:TextBlockEx x:Name="EditText" Margin="5,0,0,0" Text="{snet:Loc 配置}" />
+                        </StackPanel>
+                    </uis:Button>
+                    <uis:Button x:Name="ViewLogs" Click="OpenServiceLog" Style="{StaticResource Flat}"
+                                ToolTip="{snet:Loc 运行日志}" AutomationProperties.Name="{snet:Loc 运行日志}">
+                        <StackPanel Orientation="Horizontal">
+                            <uis:SymbolIcon Symbol="DocumentText20" FontSize="15" />
+                            <snet:TextBlockEx x:Name="LogText" Margin="5,0,0,0" Text="{snet:Loc 日志}" />
+                        </StackPanel>
+                    </uis:Button>
+                    <uis:Button x:Name="ToggleService" Margin="6,0" Style="{StaticResource Toggle}" Click="ToggleService"
+                                AutomationProperties.Name="{Binding DetailActionText}">
+                        <StackPanel Orientation="Horizontal">
+                            <uis:SymbolIcon FontSize="14" Symbol="{Binding ActionIcon}" Filled="True" />
+                            <snet:TextBlockEx Margin="5,0,0,0" Text="{Binding ActionText}" />
+                        </StackPanel>
+                    </uis:Button>
+                    <Border Style="{StaticResource Divider}" />
+                    <uis:Button Style="{StaticResource Flat}" Click="ShowDetails" Padding="3,0"
+                                AutomationProperties.Name="{snet:Loc 查看服务详情}" ToolTip="{snet:Loc 查看服务详情}">
+                        <uis:SymbolIcon Symbol="ChevronRight20" FontSize="15" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                    </uis:Button>
+                </StackPanel>
+            </Grid>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding IsCompact, RelativeSource={RelativeSource AncestorType=local:ConsoleServices}}" Value="True">
+                    <Setter TargetName="EditText" Property="Visibility" Value="Collapsed" />
+                    <Setter TargetName="LogText" Property="Visibility" Value="Collapsed" />
+                    <Setter TargetName="Tile" Property="Visibility" Value="Collapsed" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+        <!-- 日志摘要仅展示一行，完整内容由同一来源的运行日志窗口查看。 -->
+        <DataTemplate x:Key="RecentServiceEvent">
+            <Grid Height="33">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="26" />
+                    <ColumnDefinition Width="77" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <uis:SymbolIcon x:Name="EventIcon" FontSize="15" HorizontalAlignment="Left" Symbol="CheckmarkCircle20"
+                                Foreground="{DynamicResource SystemFillColorSuccessBrush}" />
+                <snet:TextBlockEx Grid.Column="1" Style="{StaticResource Caption}" FontFamily="Consolas" FontSize="13" Text="{Binding Time}" />
+                <snet:TextBlockEx Grid.Column="2" FontSize="13" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                                  Text="{Binding Message}" ToolTip="{Binding Message}" />
+            </Grid>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding IsError}" Value="True">
+                    <Setter TargetName="EventIcon" Property="Symbol" Value="Warning20" />
+                    <Setter TargetName="EventIcon" Property="Foreground" Value="{DynamicResource SystemFillColorCriticalBrush}" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+    </UserControl.Resources>
+
+    <Grid ClipToBounds="True">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="32" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <!-- 工具栏常驻。优先保留服务数量，宽度不足时将图谱、刷新收为图标。 -->
+        <Grid x:Name="Title" HorizontalAlignment="Center" IsHitTestVisible="False">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <ui:PackIcon Kind="Console" VerticalAlignment="Center" />
+                <snet:TextBlockEx Text="{snet:Loc 控制台}" Margin="5,0,0,0" />
+            </StackPanel>
+        </Grid>
+        <StackPanel x:Name="Toolbar" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,3,0" Orientation="Horizontal">
+            <uis:Button Style="{StaticResource Flat}" Click="OpenGraph" ToolTip="{snet:Loc 通信图谱}" AutomationProperties.Name="{snet:Loc 通信图谱}">
+                <StackPanel Orientation="Horizontal">
+                    <ui:PackIcon Kind="Sitemap" VerticalAlignment="Center" />
+                    <snet:TextBlockEx x:Name="GraphLabel" Margin="6,0,0,0" Text="{snet:Loc 通信图谱}" />
+                </StackPanel>
+            </uis:Button>
+            <Border Style="{StaticResource Divider}" />
+            <uis:Button x:Name="ServiceToggle" Style="{StaticResource Flat}" Click="TogglePanel" AutomationProperties.Name="{snet:Loc 内置服务}">
+                <StackPanel Orientation="Horizontal">
+                    <uis:SymbolIcon Symbol="Server20" FontSize="16" />
+                    <snet:TextBlockEx Text="{snet:Loc 内置服务}" Margin="6,0" VerticalAlignment="Center" />
+                    <Border x:Name="SummaryBadge" Padding="6,1" CornerRadius="4">
+                        <StackPanel Orientation="Horizontal">
+                            <uis:SymbolIcon x:Name="AlertIcon" FontSize="13" Symbol="Warning20" Margin="0,0,3,0" Visibility="Collapsed" />
+                            <snet:TextBlockEx x:Name="Summary" FontSize="12" FontWeight="SemiBold" />
+                        </StackPanel>
+                    </Border>
+                    <uis:SymbolIcon x:Name="Chevron" Margin="6,0,0,0" FontSize="13" Symbol="ChevronDown20" />
+                </StackPanel>
+            </uis:Button>
+            <Border Style="{StaticResource Divider}" />
+            <uis:Button Style="{StaticResource Flat}" Command="{Binding Refresh}" Click="Dismiss"
+                        ToolTip="{snet:Loc 刷新}" AutomationProperties.Name="{snet:Loc 刷新}">
+                <StackPanel Orientation="Horizontal">
+                    <uis:SymbolIcon Symbol="ArrowClockwise20" FontSize="16" />
+                    <snet:TextBlockEx x:Name="RefreshLabel" Margin="6,0,0,0" Text="{snet:Loc 刷新}" />
+                </StackPanel>
+            </uis:Button>
+        </StackPanel>
+
+        <!-- 浮层只覆盖设备区，不另建窗口或抢占 DialogHost。收起时整层退出命中测试。 -->
+        <Grid x:Name="Overlay" Grid.Row="1" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle">
+            <Border Background="#20000000" MouseLeftButtonDown="DismissOutside" />
+            <Border x:Name="QuickPanel" Margin="6,6,72,0" HorizontalAlignment="Right" VerticalAlignment="Top"
+                    Background="{DynamicResource SolidBackgroundFillColorSecondaryBrush}"
+                    BorderBrush="{DynamicResource SurfaceStrokeColorFlyoutBrush}" BorderThickness="1"
+                    CornerRadius="9" Padding="9,0" ui:ElevationAssist.Elevation="Dp4">
+                <StackPanel>
+                    <ContentPresenter x:Name="MqttDetails" Content="{Binding MqttServer}" ContentTemplate="{StaticResource ServiceRow}" />
+                    <Border Height="1" Background="{DynamicResource DividerStrokeColorDefaultBrush}" />
+                    <ContentPresenter x:Name="UaDetails" Content="{Binding UaServer}" ContentTemplate="{StaticResource ServiceRow}" />
+                </StackPanel>
+            </Border>
+            <Border x:Name="DetailsPane" HorizontalAlignment="Right" Visibility="Collapsed" Padding="15,0,15,12"
+                    Background="{DynamicResource SolidBackgroundFillColorSecondaryBrush}"
+                    BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}" BorderThickness="1,1,0,0">
+                <Border.RenderTransform>
+                    <TranslateTransform />
+                </Border.RenderTransform>
+                <DockPanel>
+                    <!-- 返回保留来源和键盘位置，关闭则直接回到控制台标题栏。 -->
+                    <DockPanel DockPanel.Dock="Top" Height="43" LastChildFill="False">
+                        <uis:Button x:Name="BackButton" Style="{StaticResource Flat}" Click="Back" VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal">
+                                <uis:SymbolIcon FontSize="16" Symbol="ArrowLeft20" />
+                                <snet:TextBlockEx Margin="6,0,0,0" Text="{snet:Loc 返回内置服务}" />
+                            </StackPanel>
+                        </uis:Button>
+                        <uis:Button x:Name="CloseButton" DockPanel.Dock="Right" Style="{StaticResource Flat}" Click="Dismiss"
+                                    VerticalAlignment="Center" ToolTip="{snet:Loc 关闭}" AutomationProperties.Name="{snet:Loc 关闭}">
+                            <uis:SymbolIcon FontSize="16" Symbol="Dismiss20" />
+                        </uis:Button>
+                    </DockPanel>
+                    <UniformGrid DockPanel.Dock="Top" Columns="2" Margin="0,0,0,12">
+                        <uis:Button x:Name="MqttTab" Padding="2,3" Margin="0,0,4,0" DataContext="{Binding MqttServer}" Click="ShowDetails"
+                                    Style="{StaticResource Flat}" Height="46" AutomationProperties.Name="MQTT">
+                            <StackPanel Orientation="Horizontal">
+                                <uis:SymbolIcon x:Name="MqttIcon" Margin="0,0,7,0" Style="{StaticResource Protocol}" />
+                                <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource ServiceLabel}" />
+                            </StackPanel>
+                        </uis:Button>
+                        <uis:Button x:Name="UaTab" Padding="2,3" Margin="4,0,0,0" DataContext="{Binding UaServer}" Click="ShowDetails"
+                                    Style="{StaticResource Flat}" Height="46" AutomationProperties.Name="OPC UA">
+                            <StackPanel Orientation="Horizontal">
+                                <uis:SymbolIcon x:Name="UaIcon" Margin="0,0,7,0" Style="{StaticResource Protocol}" />
+                                <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource ServiceLabel}" />
+                            </StackPanel>
+                        </uis:Button>
+                    </UniformGrid>
+                    <!-- 小窗口仅滚动服务详情，标题与协议切换入口保持可达。 -->
+                    <uis:DynamicScrollViewer x:Name="DetailScroll" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                        <StackPanel x:Name="DetailBody" DataContext="{x:Null}">
+                            <Grid x:Name="Readout" Margin="0,3,0,13">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition />
+                                    <ColumnDefinition />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Margin="12,0,0,0">
+                                    <StackPanel Orientation="Horizontal">
+                                        <uis:SymbolIcon Symbol="PlugConnected20" FontSize="14" Margin="0,0,5,0" />
+                                        <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource PortTitle}" />
+                                    </StackPanel>
+                                    <snet:TextBlockEx Margin="19,1,0,0" FontWeight="SemiBold" FontSize="20" Text="{Binding PortText}" />
+                                </StackPanel>
+                                <Border Width="1" Margin="0,3" Background="{DynamicResource DividerStrokeColorDefaultBrush}" HorizontalAlignment="Right" />
+                                <StackPanel Grid.Column="1" Margin="16,0,0,0">
+                                    <StackPanel Orientation="Horizontal">
+                                        <uis:SymbolIcon Symbol="Clock20" FontSize="14" Margin="0,0,5,0" />
+                                        <snet:TextBlockEx x:Name="TimeLabel" Style="{StaticResource Caption}" />
+                                    </StackPanel>
+                                    <snet:TextBlockEx Margin="19,1,0,0" FontWeight="SemiBold" FontSize="20"
+                                                      Text="{Binding ChangedAt, StringFormat={}{0:HH:mm:ss}, TargetNullValue=—}"
+                                                      ToolTip="{Binding ChangedAt, StringFormat={}{0:yyyy-MM-dd HH:mm:ss}}" />
+                                </StackPanel>
+                            </Grid>
+                            <snet:TextBlockEx x:Name="Hint" Foreground="{DynamicResource ServiceAccent}" TextWrapping="Wrap" Margin="0,0,0,9" FontSize="12" />
+                            <Border x:Name="Failure" Margin="0,0,0,12" CornerRadius="6" Padding="11,9"
+                                    Background="{DynamicResource SystemFillColorCriticalBackgroundBrush}" Visibility="Collapsed">
+                                <DockPanel>
+                                    <uis:SymbolIcon Margin="0,1,9,0" VerticalAlignment="Top" FontSize="17" Symbol="Warning20"
+                                                    Foreground="{DynamicResource SystemFillColorCriticalBrush}" />
+                                    <StackPanel>
+                                        <snet:TextBlockEx Foreground="{DynamicResource SystemFillColorCriticalBrush}" Text="{Binding FailureText}"
+                                                          TextWrapping="Wrap" FontWeight="SemiBold" />
+                                        <snet:TextBlockEx Margin="0,3,0,0" Style="{StaticResource Caption}" TextWrapping="Wrap" Text="{Binding FailureHint}" />
+                                    </StackPanel>
+                                </DockPanel>
+                            </Border>
+                            <UniformGrid Columns="2" Height="34">
+                                <uis:Button x:Name="EditDetails" Style="{StaticResource Edit}" Click="EditService" Margin="0,0,4,0"
+                                            BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}" Background="{DynamicResource SubtleFillColorSecondaryBrush}">
+                                    <StackPanel Orientation="Horizontal">
+                                        <uis:SymbolIcon FontSize="16" Symbol="Settings20" />
+                                        <snet:TextBlockEx Margin="6,0,0,0" Text="{snet:Loc 修改配置}" />
+                                    </StackPanel>
+                                </uis:Button>
+                                <uis:Button x:Name="ToggleDetails" Style="{StaticResource Toggle}" Margin="4,0,0,0" Click="ToggleService">
+                                    <StackPanel Orientation="Horizontal">
+                                        <uis:SymbolIcon FontSize="14" Filled="True" Symbol="{Binding ActionIcon}" />
+                                        <snet:TextBlockEx Margin="6,0,0,0" Text="{Binding DetailActionText}" />
+                                    </StackPanel>
+                                </uis:Button>
+                            </UniformGrid>
+                            <Border Margin="0,16,0,9" Height="1" Background="{DynamicResource DividerStrokeColorDefaultBrush}" />
+                            <DockPanel LastChildFill="False" Margin="0,0,0,6">
+                                <StackPanel Orientation="Horizontal">
+                                    <uis:SymbolIcon FontSize="16" Symbol="DocumentText20" />
+                                    <snet:TextBlockEx Margin="6,0,0,0" VerticalAlignment="Center" FontWeight="SemiBold" Text="{snet:Loc 最近事件}" />
+                                </StackPanel>
+                                <uis:Button x:Name="OpenLogs" DockPanel.Dock="Right" Style="{StaticResource Flat}" Click="OpenServiceLog"
+                                            Foreground="{DynamicResource ServiceAccent}">
+                                    <StackPanel Orientation="Horizontal">
+                                        <snet:TextBlockEx Text="{snet:Loc 运行日志}" />
+                                        <uis:SymbolIcon Margin="4,0,0,0" FontSize="13" Symbol="ChevronRight20" />
+                                    </StackPanel>
+                                </uis:Button>
+                            </DockPanel>
+                            <snet:TextBlockEx x:Name="NoEvents" Margin="0,15" HorizontalAlignment="Center" Style="{StaticResource Caption}" Text="{snet:Loc 暂无日志}" />
+                            <StackPanel x:Name="EventList" />
+                        </StackPanel>
+                    </uis:DynamicScrollViewer>
+                </DockPanel>
+            </Border>
+        </Grid>
+    </Grid>
+</UserControl>

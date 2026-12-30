@@ -2269,4 +2269,127 @@
   <data name="最长在线时长" xml:space="preserve">
     <value>最长在线时长</value>
   </data>
+  <data name="监听端口已被占用" xml:space="preserve">
+    <value>监听端口已被占用</value>
+  </data>
+  <data name="无法绑定监听地址或端口" xml:space="preserve">
+    <value>无法绑定监听地址或端口</value>
+  </data>
+  <data name="服务证书异常" xml:space="preserve">
+    <value>服务证书异常</value>
+  </data>
+  <data name="服务配置读取失败" xml:space="preserve">
+    <value>服务配置读取失败</value>
+  </data>
+  <data name="服务配置保存失败" xml:space="preserve">
+    <value>服务配置保存失败</value>
+  </data>
+  <data name="未找到服务配置" xml:space="preserve">
+    <value>未找到服务配置</value>
+  </data>
+  <data name="返回内置服务" xml:space="preserve">
+    <value>返回内置服务</value>
+  </data>
+  <data name="查看服务详情" xml:space="preserve">
+    <value>查看服务详情</value>
+  </data>
+  <data name="修改配置" xml:space="preserve">
+    <value>修改配置</value>
+  </data>
+  <data name="配置" xml:space="preserve">
+    <value>配置</value>
+  </data>
+  <data name="日志" xml:space="preserve">
+    <value>日志</value>
+  </data>
+  <data name="监听端口" xml:space="preserve">
+    <value>监听端口</value>
+  </data>
+  <data name="配置端口" xml:space="preserve">
+    <value>配置端口</value>
+  </data>
+  <data name="启动时间" xml:space="preserve">
+    <value>启动时间</value>
+  </data>
+  <data name="停止时间" xml:space="preserve">
+    <value>停止时间</value>
+  </data>
+  <data name="正在处理" xml:space="preserve">
+    <value>正在处理</value>
+  </data>
+  <data name="启动服务" xml:space="preserve">
+    <value>启动服务</value>
+  </data>
+  <data name="停止服务" xml:space="preserve">
+    <value>停止服务</value>
+  </data>
+  <data name="重试启动" xml:space="preserve">
+    <value>重试启动</value>
+  </data>
+  <data name="最近事件" xml:space="preserve">
+    <value>最近事件</value>
+  </data>
+  <data name="未配置" xml:space="preserve">
+    <value>未配置</value>
+  </data>
+  <data name="停止失败" xml:space="preserve">
+    <value>停止失败</value>
+  </data>
+  <data name="{0} 项失败" xml:space="preserve">
+    <value>{0} 项失败</value>
+  </data>
+  <data name="端口 {0} 已被占用" xml:space="preserve">
+    <value>端口 {0} 已被占用</value>
+  </data>
+  <data name="请更换端口，或释放该端口后重试。" xml:space="preserve">
+    <value>请更换端口，或释放该端口后重试。</value>
+  </data>
+  <data name="请检查服务配置和运行日志后重试。" xml:space="preserve">
+    <value>请检查服务配置和运行日志后重试。</value>
+  </data>
+  <data name="端口 {0} 将在下次启动时生效。" xml:space="preserve">
+    <value>端口 {0} 将在下次启动时生效。</value>
+  </data>
+  <data name="保存的配置将在下次启动时生效。" xml:space="preserve">
+    <value>保存的配置将在下次启动时生效。</value>
+  </data>
+  <data name="服务事件" xml:space="preserve">
+    <value>服务事件</value>
+  </data>
+  <data name="首次启动前可先保存服务配置。" xml:space="preserve">
+    <value>首次启动前可先保存服务配置。</value>
+  </data>
+  <data name="服务配置已保存" xml:space="preserve">
+    <value>服务配置已保存</value>
+  </data>
+  <data name="已取消操作" xml:space="preserve">
+    <value>已取消操作</value>
+  </data>
+  <data name="MQTT 客户端已连接" xml:space="preserve">
+    <value>MQTT 客户端已连接</value>
+  </data>
+  <data name="MQTT 客户端已断开" xml:space="preserve">
+    <value>MQTT 客户端已断开</value>
+  </data>
+  <data name="MQTT 客户端已订阅主题" xml:space="preserve">
+    <value>MQTT 客户端已订阅主题</value>
+  </data>
+  <data name="MQTT 客户端已取消订阅" xml:space="preserve">
+    <value>MQTT 客户端已取消订阅</value>
+  </data>
+  <data name="收到 MQTT 客户端消息" xml:space="preserve">
+    <value>收到 MQTT 客户端消息</value>
+  </data>
+  <data name="MQTT 客户端身份验证成功" xml:space="preserve">
+    <value>MQTT 客户端身份验证成功</value>
+  </data>
+  <data name="MQTT 客户端身份验证失败" xml:space="preserve">
+    <value>MQTT 客户端身份验证失败</value>
+  </data>
+  <data name="OPC UA 已启用证书认证" xml:space="preserve">
+    <value>OPC UA 已启用证书认证</value>
+  </data>
+  <data name="OPC UA 已加载指定证书" xml:space="preserve">
+    <value>OPC UA 已加载指定证书</value>
+  </data>
 </root>

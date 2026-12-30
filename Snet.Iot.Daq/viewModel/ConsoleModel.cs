@@ -19,6 +19,7 @@ using Snet.Windows.Controls.handler;
 using Snet.Windows.Controls.message;
 using System.Collections.ObjectModel;
 using System.IO;
+using System.Windows.Threading;
 using static Snet.Iot.Daq.utility.SystemMonitoring;
 
 namespace Snet.Iot.Daq.viewModel
@@ -44,15 +45,23 @@ namespace Snet.Iot.Daq.viewModel
         private Task? _monitorTask;
         private readonly SemaphoreSlim _refreshGate = new(1, 1);
         private readonly SemaphoreSlim _serverGate = new(1, 1);
+        /// <summary>控制台所属线程，服务命令和状态通知与 WPF 设备集合在同一线程执行。</summary>
+        private readonly Dispatcher _dispatcher = Dispatcher.CurrentDispatcher;
         private readonly object _disposalGate = new();
         private Task? _disposalTask;
         private int _stopping;
 
-        /// <summary>内置 MQTT 生命周期结果。空值表示尚未启动或已主动停用，客户端连接异常不改变服务状态。</summary>
-        internal bool? MqttRunning { get; private set; }
+        /// <summary>内置 MQTT 服务的唯一状态对象，启动、编辑和停止均就地更新。</summary>
+        public ConsoleServiceState MqttServer { get; } = new(mqtt: true);
+
+        /// <summary>内置 OPC UA 服务的唯一状态对象，与 MQTT 互不覆盖。</summary>
+        public ConsoleServiceState UaServer { get; } = new(mqtt: false);
+
+        /// <summary>兼容托盘采样入口。客户端连接异常不改变服务状态。</summary>
+        internal bool? MqttRunning => MqttServer.Running;
 
         /// <summary>内置 OPC UA 生命周期结果。设备读取失败由采集侧统计，不误报服务端停机。</summary>
-        internal bool? UaRunning { get; private set; }
+        internal bool? UaRunning => UaServer.Running;
 
         /// <summary>观察构造时启动的初始化；错误记录到日志，避免丢弃任务导致异常无人处理。</summary>
         private async Task InitializeObservedAsync()
@@ -276,40 +285,74 @@ namespace Snet.Iot.Daq.viewModel
         public IAsyncRelayCommand MqttServerUpdate => p_MqttServerUpdate ??= new AsyncRelayCommand(MqttServerUpdateAsync);
         private IAsyncRelayCommand? p_MqttServerUpdate;
         /// <summary>打开现有配置，保存后下次启动服务时使用。</summary>
-        public Task MqttServerUpdateAsync() => ConfigureServerAsync(mqtt: true, start: false);
+        public Task MqttServerUpdateAsync() => OnDispatcherAsync(() => ConfigureServerAsync(mqtt: true, start: false));
 
         /// <summary>控制台与托盘共用 MQTT 启动入口。</summary>
         public IAsyncRelayCommand MqttServerStart => p_MqttServerStart ??= new AsyncRelayCommand(MqttServerStartAsync);
         private IAsyncRelayCommand? p_MqttServerStart;
         /// <summary>确认 MQTT 配置后启动。</summary>
-        public Task MqttServerStartAsync() => ConfigureServerAsync(mqtt: true, start: true);
+        public Task MqttServerStartAsync() => OnDispatcherAsync(() => ConfigureServerAsync(mqtt: true, start: true));
 
         /// <summary>停止本机 MQTT 服务。</summary>
         public IAsyncRelayCommand MqttServerStop => p_MqttServerStop ??= new AsyncRelayCommand(MqttServerStopAsync);
         private IAsyncRelayCommand? p_MqttServerStop;
         /// <summary>先摘除服务引用，再断开连接并刷新设备。</summary>
-        public Task MqttServerStopAsync() => StopServerAsync(mqtt: true);
+        public Task MqttServerStopAsync() => OnDispatcherAsync(() => StopServerAsync(mqtt: true));
 
         /// <summary>修改保存的 OPC UA 参数，不中断已连接客户端。</summary>
         public IAsyncRelayCommand OpcUaServerUpdate => p_OpcUaServerUpdate ??= new AsyncRelayCommand(OpcUaServerUpdateAsync);
         private IAsyncRelayCommand? p_OpcUaServerUpdate;
         /// <summary>兼容旧配置中未声明 CloseDaqOnStop 的情况。</summary>
-        public Task OpcUaServerUpdateAsync() => ConfigureServerAsync(mqtt: false, start: false);
+        public Task OpcUaServerUpdateAsync() => OnDispatcherAsync(() => ConfigureServerAsync(mqtt: false, start: false));
 
         /// <summary>控制台与托盘共用 OPC UA 启动入口。</summary>
         public IAsyncRelayCommand OpcUaServerStart => p_OpcUaServerStart ??= new AsyncRelayCommand(OpcUaServerStartAsync);
         private IAsyncRelayCommand? p_OpcUaServerStart;
         /// <summary>确认 OPC UA 配置后启动。</summary>
-        public Task OpcUaServerStartAsync() => ConfigureServerAsync(mqtt: false, start: true);
+        public Task OpcUaServerStartAsync() => OnDispatcherAsync(() => ConfigureServerAsync(mqtt: false, start: true));
 
         /// <summary>停止本机 OPC UA 服务。</summary>
         public IAsyncRelayCommand OpcUaServerStop => p_OpcUaServerStop ??= new AsyncRelayCommand(OpcUaServerStopAsync);
         private IAsyncRelayCommand? p_OpcUaServerStop;
         /// <summary>停止服务后刷新设备，不主动重启正常采集。</summary>
-        public Task OpcUaServerStopAsync() => StopServerAsync(mqtt: false);
+        public Task OpcUaServerStopAsync() => OnDispatcherAsync(() => StopServerAsync(mqtt: false));
+
+        /// <summary>从后台调用时先切回控制台线程，调用方始终等待完整的异步操作。</summary>
+        /// <param name="operation">需要访问界面或绑定状态的操作。</param>
+        private Task OnDispatcherAsync(Func<Task> operation) =>
+            _dispatcher.CheckAccess() ? operation() : _dispatcher.InvokeAsync(operation).Task.Unwrap();
 
         /// <summary>服务编辑器是共享控件。对话框不持有生命周期门，退出无需等待用户完成编辑。</summary>
         private bool _editingServer;
+
+        /// <summary>只向对应服务的运行记录追加操作步骤，不把配置内容、账号或凭据写入日志。</summary>
+        /// <param name="state">操作所属的服务。</param>
+        /// <param name="key">当前操作的本地化词条。</param>
+        private static void RecordService(ConsoleServiceState state, string key) =>
+            GlobalConfigModel.TrayNotices.RecordService(state.Id, state.Name, key);
+
+        /// <summary>托盘和详情记录可翻译的事件键，控制台文本框和磁盘日志保留当时语言的结果。</summary>
+        private Task ShowServiceAsync(ConsoleServiceState state, string key, bool isError = false)
+        {
+            GlobalConfigModel.TrayNotices.RecordService(state.Id, state.Name, key, isError);
+            return WriteMessageAsync(App.Translate(key));
+        }
+
+        /// <summary>读取驱动原有配置。只有尚未创建文件时才能提供默认参数，空白、损坏或内容为 null 的文件必须保留。</summary>
+        /// <param name="mqtt">选择与文件对应的配置类型。</param>
+        /// <param name="json">已存在文件的原文，首次交互启动时为 null。</param>
+        internal static object ReadServiceSettings(bool mqtt, string? json)
+        {
+            if (mqtt)
+                return json == null ? new MqttServiceData.Basics() : json.ToJsonEntity<MqttServiceData.Basics>() ?? throw new InvalidDataException();
+            var ua = json == null ? new OpcUaServiceData.Basics() : json.ToJsonEntity<OpcUaServiceData.Basics>() ?? throw new InvalidDataException();
+            return UaForwarding.ApplyPlatformDefaults(ua, json);
+        }
+
+        /// <summary>从实际交给驱动的配置对象提取端口，不使用推测的协议默认值。</summary>
+        /// <param name="settings">读取成功或已提交的服务配置。</param>
+        internal static int ServicePort(object settings) =>
+            settings is MqttServiceData.Basics mqtt ? mqtt.Port : ((OpcUaServiceData.Basics)settings).Port;
 
         /// <summary>读取已保存参数，按需进入编辑器。未确认、损坏或退出中的配置不会写回，也不会按默认端口启动。</summary>
         /// <param name="mqtt">选择 MQTT 或 OPC UA 本地服务。</param>
@@ -319,33 +362,46 @@ namespace Snet.Iot.Daq.viewModel
         {
             if (Volatile.Read(ref _stopping) != 0 || (interactive && _editingServer)) return;
             var path = mqtt ? GlobalConfigModel.MqttServerConfigPath : GlobalConfigModel.UaServerConfigPath;
-            var name = mqtt ? "MQTT" : "OPC UA";
-            var id = mqtt ? "service:mqtt" : "service:ua";
+            var state = mqtt ? MqttServer : UaServer;
+            if (state.IsBusy) return;
             bool Running() => mqtt ? GlobalConfigModel.mqttService != null : GlobalConfigModel.uaService != null;
             if (start && Running())
             {
-                if (interactive) await MessageBox.Show(App.Translate("已启动"), name);
+                if (interactive) await MessageBox.Show(App.Translate("已启动"), state.Name);
                 return;
             }
             if (interactive && DialogHost.IsDialogOpen(GlobalConfigModel.DialogHostTag)) return;
+            if (!state.TryBegin()) return;
             if (interactive) _editingServer = true;
+            object? settings = null;
+            string? errorKey = "服务配置读取失败";
             try
             {
-                string? json = File.Exists(path) ? await File.ReadAllTextAsync(path, globalToken.Token) : null;
-                if (json == null && (!interactive || !start)) return;
-                object? settings = mqtt
-                    ? json == null ? new MqttServiceData.Basics() : json.ToJsonEntity<MqttServiceData.Basics>()
-                    : json == null ? new OpcUaServiceData.Basics() : json.ToJsonEntity<OpcUaServiceData.Basics>();
-                if (settings == null) throw new InvalidDataException(App.Translate(mqtt ? "MQTT 配置无效" : "OPC UA 配置无效"));
-                if (settings is OpcUaServiceData.Basics ua) UaForwarding.ApplyPlatformDefaults(ua, json);
+                bool exists = File.Exists(path);
+                if (!exists)
+                {
+                    state.SetConfiguration(false, null);
+                    RecordService(state, "未找到服务配置");
+                    if (!interactive) return;
+                }
+                string? json = exists ? await File.ReadAllTextAsync(path, globalToken.Token) : null;
+                errorKey = mqtt ? "MQTT 配置无效" : "OPC UA 配置无效";
+                settings = ReadServiceSettings(mqtt, json);
+                if (exists) state.SetConfiguration(true, ServicePort(settings));
                 if (interactive)
                 {
                     if (Volatile.Read(ref _stopping) != 0 || DialogHost.IsDialogOpen(GlobalConfigModel.DialogHostTag)) return;
+                    errorKey = "参数校验失败";
+                    RecordService(state, "修改服务配置");
                     GlobalConfigModel.param.SetBasics(settings);
                     if ((await DialogHost.Show(GlobalConfigModel.param, GlobalConfigModel.DialogHostTag))?.ToBool() != true ||
-                        Volatile.Read(ref _stopping) != 0) return;
+                        Volatile.Read(ref _stopping) != 0)
+                    {
+                        RecordService(state, "已取消操作");
+                        return;
+                    }
                     var edited = GlobalConfigModel.param.GetBasics();
-                    if (edited?.GetType() != settings.GetType()) return;
+                    if (edited?.GetType() != settings.GetType()) throw new InvalidDataException();
                     settings = edited;
                 }
 
@@ -353,60 +409,84 @@ namespace Snet.Iot.Daq.viewModel
                 try
                 {
                     if (Volatile.Read(ref _stopping) != 0 || (start && Running())) return;
-                    if (interactive) await ProjectHandlerCore.WriteToFileAsync(path, settings.ToJson(true));
+                    if (interactive)
+                    {
+                        // 编辑器可能就地修改对象。只有写入成功后才更新待生效端口，取消或写入失败不改变原配置。
+                        errorKey = "服务配置保存失败";
+                        await ProjectHandlerCore.WriteToFileAsync(path, settings.ToJson(true));
+                        state.SetConfiguration(true, ServicePort(settings));
+                        RecordService(state, !start && state.Running == true
+                            ? "保存的配置将在下次启动时生效。" : "服务配置已保存");
+                    }
                     if (!start || Volatile.Read(ref _stopping) != 0) return;
 
                     // 未成功启动的服务不发布到全局，设备线程不会拿到处于初始化或释放过程中的对象。
+                    errorKey = null;
+                    RecordService(state, "服务启动");
                     if (settings is MqttServiceData.Basics mqttSettings)
                     {
                         var service = MqttServiceOperate.Instance(mqttSettings);
                         service.OnInfoEventAsync += MqttService_OnInfoEventAsync;
-                        MqttRunning = await StartServerAsync(service, id, name, () => service.OnInfoEventAsync -= MqttService_OnInfoEventAsync);
-                        if (MqttRunning == true) GlobalConfigModel.mqttService = service;
+                        if (await StartServerAsync(service, state, () => service.OnInfoEventAsync -= MqttService_OnInfoEventAsync))
+                            GlobalConfigModel.mqttService = service;
                     }
                     else
                     {
                         var service = OpcUaServiceOperate.Instance((OpcUaServiceData.Basics)settings);
                         service.OnInfoEventAsync += UaService_OnInfoEventAsync;
-                        UaRunning = await StartServerAsync(service, id, name, () => service.OnInfoEventAsync -= UaService_OnInfoEventAsync);
-                        if (UaRunning == true)
-                        {
+                        if (await StartServerAsync(service, state, () => service.OnInfoEventAsync -= UaService_OnInfoEventAsync))
                             GlobalConfigModel.uaService = service;
-                            // 没有新数据的设备也需立即注入，不能等下一次采集事件。
+                    }
+                    if (Running())
+                    {
+                        state.SetRunning(true);
+                        // 没有新数据的设备也需立即注入，不能等下一次采集事件。
+                        if (!mqtt)
                             foreach (var device in Devices) device.DataContext.GetSource<ConsoleDeviceModel>()?.TriggerUaForwarding();
-                        }
+                        await ShowServiceAsync(state, mqtt ? "MQTT 服务启动成功" : "OPC UA 服务启动成功");
                     }
                 }
                 finally { _serverGate.Release(); }
-                if (interactive) await RefreshAsync();
+                // 启动未成功时保留原有设备状态和本次失败原因，避免无关的设备刷新覆盖启动结果。
+                if (interactive && Running()) await RefreshAsync();
             }
-            catch (OperationCanceledException) when (Volatile.Read(ref _stopping) != 0) { }
+            catch (OperationCanceledException) when (Volatile.Read(ref _stopping) != 0) { RecordService(state, "已取消操作"); }
             catch (Exception ex)
             {
                 // 单项服务启动失败不能阻塞另一项服务及采集设备列表初始化。
-                if (start && !Running())
-                {
-                    if (mqtt) MqttRunning = false;
-                    else UaRunning = false;
-                }
-                GlobalConfigModel.TrayNotices.RecordLog(id, name, ex.Message, isError: true);
-                LogHelper.Error($"[ {name} ] {ex.Message}", foldername: "msg");
+                if (settings == null) state.SetConfiguration(File.Exists(path), null);
+                errorKey ??= Running() ? "服务异常" : state.StartError(ex.Message);
+                if (start && !Running() && Volatile.Read(ref _stopping) == 0) state.SetRunning(false, errorKey);
+                string message = App.Translate(errorKey);
+                GlobalConfigModel.TrayNotices.RecordService(state.Id, state.Name, errorKey, isError: true);
+                LogHelper.Error($"[ {state.Name} ] {message} ({ex.GetType().Name})", foldername: "msg");
                 if (interactive && Volatile.Read(ref _stopping) == 0 && !DialogHost.IsDialogOpen(GlobalConfigModel.DialogHostTag))
-                    await MessageBox.Show(ex.Message, name);
+                    await MessageBox.Show(message, state.Name);
             }
-            finally { if (interactive) _editingServer = false; }
+            finally
+            {
+                if (interactive) _editingServer = false;
+                state.End();
+            }
         }
 
         /// <summary>服务启动返回失败或抛错时均解除事件并释放实例，避免下一次重试看到失效的服务。</summary>
-        private async Task<bool> StartServerAsync<T>(T service, string id, string name, Action detach)
+        private async Task<bool> StartServerAsync<T>(T service, ConsoleServiceState state, Action detach)
             where T : Snet.Model.@interface.IOn, IAsyncDisposable
         {
             bool keep = false;
             try
             {
                 var result = await service.OnAsync(globalToken.Token);
-                await ShowAsync(result.ToJson(true), id, name, !result.Status);
-                keep = result.Status && Volatile.Read(ref _stopping) == 0;
+                if (Volatile.Read(ref _stopping) != 0)
+                    RecordService(state, "已取消操作");
+                else if (!result.Status)
+                {
+                    string key = state.StartError(result.Message);
+                    state.SetRunning(false, key);
+                    await ShowServiceAsync(state, key, isError: true);
+                }
+                else keep = true;
                 return keep;
             }
             finally
@@ -422,50 +502,72 @@ namespace Snet.Iot.Daq.viewModel
         /// <summary>停止指定服务。主动停服不计为断线；日志或停机异常也不会遗留失效引用。</summary>
         private async Task StopServerAsync(bool mqtt)
         {
-            var name = mqtt ? "MQTT" : "OPC UA";
-            var id = mqtt ? "service:mqtt" : "service:ua";
-            if (Volatile.Read(ref _stopping) != 0) return;
+            var state = mqtt ? MqttServer : UaServer;
+            if (Volatile.Read(ref _stopping) != 0 || state.IsBusy) return;
             if (mqtt ? GlobalConfigModel.mqttService == null : GlobalConfigModel.uaService == null)
             {
-                await MessageBox.Show(App.Translate("未启动"), name);
+                await MessageBox.Show(App.Translate("未启动"), state.Name);
                 return;
             }
-            await _serverGate.WaitAsync();
+            if (!state.TryBegin()) return;
             try
             {
-                if (Volatile.Read(ref _stopping) != 0) return;
-                Snet.Model.@interface.IOff? service = mqtt ? GlobalConfigModel.mqttService : GlobalConfigModel.uaService;
-                if (service == null) return;
-                if (service is MqttServiceOperate mq)
-                {
-                    GlobalConfigModel.mqttService = null;
-                    MqttRunning = null;
-                    mq.OnInfoEventAsync -= MqttService_OnInfoEventAsync;
-                }
-                else if (service is OpcUaServiceOperate ua)
-                {
-                    GlobalConfigModel.uaService = null;
-                    UaRunning = null;
-                    ua.OnInfoEventAsync -= UaService_OnInfoEventAsync;
-                }
+                await _serverGate.WaitAsync();
                 try
                 {
-                    var result = await service.OffAsync();
-                    await ShowAsync(result.ToJson(true), id, name, !result.Status);
+                    if (Volatile.Read(ref _stopping) != 0) return;
+                    await StopServerCoreAsync(mqtt);
+                }
+                finally { _serverGate.Release(); }
+                await RefreshAsync();
+            }
+            finally { state.End(); }
+        }
+
+        /// <summary>手动停止和退出共用清理流程。持有生命周期门时先撤销全局引用和事件，再断开服务并释放资源。</summary>
+        /// <param name="mqtt">指定需要停止的服务，不影响另一项服务或正常采集。</param>
+        private async Task StopServerCoreAsync(bool mqtt)
+        {
+            var state = mqtt ? MqttServer : UaServer;
+            Snet.Model.@interface.IOff? service = mqtt ? GlobalConfigModel.mqttService : GlobalConfigModel.uaService;
+            if (service == null) return;
+            if (service is MqttServiceOperate mq)
+            {
+                GlobalConfigModel.mqttService = null;
+                mq.OnInfoEventAsync -= MqttService_OnInfoEventAsync;
+            }
+            else if (service is OpcUaServiceOperate ua)
+            {
+                GlobalConfigModel.uaService = null;
+                ua.OnInfoEventAsync -= UaService_OnInfoEventAsync;
+            }
+            bool stopped;
+            try
+            {
+                try
+                {
+                    RecordService(state, "服务停止");
+                    stopped = (await service.OffAsync()).Status;
                 }
                 finally { await ((IAsyncDisposable)service).DisposeAsync(); }
             }
-            finally { _serverGate.Release(); }
-            await RefreshAsync();
+            catch (Exception ex)
+            {
+                stopped = false;
+                LogHelper.Error($"[ {state.Name} ] {App.Translate("服务端停止失败")} ({ex.GetType().Name})", foldername: "msg");
+            }
+            state.SetRunning(stopped ? null : false, "服务端停止失败");
+            string key = stopped ? (mqtt ? "MQTT 服务已停止" : "OPC UA 服务已停止") : "服务端停止失败";
+            await ShowServiceAsync(state, key, isError: !stopped);
         }
 
         /// <summary>客户端连接和鉴权结果只写入服务日志，不据此将整个 MQTT 服务标为故障。</summary>
         private Task MqttService_OnInfoEventAsync(object? sender, EventInfoResult e) =>
-            ShowAsync($"[ MqttService ] {e.Status.ToString().ToUpperInvariant()}\r\n{e.ToJson(true)}", "service:mqtt", "MQTT", !e.Status);
+            ShowAsync($"[ MqttService ] {e.Status.ToString().ToUpperInvariant()}\r\n{e.ToJson(true)}", MqttServer.Id, MqttServer.Name, !e.Status);
 
         /// <summary>桥接设备读写错误保留在 OPC UA 日志，不等同于服务停止。</summary>
         private Task UaService_OnInfoEventAsync(object? sender, EventInfoResult e) =>
-            ShowAsync($"[ OpcUaService ] {e.Status.ToString().ToUpperInvariant()}\r\n{e.ToJson(true)}", "service:ua", "OPC UA", !e.Status);
+            ShowAsync($"[ OpcUaService ] {e.Status.ToString().ToUpperInvariant()}\r\n{e.ToJson(true)}", UaServer.Id, UaServer.Name, !e.Status);
 
         /// <summary>
         /// 刷新
@@ -614,9 +716,15 @@ namespace Snet.Iot.Daq.viewModel
         /// <param name="id">可选的服务或设备标识。</param>
         /// <param name="name">显示名称或层级。</param>
         /// <param name="isError">明确失败的事件同步进入异常日志。</param>
-        private async Task ShowAsync(string message, string? id = null, string? name = null, bool isError = false)
+        private Task ShowAsync(string message, string? id = null, string? name = null, bool isError = false)
         {
             GlobalConfigModel.TrayNotices.RecordLog(id, name, message, isError: isError);
+            return WriteMessageAsync(message);
+        }
+
+        /// <summary>向控制台和本机日志输出相同时间戳的消息，不重复追加托盘记录。</summary>
+        private async Task WriteMessageAsync(string message)
+        {
             string msg = $"[ Info ] {DateTime.Now} : {message}";
             await uiMessage.ShowAsync(msg, withTime: false);
             LogHelper.Info(msg, foldername: "msg");
@@ -687,7 +795,7 @@ namespace Snet.Iot.Daq.viewModel
             lock (_disposalGate)
             {
                 Volatile.Write(ref _stopping, 1);
-                return new ValueTask(_disposalTask ??= DisposeCoreAsync());
+                return new ValueTask(_disposalTask ??= OnDispatcherAsync(DisposeCoreAsync));
             }
         }
 
@@ -718,20 +826,8 @@ namespace Snet.Iot.Daq.viewModel
             await _serverGate.WaitAsync();
             try
             {
-                var mqtt = GlobalConfigModel.mqttService;
-                var ua = GlobalConfigModel.uaService;
-                GlobalConfigModel.mqttService = null;
-                GlobalConfigModel.uaService = null;
-                if (mqtt is not null)
-                {
-                    mqtt.OnInfoEventAsync -= MqttService_OnInfoEventAsync;
-                    await ReleaseAsync(async () => { try { await mqtt.OffAsync(); } finally { await mqtt.DisposeAsync(); } });
-                }
-                if (ua is not null)
-                {
-                    ua.OnInfoEventAsync -= UaService_OnInfoEventAsync;
-                    await ReleaseAsync(async () => { try { await ua.OffAsync(); } finally { await ua.DisposeAsync(); } });
-                }
+                await ReleaseAsync(() => StopServerCoreAsync(mqtt: true));
+                await ReleaseAsync(() => StopServerCoreAsync(mqtt: false));
             }
             finally { _serverGate.Release(); }
             if (chartOperate is not null) await ReleaseAsync(() => chartOperate.DisposeAsync().AsTask());

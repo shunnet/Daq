@@ -154,7 +154,8 @@ public partial class TrayLogWindow : FluentWindow
         if (entry.TargetId is { } id)
             line.Append(" → ").Append(entry.Notice?.TargetName ?? _targetNames.GetValueOrDefault(id, id));
         if (!string.IsNullOrWhiteSpace(entry.Name) || entry.TargetId is not null) line.Append("  ·  ");
-        return line.Append(entry.Notice is { } notice ? Translate(notice.TitleKey) : entry.Message).ToString();
+        var key = entry.Notice?.TitleKey ?? entry.MessageKey;
+        return line.Append(key == null ? entry.Message : Translate(key)).ToString();
     }
 
     /// <summary>同种状态在当前语言下只解析一次资源，日志正文不参与翻译。</summary>

@@ -20,10 +20,15 @@ namespace Snet.Iot.Daq.view
             new EditHandler(edit, App.EditModels, color: ("#454545", "#FEFEFE"));
         }
 
-        /// <summary>从控制台工具栏进入全部设备视图，不触发任何设备启停操作。</summary>
-        private void OpenOverview(object sender, RoutedEventArgs e)
+        /// <summary>窗口收窄时为三个实时指标预留独立一行，避免压住较长的英文标题。</summary>
+        private void MonitorHeaderSizeChanged(object sender, SizeChangedEventArgs e)
         {
-            if (sender is FrameworkElement button) DeviceGraphWindow.Open(button);
+            if (!e.WidthChanged || sender is not Grid header) return;
+            bool narrow = e.NewSize.Width < 250;
+            header.ColumnDefinitions[2].MinWidth = narrow ? 0 : 165;
+            Grid.SetRow(header.Children[1], narrow ? 1 : 0);
+            Grid.SetColumn(header.Children[1], narrow ? 0 : 2);
+            Grid.SetColumnSpan(header.Children[1], narrow ? 3 : 1);
         }
 
         /// <summary>

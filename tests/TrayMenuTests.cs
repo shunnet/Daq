@@ -1,6 +1,7 @@
 using Snet.Iot.Daq.Core.monitoring;
 using Snet.Iot.Daq.Core.notifications;
 using Snet.Iot.Daq.tray;
+using Snet.Iot.Daq.viewModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
@@ -41,7 +42,10 @@ public sealed class TrayMenuTests
                     return Task.CompletedTask;
                 }, p => { saved.Add(p); return Task.CompletedTask; }, errors.Add);
                 var settings = new TrayPreferences();
-                menu.Build(settings, true, null, true);
+                var mqtt = new ConsoleServiceState(true);
+                var ua = new ConsoleServiceState(false);
+                mqtt.SetRunning(true);
+                menu.Build(settings, mqtt, ua, true);
                 var rows = root.Items.OfType<Item>().ToArray();
                 Assert.Equal(12, rows.Length);
                 Assert.IsType<Separator>(Assert.Single(rows[2].Items.Cast<object>()));
@@ -63,6 +67,26 @@ public sealed class TrayMenuTests
                 Assert.Single(Expand(rows[3]));
                 Assert.Single(Expand(rows[5]));
                 Assert.Single(Expand(rows[5]));
+                var services = Expand(rows[6]);
+                Assert.Equal(2, services.Length);
+                // 对话框期间重新打开的菜单不能执行第二次配置，完成后同一棵菜单树恢复可用。
+                menu.Refresh(frame, false);
+                var blocked = Expand(services[0]);
+                Assert.False(blocked[0].IsEnabled);
+                Assert.False(blocked[1].IsEnabled);
+                menu.Refresh(frame, true);
+                var commands = Expand(services[0]);
+                Assert.True(commands[0].IsEnabled);
+                Assert.True(commands[1].IsEnabled);
+                commands[0].Command!.Execute(null);
+                Assert.Contains((TrayAction.StopService, mqtt.Id), actions);
+                mqtt.SetRunning(null);
+                commands[0].Command!.Execute(null);
+                Assert.Contains((TrayAction.StartService, mqtt.Id), actions);
+                commands[1].Command!.Execute(null);
+                Assert.Contains((TrayAction.EditService, mqtt.Id), actions);
+                Expand(services[1])[2].Command!.Execute(null);
+                Assert.Contains((TrayAction.Logs, ua.Id), actions);
                 var batch = Expand(rows[8]);
                 Assert.False(batch[0].IsEnabled);
                 Assert.True(batch[1].IsEnabled && batch[2].IsEnabled);

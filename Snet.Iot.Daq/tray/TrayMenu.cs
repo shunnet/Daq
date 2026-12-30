@@ -1,6 +1,7 @@
 using CommunityToolkit.Mvvm.Input;
 using Snet.Iot.Daq.Core.monitoring;
 using Snet.Iot.Daq.Core.notifications;
+using Snet.Iot.Daq.viewModel;
 using Snet.Windows.Controls.property.wpf;
 using System.Windows;
 using System.Windows.Automation;
@@ -30,8 +31,8 @@ internal sealed partial class TrayMenu
         if (_root.IsOpen) _root.IsOpen = false;
     }
     private TraySnapshot _frame = new();
-    private bool? _mqtt;
-    private bool? _ua;
+    private ConsoleServiceState? _mqtt;
+    private ConsoleServiceState? _ua;
     private bool _ready;
 
     /// <summary>只依赖快照、设置和命令回调。关闭菜单时释放所有层级、文本更新器与临时索引。</summary>
@@ -47,12 +48,13 @@ internal sealed partial class TrayMenu
     }
 
     /// <summary>按本次打开的语言构建一级菜单，不预先构造项目、设备和转发目标子项。</summary>
-    internal void Build(TrayPreferences options, bool? mqtt, bool? ua, bool ready)
+    internal void Build(TrayPreferences options, ConsoleServiceState? mqtt, ConsoleServiceState? ua, bool ready)
     {
         Clear();
         _options = options;
-        _ready = ready;
-        Refresh(_tracker.Frame, mqtt, ua);
+        _mqtt = mqtt;
+        _ua = ua;
+        Refresh(_tracker.Frame, ready);
         _root.MaxHeight = Math.Max(100, SystemParameters.WorkArea.Height - 16);
         var items = _root.Items;
         var top = Command(Symbol.Desktop20, $"Snet.Iot.Daq  v{typeof(TrayMenu).Assembly.GetName().Version}", TrayAction.Show);
@@ -82,14 +84,17 @@ internal sealed partial class TrayMenu
     }
 
     /// <summary>只更改可见行的文本，保留当前 Popup、键盘焦点和用户已打开的子菜单。</summary>
-    internal void Refresh(TraySnapshot frame, bool? mqtt, bool? ua)
+    internal void Refresh(TraySnapshot frame, bool ready)
     {
-        _frame = frame;
-        _mqtt = mqtt;
-        _ua = ua;
-        _devices = null;
-        _targets = null;
-        _active = null;
+        _ready = ready;
+        // 启停与配置命令只改变服务入口的可用性，同一设备快照继续复用已生成的索引。
+        if (!ReferenceEquals(_frame, frame))
+        {
+            _frame = frame;
+            _devices = null;
+            _targets = null;
+            _active = null;
+        }
         if (_root.IsOpen)
             foreach (var update in _visible.ToArray()) update();
     }
@@ -97,6 +102,7 @@ internal sealed partial class TrayMenu
     /// <summary>关闭、再次打开均先断开旧菜单，不长时间保留旧设备快照。</summary>
     private void Clear()
     {
+        _mqtt = _ua = null;
         _visible.Clear();
         _root.Items.Clear();
     }
@@ -145,12 +151,8 @@ internal sealed partial class TrayMenu
     }
 
     /// <summary>菜单项捕获稳定标识，不捕获设备模型或连接实例。</summary>
-    private Ui.MenuItem Command(Symbol icon, string label, TrayAction action, string? id = null, bool enabled = true)
-    {
-        var item = Item(icon, label, () => _execute(action, id));
-        item.IsEnabled = enabled;
-        return item;
-    }
+    private Ui.MenuItem Command(Symbol icon, string label, TrayAction action, string? id = null) =>
+        Item(icon, label, () => _execute(action, id));
 
     /// <summary>静态信息行不能被当作命令触发。</summary>
     private static Ui.MenuItem Note(string label)

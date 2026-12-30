@@ -27,6 +27,8 @@ internal enum TrayAction
     Refresh,
     /// <summary>按指定内置服务显示启动配置。</summary>
     StartService,
+    /// <summary>只保存指定内置服务的参数，运行中的实例保持原有监听端口。</summary>
+    EditService,
     /// <summary>停止指定内置服务。</summary>
     StopService,
     /// <summary>有序退出程序。</summary>

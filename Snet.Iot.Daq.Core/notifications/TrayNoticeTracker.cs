@@ -58,10 +58,24 @@ public sealed class TrayNoticeTracker
     /// <param name="message">已经由宿主生成的日志。</param>
     /// <param name="targetId">转发失败时独立的目标标识。</param>
     /// <param name="isError">是否同时写入异常记录。</param>
-    public void RecordLog(string? deviceId, string? deviceName, string message, string? targetId = null, bool isError = false)
+    public void RecordLog(string? deviceId, string? deviceName, string message, string? targetId = null, bool isError = false) =>
+        AppendLog(deviceId, deviceName, message, targetId, isError, localized: false);
+
+    /// <summary>保留服务生命周期词条，托盘日志和最近事件在切换语言后都可重新翻译。</summary>
+    /// <param name="id">服务唯一标识。</param>
+    /// <param name="name">服务显示名。</param>
+    /// <param name="key">应用内置的资源键，不接收插件消息作为词条。</param>
+    /// <param name="isError">是否也应出现在异常记录中。</param>
+    public void RecordService(string id, string name, string key, bool isError = false) =>
+        AppendLog(id, name, key, null, isError, localized: true);
+
+    /// <summary>统一限制消息长度，按需向异常缓冲区写入同一条不可变记录。</summary>
+    private void AppendLog(string? deviceId, string? deviceName, string message, string? targetId, bool isError, bool localized)
     {
         if (string.IsNullOrWhiteSpace(message)) return;
-        var line = new TrayLogEntry(DateTimeOffset.Now, deviceId, Shorten(deviceName, 192), targetId, Shorten(message, 2048), null, isError);
+        var text = Shorten(message, 2048);
+        var line = new TrayLogEntry(DateTimeOffset.Now, deviceId, Shorten(deviceName, 192), targetId,
+            localized ? null : text, null, isError) { MessageKey = localized ? text : null };
         Logs.Append(line);
         if (isError) Faults.Append(line);
     }

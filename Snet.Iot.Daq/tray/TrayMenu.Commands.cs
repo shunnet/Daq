@@ -1,4 +1,5 @@
 using Snet.Iot.Daq.Core.monitoring;
+using Snet.Iot.Daq.viewModel;
 using System.Windows.Controls;
 using Ui = Wpf.Ui.Controls;
 using Symbol = Wpf.Ui.Controls.SymbolRegular;
@@ -12,18 +13,26 @@ internal sealed partial class TrayMenu
     /// <summary>服务状态来自启动和停止结果，主动停止和启动失败分开展示。</summary>
     private void Services(ItemCollection list)
     {
-        AddService("MQTT", "service:mqtt", () => _mqtt);
-        AddService("OPC UA", "service:ua", () => _ua);
+        AddService(_mqtt);
+        AddService(_ua);
 
-        void AddService(string name, string id, Func<bool?> status)
+        void AddService(ConsoleServiceState? service)
         {
-            list.Add(Live(Branch(Symbol.PlugConnected20, name, children =>
+            if (service == null) return;
+            list.Add(Live(Branch(Symbol.PlugConnected20, service.Name, children =>
             {
-                bool running = status() == true;
-                children.Add(Command(running ? Symbol.Stop20 : Symbol.Play20, Translate(running ? "停止" : "启动"),
-                    running ? TrayAction.StopService : TrayAction.StartService, id, _ready));
-                children.Add(Command(Symbol.DocumentText20, Translate("运行日志"), TrayAction.Logs, id));
-            }), () => $"{name}    {Translate(status() switch { true => "已启动", false => "启动失败", _ => "已停止" })}"));
+                // 菜单展开后仍可能发生自动启动。原位更新文案、图标和命令，不打断键盘焦点。
+                var toggle = Item(Symbol.Play20, "", () => _execute(service.ToggleAction, service.Id));
+                var edit = Command(Symbol.Settings20, Translate("修改配置"), TrayAction.EditService, service.Id);
+                children.Add(Live(toggle, () =>
+                {
+                    toggle.IsEnabled = edit.IsEnabled = _ready && !service.IsBusy;
+                    ((Ui.SymbolIcon)toggle.Icon).Symbol = service.ActionIcon;
+                    return service.ActionText;
+                }));
+                children.Add(edit);
+                children.Add(Command(Symbol.DocumentText20, Translate("运行日志"), TrayAction.Logs, service.Id));
+            }), () => $"{service.Name}    {service.StatusText}"));
         }
     }
 
@@ -43,7 +52,12 @@ internal sealed partial class TrayMenu
     {
         Operations(list, null);
         list.Add(new Separator());
-        list.Add(Command(Symbol.ArrowClockwise20, Translate("刷新配置"), TrayAction.Refresh, enabled: _ready));
+        var refresh = Command(Symbol.ArrowClockwise20, "", TrayAction.Refresh);
+        list.Add(Live(refresh, () =>
+        {
+            refresh.IsEnabled = _ready;
+            return Translate("刷新配置");
+        }));
     }
 
     /// <summary>根据同一套控制条件提供单台或批量菜单；点击时重新核实范围。</summary>

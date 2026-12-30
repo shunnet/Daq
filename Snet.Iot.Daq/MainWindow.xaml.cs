@@ -61,6 +61,12 @@ public partial class MainWindow : WindowBase
         else if (_tray?.Preferences.MinimizeToTray == true) HideToTray();
     }
 
+    /// <summary>服务面板与托盘共用同一命令入口，串行执行确认、参数编辑、启停和按来源打开日志。</summary>
+    /// <param name="action">本次点击时确定的操作，不因异步等待期间状态改变而反向执行。</param>
+    /// <param name="service">控制台当前会话内的服务，拒绝已卸载页面的旧请求。</param>
+    internal Task ExecuteServiceAsync(TrayAction action, viewModel.ConsoleServiceState service) =>
+        _tray?.ExecuteServiceAsync(action, service) ?? Task.CompletedTask;
+
     /// <summary>所有普通退出入口共用同一确认和异步释放流程。</summary>
     internal Task RequestExitAsync() => _tray?.RequestExitAsync() ?? Task.CompletedTask;
 

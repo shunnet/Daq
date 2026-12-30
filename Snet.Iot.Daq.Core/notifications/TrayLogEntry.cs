@@ -11,7 +11,10 @@ namespace Snet.Iot.Daq.Core.notifications;
 public sealed record TrayLogEntry(DateTimeOffset Time, string? DeviceId, string? Name,
     string? TargetId, string? Message, TrayNotice? Notice, bool IsError)
 {
+    /// <summary>宿主生成的本地化事件词条。驱动原文与业务消息不作为语言键解析。</summary>
+    public string? MessageKey { get; init; }
+
     /// <summary>同时控制文本总量和条数，超长设备名称及标识也计入保留成本。</summary>
     internal long Characters => (long)(DeviceId?.Length ?? 0) + (Name?.Length ?? 0) + (TargetId?.Length ?? 0)
-        + (Message?.Length ?? 0) + (Notice?.TitleKey.Length ?? 0) + (Notice?.TargetName?.Length ?? 0);
+        + (MessageKey?.Length ?? 0) + (Message?.Length ?? 0) + (Notice?.TitleKey.Length ?? 0) + (Notice?.TargetName?.Length ?? 0);
 }
