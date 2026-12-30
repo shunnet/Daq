@@ -1,0 +1,75 @@
+<uis:FluentWindow
+    x:Class="Snet.Iot.Daq.tray.TrayLogWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:snet="https://snet.cn"
+    xmlns:uis="http://schemas.lepo.co/wpfui/2022/xaml"
+    Width="1080"
+    Height="560"
+    MinWidth="580"
+    MinHeight="280"
+    snet:ResxLocalizationProvider.DefaultAssembly="Snet.Iot.Daq.Core"
+    snet:ResxLocalizationProvider.DefaultDictionary="Language"
+    Background="{DynamicResource WindowBackgroundBrush}"
+    ExtendsContentIntoTitleBar="True"
+    Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+    Icon="pack://application:,,,/Snet.Iot.Daq;component/icon.ico"
+    Style="{StaticResource {x:Type uis:FluentWindow}}"
+    WindowStartupLocation="CenterScreen">
+    <!-- 固定外壳样式，避免二次切换主题重设已创建句柄的 AllowsTransparency。画刷继续动态换肤。 -->
+    <Grid Background="{DynamicResource WindowBackgroundBrush}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <uis:TitleBar Title="{Binding Title, RelativeSource={RelativeSource AncestorType=uis:FluentWindow}}" />
+        <Grid Grid.Row="1" Margin="16,10,16,12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="208" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <snet:ComboBoxControl
+                x:Name="SourceFilter"
+                Margin="0,0,10,0"
+                AutomationProperties.Name="{snet:Loc 日志来源}"
+                DisplayMemberPath="Value"
+                Hint="{snet:Loc 日志来源}"
+                ToolTip="{Binding SelectedItem.Value, RelativeSource={RelativeSource Self}}" />
+            <snet:ComboBoxControl
+                x:Name="KindFilter"
+                Grid.Column="1"
+                AutomationProperties.Name="{snet:Loc 日志类别}"
+                DisplayMemberPath="Value"
+                Hint="{snet:Loc 日志类别}" />
+            <uis:ToggleSwitch
+                x:Name="Follow"
+                Grid.Column="2"
+                Margin="16,0,0,0"
+                VerticalAlignment="Center"
+                Content="{snet:Loc 自动刷新}"
+                IsChecked="True" />
+        </Grid>
+        <snet:TextBoxEx
+            x:Name="Output"
+            Grid.Row="2"
+            Margin="16,0,16,16"
+            Padding="12,8"
+            VerticalContentAlignment="Top"
+            AcceptsReturn="True"
+            AutomationProperties.Name="{snet:Loc 运行日志}"
+            Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+            FontFamily="Cascadia Mono, Consolas, Microsoft YaHei UI"
+            FontSize="13"
+            Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+            HorizontalScrollBarVisibility="Disabled"
+            IsReadOnly="True"
+            IsUndoEnabled="False"
+            ScrollToHomeOnFocus="False"
+            SelectAllOnFocus="False"
+            Style="{DynamicResource DefaultTextBoxStyle}"
+            TextWrapping="Wrap"
+            VerticalScrollBarVisibility="Auto" />
+    </Grid>
+</uis:FluentWindow>

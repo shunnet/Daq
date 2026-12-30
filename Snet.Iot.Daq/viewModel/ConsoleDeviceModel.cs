@@ -4,6 +4,7 @@ using Snet.Iot.Daq.Core.data;
 using Snet.Iot.Daq.Core.graph;
 using Snet.Iot.Daq.Core.handler;
 using Snet.Iot.Daq.Core.@interface;
+using Snet.Iot.Daq.Core.monitoring;
 using Snet.Iot.Daq.Core.mvvm;
 using Snet.Iot.Daq.data;
 using Snet.Log;
@@ -27,14 +28,26 @@ namespace Snet.Iot.Daq.viewModel
         /// <summary>
         /// 无参构造函数
         /// </summary>
-        public ConsoleDeviceModel()
+        public ConsoleDeviceModel() : this(ResolvePluginVersion, static () => GlobalConfigModel.uaService) { }
+
+        /// <summary>由宿主提供版本和当前 UA 服务的查询入口，设备本身不持有服务端实例。</summary>
+        /// <param name="resolveVersion">按插件名查询当前版本。</param>
+        /// <param name="getUaService">每次注册或撤销时获取当前服务，未启用时返回空。</param>
+        internal ConsoleDeviceModel(Func<string, string> resolveVersion, Func<OpcUaServiceOperate?> getUaService)
         {
+            _resolveVersion = resolveVersion;
+            _getUaService = getUaService;
             StartPolling(runtime);
             Snet.Core.handler.LanguageHandler.OnLanguageEventAsync += LanguageHandler_OnLanguageEventAsync;
         }
         #endregion
 
         #region 属性
+
+        /// <summary>读取当前插件版本的宿主入口。</summary>
+        private readonly Func<string, string> _resolveVersion;
+        /// <summary>动态查询服务端，避免复用停止前的 UA 服务实例。</summary>
+        private readonly Func<OpcUaServiceOperate?> _getUaService;
 
         /// <summary>
         /// 字节处理
@@ -88,9 +101,45 @@ namespace Snet.Iot.Daq.viewModel
         private bool _forwardingBlocked;
         /// <summary>仅在配置切换时替换整张图，保证打开的弹窗始终读取当前设备。</summary>
         private volatile CommunicationGraph _graph = null!;
+        /// <summary>同步发布运行标记、图谱与层级。仅覆盖内存快照，不持锁等待启停、驱动 I/O 或遍历点表。</summary>
+        private readonly Lock _snapshotGate = new();
 
         /// <summary>按需取得当前设备的图谱快照，避免将驱动配置和采集值发送到界面。</summary>
         internal object GraphSnapshot() => _graph.Snapshot(IsRun, mqHandlers, CollectTime);
+
+        /// <summary>复用控制台的项目层级、采集计数和转发处理器，托盘刷新不发起网络访问。</summary>
+        /// <returns>本次采样的设备状态和每个绑定目标的独立累计计数。</returns>
+        internal TrayDevice TraySnapshot()
+        {
+            lock (_snapshotGate)
+            {
+                // 直接读取线程安全的运行计时器，后台采样无需访问界面属性或调度器。
+                return _graph.TraySnapshot(IsRun, mqHandlers, (int)runtime.TotalSeconds, _forwardingPath);
+            }
+        }
+
+        /// <summary>取得与设备卡片、配置变更共用的操作门后复核状态，跳过确认期间停采、恢复或移除的设备。</summary>
+        /// <param name="operation">用户确认的采集动作。</param>
+        /// <returns>是否在门内接受并执行。启动失败仍由原有流程清理并上报，调用方按最终运行状态统计结果。</returns>
+        internal async Task<bool> TryTrayOperationAsync(TrayOperation operation)
+        {
+            var accepted = false;
+            await RunDeviceOperationAsync(async () =>
+            {
+                lock (disposalLock)
+                    if (disposalTask is not null) return;
+                if (_graph is null || !TraySelection.CanExecute(TraySnapshot(), operation)) return;
+                accepted = true;
+                await (operation switch
+                {
+                    TrayOperation.Start => CollectCoreAsync(),
+                    TrayOperation.Stop => StopCoreAsync(),
+                    TrayOperation.Retry => RetryCoreAsync(),
+                    _ => throw new ArgumentOutOfRangeException(nameof(operation))
+                });
+            });
+            return accepted;
+        }
 
         /// <summary>图谱的初始选中键，配置重命名后仍能定位原设备。</summary>
         internal string GraphId => _graph.Id;
@@ -453,8 +502,11 @@ namespace Snet.Iot.Daq.viewModel
                 result = await daqHandler.SubscribeAsync(DaqData.Guid, AddressDatas.Keys.ToList(), DaqData.AutoPack);
                 if (result.Status)
                 {
-                    IsRun = true;
-                    runtime.Start();
+                    lock (_snapshotGate)
+                    {
+                        runtime.Start();
+                        IsRun = true;
+                    }
                     DeviceStatusFlashing = true;
                     await RefreshCollectionStatusAsync();
                     if (ShowAsync != null) await ShowAsync(DeviceHierarchyToolTip + ", " + App.Translate("启动采集"));
@@ -498,7 +550,7 @@ namespace Snet.Iot.Daq.viewModel
                 catch (Exception ex) { await LogHelper.ErrorAsync($"设备停止清理异常：{ex.Message}"); }
             }
             // 先阻止新注册和数据入队，等旧消费者退出后再撤销 UA，避免停止期间重新注册。
-            IsRun = false;
+            lock (_snapshotGate) IsRun = false;
             daqHandler?.OnDataEventAsync -= DqaHandler_OnDataEventAsync;
             daqHandler?.OnInfoEventAsync -= DqaHandler_OnInfoEventAsync;
             DataSyncChannel?.Writer.TryComplete();
@@ -598,7 +650,7 @@ namespace Snet.Iot.Daq.viewModel
         {
             if (!IsRun || disposed || _forwardingBlocked) return;
             var handler = daqHandler;
-            if (handler is null || GlobalConfigModel.uaService is not { } service) return;
+            if (handler is null || _getUaService() is not { } service) return;
             var plugin = DaqData;
             var daq = handler.GetOpenedDaq(plugin.Guid);
             if (daq is null) return;
@@ -644,7 +696,7 @@ namespace Snet.Iot.Daq.viewModel
         private async Task UnregisterUaAsync()
         {
             var handler = daqHandler;
-            if (handler is null || GlobalConfigModel.uaService is not { } service) return;
+            if (handler is null || _getUaService() is not { } service) return;
             var plugin = DaqData;
             var daq = handler.GetOpenedDaq(plugin.Guid);
             if (daq is null) return;
@@ -912,18 +964,13 @@ namespace Snet.Iot.Daq.viewModel
         }
 
 
-        /// <summary>
-        /// 按插件类名查 PluginList.json 的包版本（与 Web 端 DeviceRuntime 同源逻辑）
-        /// </summary>
+        /// <summary>单独设置设备时的兼容入口，控制台全量同步直接传本轮版本索引。</summary>
         private static string ResolvePluginVersion(string pluginName)
         {
-            try
+            try { return PluginHandlerCore.GetPluginVersions(GlobalConfigModel.UI_PluginListConfigPath).GetValueOrDefault(pluginName, "-"); }
+            catch (Exception ex)
             {
-                var list = PluginHandlerCore.GetPluginUIConfig<System.Collections.ObjectModel.ObservableCollection<PluginListModel>>(GlobalConfigModel.UI_PluginListConfigPath);
-                return list?.FirstOrDefault(p => p.Name == pluginName)?.Version ?? "-";
-            }
-            catch
-            {
+                LogHelper.Error(ex.Message, foldername: "msg");
                 return "-";
             }
         }
@@ -937,11 +984,16 @@ namespace Snet.Iot.Daq.viewModel
         /// <param name="duplicatePaths">项目树中无法唯一识别设备的 SN 前缀集合。</param>
         public Task SettingsAsync(IProjectTreeViewModel model, Func<PluginConfigModel, BaseModel, Task> resultAsync,
             Func<string, Task> showAsync, IReadOnlySet<string> duplicatePaths)
-            => RunDeviceOperationAsync(() => SettingsCoreAsync(model, resultAsync, showAsync, duplicatePaths));
+            => SettingsAsync(model, resultAsync, showAsync, duplicatePaths, _resolveVersion(model.DaqDetails.Name));
+
+        /// <summary>批量刷新时复用同一份插件清单，保持单设备调用的操作门及生命周期约束。</summary>
+        internal Task SettingsAsync(IProjectTreeViewModel model, Func<PluginConfigModel, BaseModel, Task> resultAsync,
+            Func<string, Task> showAsync, IReadOnlySet<string> duplicatePaths, string version)
+            => RunDeviceOperationAsync(() => SettingsCoreAsync(model, resultAsync, showAsync, duplicatePaths, version));
 
         /// <summary>操作门内先停止旧配置，再刷新项目引用及缓存，按原状态恢复采集。</summary>
         private async Task SettingsCoreAsync(IProjectTreeViewModel model, Func<PluginConfigModel, BaseModel, Task> resultAsync,
-            Func<string, Task> showAsync, IReadOnlySet<string> duplicatePaths)
+            Func<string, Task> showAsync, IReadOnlySet<string> duplicatePaths, string version)
         {
             var newAddresses = model.Details.ToAddressMqDictionary();
             var signature = DeviceSettings.CreateSignature(model, newAddresses);
@@ -959,17 +1011,21 @@ namespace Snet.Iot.Daq.viewModel
             Project = model;
             DeviceName = model.Name;
             DeviceType = model.DaqDetails.Name;
-            DeviceVersion = ResolvePluginVersion(model.DaqDetails.Name);
+            DeviceVersion = version;
             UpdateTime = model.DaqDetails.Time;
             DeviceHierarchyToolTip = model.GetHierarchyPath();
             DeviceHierarchy = DeviceHierarchyToolTip.TruncateByBytes(36);
             AddressCount = ProjectHandlerCore.CountAddressNodes(model.Details);
             if (changed)
             {
-                _forwardingPath = forwardingPath;
+                var graph = new CommunicationGraph(model.Name, model.DaqDetails, newAddresses, forwardingBlocked);
+                lock (_snapshotGate)
+                {
+                    _forwardingPath = forwardingPath;
+                    _graph = graph;
+                }
                 _mqSnPrefix = mqSnPrefix;
                 _forwardingBlocked = forwardingBlocked;
-                _graph = new CommunicationGraph(model.Name, model.DaqDetails, newAddresses, forwardingBlocked);
                 AddressDatas = newAddresses;
                 RebuildAddressCache();
                 settingsSignature = signature;

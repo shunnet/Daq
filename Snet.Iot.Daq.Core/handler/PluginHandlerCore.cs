@@ -76,6 +76,19 @@ namespace Snet.Iot.Daq.Core.handler
             return json.ToJsonEntity<T>();
         }
 
+        /// <summary>每轮设备同步只解析一次插件清单，按插件类名复用版本。重复名称保持原有的首项优先顺序。</summary>
+        /// <param name="filePath">当前宿主的 PluginList.json 完整路径。</param>
+        /// <returns>独立于配置对象的只读版本索引，清单缺失时为空。</returns>
+        public static IReadOnlyDictionary<string, string> GetPluginVersions(string filePath)
+        {
+            var versions = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (GetPluginUIConfig<List<PluginListModel>>(filePath) is { } plugins)
+                foreach (var plugin in plugins)
+                    if (!string.IsNullOrEmpty(plugin?.Name))
+                        versions.TryAdd(plugin.Name, plugin.Version ?? "-");
+            return versions;
+        }
+
         /// <summary>
         /// 从插件文件名提取设备 SN 码<br/>
         /// 例如 "Namespace.ClassName.MySN.Daq.Config.json" → "MySN"

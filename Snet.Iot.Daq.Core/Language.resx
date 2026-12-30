@@ -2065,4 +2065,208 @@
   <data name="已恢复，耗时" xml:space="preserve">
     <value>已恢复，耗时</value>
   </data>
+  <data name="托盘图标不可用，已保留主窗口。" xml:space="preserve">
+    <value>托盘图标不可用，已保留主窗口。</value>
+  </data>
+  <data name="登录启动项已被其他程序占用。" xml:space="preserve">
+    <value>登录启动项已被其他程序占用。</value>
+  </data>
+  <data name="无法设置登录启动，请检查程序路径。" xml:space="preserve">
+    <value>无法设置登录启动，请检查程序路径。</value>
+  </data>
+  <data name="采集连接恢复" xml:space="preserve">
+    <value>采集连接恢复</value>
+  </data>
+  <data name="转发恢复" xml:space="preserve">
+    <value>转发恢复</value>
+  </data>
+  <data name="采集质量恢复" xml:space="preserve">
+    <value>采集质量恢复</value>
+  </data>
+  <data name="服务恢复" xml:space="preserve">
+    <value>服务恢复</value>
+  </data>
+  <data name="运行日志" xml:space="preserve">
+    <value>运行日志</value>
+  </data>
+  <data name="实时日志" xml:space="preserve">
+    <value>实时日志</value>
+  </data>
+  <data name="异常日志" xml:space="preserve">
+    <value>异常日志</value>
+  </data>
+  <data name="恢复记录" xml:space="preserve">
+    <value>恢复记录</value>
+  </data>
+  <data name="自动刷新" xml:space="preserve">
+    <value>自动刷新</value>
+  </data>
+  <data name="暂无日志" xml:space="preserve">
+    <value>暂无日志</value>
+  </data>
+  <data name="异常时间" xml:space="preserve">
+    <value>异常时间</value>
+  </data>
+  <data name="恢复时间" xml:space="preserve">
+    <value>恢复时间</value>
+  </data>
+  <data name="持续时间" xml:space="preserve">
+    <value>持续时间</value>
+  </data>
+  <data name="日志来源" xml:space="preserve">
+    <value>日志来源</value>
+  </data>
+  <data name="日志类别" xml:space="preserve">
+    <value>日志类别</value>
+  </data>
+  <data name="显示主窗口" xml:space="preserve">
+    <value>显示主窗口</value>
+  </data>
+  <data name="消息通知" xml:space="preserve">
+    <value>消息通知</value>
+  </data>
+  <data name="内置服务" xml:space="preserve">
+    <value>内置服务</value>
+  </data>
+  <data name="批量操作" xml:space="preserve">
+    <value>批量操作</value>
+  </data>
+  <data name="托盘设置" xml:space="preserve">
+    <value>托盘设置</value>
+  </data>
+  <data name="退出程序" xml:space="preserve">
+    <value>退出程序</value>
+  </data>
+  <data name="服务异常" xml:space="preserve">
+    <value>服务异常</value>
+  </data>
+  <data name="暂无记录" xml:space="preserve">
+    <value>暂无记录</value>
+  </data>
+  <data name="关闭到托盘" xml:space="preserve">
+    <value>关闭到托盘</value>
+  </data>
+  <data name="最小化到托盘" xml:space="preserve">
+    <value>最小化到托盘</value>
+  </data>
+  <data name="动态状态图标" xml:space="preserve">
+    <value>动态状态图标</value>
+  </data>
+  <data name="登录 Windows 时启动" xml:space="preserve">
+    <value>登录 Windows 时启动</value>
+  </data>
+  <data name="启动时隐藏主窗口" xml:space="preserve">
+    <value>启动时隐藏主窗口</value>
+  </data>
+  <data name="退出前确认" xml:space="preserve">
+    <value>退出前确认</value>
+  </data>
+  <data name="通知类型" xml:space="preserve">
+    <value>通知类型</value>
+  </data>
+  <data name="采集连接异常" xml:space="preserve">
+    <value>采集连接异常</value>
+  </data>
+  <data name="转发异常" xml:space="preserve">
+    <value>转发异常</value>
+  </data>
+  <data name="采集启停" xml:space="preserve">
+    <value>采集启停</value>
+  </data>
+  <data name="暂停通知" xml:space="preserve">
+    <value>暂停通知</value>
+  </data>
+  <data name="恢复通知" xml:space="preserve">
+    <value>恢复通知</value>
+  </data>
+  <data name="15 分钟" xml:space="preserve">
+    <value>15 分钟</value>
+  </data>
+  <data name="1 小时" xml:space="preserve">
+    <value>1 小时</value>
+  </data>
+  <data name="2 小时" xml:space="preserve">
+    <value>2 小时</value>
+  </data>
+  <data name="共 {0} 条事件，涉及 {1} 个来源" xml:space="preserve">
+    <value>共 {0} 条事件，涉及 {1} 个来源</value>
+  </data>
+  <data name="确定刷新设备配置吗？已修改的设备可能重新连接。" xml:space="preserve">
+    <value>确定刷新设备配置吗？已修改的设备可能重新连接。</value>
+  </data>
+  <data name="退出将停止采集和内置服务。正在运行的采集设备有 {0} 台，确定退出吗？" xml:space="preserve">
+    <value>退出将停止采集和内置服务。正在运行的采集设备有 {0} 台，确定退出吗？</value>
+  </data>
+  <data name="停止 {0} 将断开客户端并中断相关转发，确定继续吗？" xml:space="preserve">
+    <value>停止 {0} 将断开客户端并中断相关转发，确定继续吗？</value>
+  </data>
+  <data name="确定执行“{0}”吗？将影响 {1} 台设备。" xml:space="preserve">
+    <value>确定执行“{0}”吗？将影响 {1} 台设备。</value>
+  </data>
+  <data name="{0}完成，成功 {1} 台，失败 {2} 台，跳过 {3} 台" xml:space="preserve">
+    <value>{0}完成，成功 {1} 台，失败 {2} 台，跳过 {3} 台</value>
+  </data>
+  <data name="运行时长" xml:space="preserve">
+    <value>运行时长</value>
+  </data>
+  <data name="最近异常" xml:space="preserve">
+    <value>最近异常</value>
+  </data>
+  <data name="已结束" xml:space="preserve">
+    <value>已结束</value>
+  </data>
+  <data name="点位质量异常" xml:space="preserve">
+    <value>点位质量异常</value>
+  </data>
+  <data name="采集异常" xml:space="preserve">
+    <value>采集异常</value>
+  </data>
+  <data name="等待数据" xml:space="preserve">
+    <value>等待数据</value>
+  </data>
+  <data name="等待发送" xml:space="preserve">
+    <value>等待发送</value>
+  </data>
+  <data name="转发暂停" xml:space="preserve">
+    <value>转发暂停</value>
+  </data>
+  <data name="来源在线" xml:space="preserve">
+    <value>来源在线</value>
+  </data>
+  <data name="累计发送" xml:space="preserve">
+    <value>累计发送</value>
+  </data>
+  <data name="最近发送" xml:space="preserve">
+    <value>最近发送</value>
+  </data>
+  <data name="打开日志目录" xml:space="preserve">
+    <value>打开日志目录</value>
+  </data>
+  <data name="复制运行摘要" xml:space="preserve">
+    <value>复制运行摘要</value>
+  </data>
+  <data name="刷新配置" xml:space="preserve">
+    <value>刷新配置</value>
+  </data>
+  <data name="全部启动" xml:space="preserve">
+    <value>全部启动</value>
+  </data>
+  <data name="全部停止" xml:space="preserve">
+    <value>全部停止</value>
+  </data>
+  <data name="仅重试异常设备" xml:space="preserve">
+    <value>仅重试异常设备</value>
+  </data>
+  <data name="服务异常及恢复" xml:space="preserve">
+    <value>服务异常及恢复</value>
+  </data>
+  <data name="静音至" xml:space="preserve">
+    <value>静音至</value>
+  </data>
+  <data name="整批采集失败" xml:space="preserve">
+    <value>整批采集失败</value>
+  </data>
+  <data name="最长在线时长" xml:space="preserve">
+    <value>最长在线时长</value>
+  </data>
 </root>

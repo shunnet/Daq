@@ -89,6 +89,13 @@ namespace Snet.Iot.Daq.handler
                     if (_mainWindow.IsActive)
                         return;
 
+                    // 托盘恢复、重复启动都应回到最小化前的窗口状态。
+                    if (_mainWindow is MainWindow main)
+                    {
+                        main.RestoreFromTray();
+                        return;
+                    }
+
                     // 只在真正不可见时才调用
                     if (!_mainWindow.IsVisible)
                     {

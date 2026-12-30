@@ -1,9 +1,11 @@
 using Snet.Iot.Daq.Core.data;
 using Snet.Iot.Daq.Core.handler;
 using Snet.Iot.Daq.Core.@interface;
+using Snet.Iot.Daq.Core.monitoring;
 using Snet.Model.data;
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 
@@ -67,19 +69,38 @@ public sealed class CommunicationGraph
     private volatile string? _pluginError;
     private int _incidents;
     private long _lastIncident;
+    /// <summary>最近一次异常分类及发生时间，不保存插件原始消息，也不改变图谱的连续故障计数。</summary>
+    private (string? Category, long Time) _lastError;
+    /// <summary>仅在观察转发时为处理器分配运行标记。弱键避免监控快照延长连接的生命周期。</summary>
+    private ConditionalWeakTable<MqHandler, object>? _sendSessions;
 
     /// <summary>控制台显示当前最需要处理的状态，插件恢复后仍须检查已上报的逻辑点。</summary>
     public string CollectionStatus
     {
         get
         {
-            var sampled = Volatile.Read(ref _sampled);
-            var valid = Volatile.Read(ref _valid);
-            if (_pluginError is { } error) return error;
-            if (sampled == 0) return _quality.Count == 0 ? "正常" : "未采集";
-            if (valid == 0) return "异常";
-            return valid < sampled ? "告警" : "正常";
+            return CollectionState(Volatile.Read(ref _sampled), Volatile.Read(ref _valid), _pluginError) switch
+            {
+                TrayDeviceState.Reconnecting => "重连中",
+                TrayDeviceState.Fault => "异常",
+                TrayDeviceState.Warning => "告警",
+                TrayDeviceState.NoData => "未采集",
+                _ => "正常"
+            };
         }
+    }
+
+    /// <summary>按与控制台一致的优先级判定状态，尚未上报的点位不视为失败。</summary>
+    /// <param name="sampled">已采样逻辑点数。</param>
+    /// <param name="valid">最新质量正常的点数。</param>
+    /// <param name="error">插件当前的重连或异常分类。</param>
+    /// <returns>本轮采集状态。</returns>
+    private TrayDeviceState CollectionState(int sampled, int valid, string? error)
+    {
+        if (error is not null) return error == "重连中" ? TrayDeviceState.Reconnecting : TrayDeviceState.Fault;
+        if (sampled == 0) return _quality.Count == 0 ? TrayDeviceState.Running : TrayDeviceState.NoData;
+        if (valid == 0) return TrayDeviceState.Fault;
+        return valid < sampled ? TrayDeviceState.Warning : TrayDeviceState.Running;
     }
 
     // 使用单调时钟计算异常持续时间，避免系统校时影响控制台恢复日志。
@@ -128,6 +149,7 @@ public sealed class CommunicationGraph
             // 重连期间还可能收到读写异常。保持重连状态，直到驱动明确报告重连成功。
             if (_pluginError != "重连中")
                 _pluginError = info.Message?.Contains("重连中", StringComparison.Ordinal) == true ? "重连中" : "异常";
+            _lastError = (_pluginError == "重连中" ? "重连中" : "采集异常", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         }
     }
 
@@ -173,11 +195,22 @@ public sealed class CommunicationGraph
     /// <param name="address">项目地址名称。</param>
     /// <param name="good">本次采样或解包是否成功。</param>
     public void RecordPoint(string address, bool good)
+        => RecordPoint(address, good, false);
+
+    /// <summary>仅在点位首次失效时记录告警，整批失败由调用方统一记录一次。</summary>
+    /// <param name="address">逻辑地址。</param>
+    /// <param name="good">当前点位质量是否正常。</param>
+    /// <param name="batchFailed">当前点位是否来自整批失败。</param>
+    private void RecordPoint(string address, bool good, bool batchFailed)
     {
         if (address is null) return;
         // 初始化后键集合固定，消费线程独占写入。直接更新值，避免高频采样重复查表和分配对象。
         ref var point = ref CollectionsMarshal.GetValueRefOrNullRef(_quality, address);
         if (System.Runtime.CompilerServices.Unsafe.IsNullRef(ref point)) return;
+        if (!batchFailed && !good && (point.Valid || point.Samples == 0))
+        {
+            lock (_infoLock) _lastError = ("点位质量异常", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        }
         if (point.Valid != good) Interlocked.Add(ref _valid, good ? 1 : -1);
         point.Valid = good;
         point.Samples++;
@@ -199,8 +232,10 @@ public sealed class CommunicationGraph
     /// <summary>驱动报告整批采集失败时，不再展示失败前的有效点位或转发流光。按逻辑点计入本次失败。</summary>
     public void RecordFailure()
     {
-        Interlocked.Exchange(ref _updated, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-        foreach (var address in _quality.Keys) RecordPoint(address, false);
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        Interlocked.Exchange(ref _updated, now);
+        lock (_infoLock) _lastError = ("整批采集失败", now);
+        foreach (var address in _quality.Keys) RecordPoint(address, false, true);
     }
 
     /// <summary>重置所有点位，确保重启后首个坏值也能从“未采集”切换到零有效点。</summary>
@@ -222,10 +257,66 @@ public sealed class CommunicationGraph
             _abnormalSince = null;
             _incidents = 0;
             _lastIncident = 0;
+            _lastError = default;
+            _sendSessions = null;
         }
         ResetQuality();
         Interlocked.Exchange(ref _previousBatch, 0);
         Volatile.Write(ref _observedHz, 0);
+    }
+
+    /// <summary>按当前设备的拓扑和计数生成托盘快照，仅读取已存在的连接，不遍历点表或序列化图谱。</summary>
+    /// <param name="running">宿主当前是否已成功启动采集。</param>
+    /// <param name="connections">设备独占的转发处理器，以消息配置标识索引。</param>
+    /// <param name="uptime">宿主已统计的运行秒数。</param>
+    /// <param name="hierarchy">配置同步时缓存的完整项目名称序列，包含设备名称。</param>
+    /// <returns>不包含地址值、连接参数及原始插件异常的只读统计。</returns>
+    public TrayDevice TraySnapshot(bool running, ConcurrentDictionary<string, MqHandler> connections,
+        int uptime, IReadOnlyList<string> hierarchy)
+    {
+        var sampled = running ? Volatile.Read(ref _sampled) : 0;
+        var valid = Math.Min(sampled, Volatile.Read(ref _valid));
+        string? error;
+        (string? Category, long Time) incident;
+        ConditionalWeakTable<MqHandler, object>? sessions;
+        lock (_infoLock)
+        {
+            error = running ? _pluginError : null;
+            incident = running ? _lastError : default;
+            sessions = running && !_blocked && _targets.Length != 0 ? _sendSessions ??= new() : null;
+        }
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var sources = new TraySource[_targets.Length];
+        for (var i = 0; i < sources.Length; i++)
+        {
+            var target = _targets[i];
+            MqHandler? handler = null;
+            if (sessions is not null) connections.TryGetValue(target.Guid, out handler);
+            var state = !running ? TrayLinkState.Stopped : _blocked ? TrayLinkState.Blocked : handler?.LastSendSucceeded switch
+            {
+                true => TrayLinkState.Online,
+                false => TrayLinkState.Failed,
+                null => TrayLinkState.Pending
+            };
+            var since = handler?.OnlineSince ?? 0;
+            sources[i] = new TraySource
+            {
+                DeviceId = Id, DeviceName = _name, TargetId = target.Guid, TargetName = target.Name,
+                Plugin = target.Plugin, State = state, Updated = handler?.LastAttempt ?? 0, Sent = handler?.SentCount ?? 0,
+                Session = handler is null ? null : sessions!.GetOrCreateValue(handler),
+                OnlineSeconds = state == TrayLinkState.Online && since > 0 ? Math.Max(0, now - since) / 1000 : 0
+            };
+        }
+        var hz = _configuredHz > 0 ? _configuredHz : Volatile.Read(ref _observedHz);
+        return new TrayDevice
+        {
+            Id = Id, Name = _name, Plugin = _plugin, Hierarchy = hierarchy, Blocked = _blocked,
+            State = running ? CollectionState(sampled, valid, error) : TrayDeviceState.Stopped,
+            PluginFailed = error is not null, Points = _quality.Count, Sampled = sampled, Valid = sampled == 0 ? null : valid,
+            UptimeSeconds = running ? uptime : 0, Frequency = running ? Math.Round(hz, 3) : 0,
+            Updated = running ? Interlocked.Read(ref _updated) : 0,
+            LastError = incident.Category, LastIncident = incident.Time, Sources = sources
+        };
     }
 
     /// <summary>只输出图谱需要的名称与指标，插件参数、凭据和采集值都留在宿主内。</summary>

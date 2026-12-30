@@ -209,16 +209,7 @@ namespace Snet.Iot.Daq
                 Shutdown(0);
                 return false;
             }
-            _singleInstance.SignalReceived += OnWakeup;
             return true;
-        }
-
-        /// <summary>
-        /// 被新实例唤醒时的回调
-        /// </summary>
-        private void OnWakeup(string[] args)
-        {
-            _singleInstance?.BringToFront();
         }
 
         /// <summary>
@@ -235,6 +226,7 @@ namespace Snet.Iot.Daq
         /// </summary>
         private void OnStartup(object sender, StartupEventArgs e)
         {
+            tray.TrayStartup.PrepareWorkingDirectory(e.Args);
             //判断是不是唯一打开
             if (!SingleInstance(e)) return;
 
@@ -254,6 +246,7 @@ namespace Snet.Iot.Daq
             // Show() 之后窗口的 HWND 才真正创建
             // 此时立即缓存句柄，后续即使窗口 Hide 到托盘也能唤醒
             _singleInstance?.RegisterMainWindow(window);
+            window.InitializeTray();
         }
 
         /// <summary>

@@ -230,5 +230,11 @@ namespace Snet.Iot.Daq.data
         /// 由 ConsoleModel 在刷新设备时同步维护。
         /// </summary>
         public static ObservableCollection<ConsoleDeviceModel> TrayDevices { get; } = new();
+
+        /// <summary>当前页面实际持有的控制台。托盘和退出流程均不额外实例化控制台或后台服务。</summary>
+        internal static ConsoleModel? ActiveConsole { get; set; }
+
+        /// <summary>保存有界运行记录与异常起止时间，主窗口隐藏时也持续接收日志。</summary>
+        internal static Snet.Iot.Daq.Core.notifications.TrayNoticeTracker TrayNotices { get; } = new();
     }
 }

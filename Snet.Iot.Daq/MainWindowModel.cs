@@ -8,7 +8,6 @@ using Snet.Model.data;
 using Snet.Windows.Controls.handler;
 using Snet.Windows.Core.handler;
 using System.Collections.ObjectModel;
-using System.Diagnostics;
 using System.Windows;
 using Wpf.Ui.Controls;
 using LanguageHandler = Snet.Core.handler.LanguageHandler;
@@ -113,38 +112,8 @@ namespace Snet.Iot.Daq
         /// </summary>
         private Task ShowWindowAsync()
         {
-            var window = Application.Current.MainWindow;
-            if (window == null)
-                return Task.CompletedTask;
-
-            window.Dispatcher.BeginInvoke(() =>
-            {
-                try
-                {
-                    // 🔥 1. 如果窗口隐藏（托盘）
-                    if (!window.IsVisible)
-                    {
-                        window.ShowInTaskbar = true;
-                        window.Show();
-                    }
-
-                    // 🔥 2. 如果最小化，恢复
-                    if (window.WindowState == WindowState.Minimized)
-                    {
-                        window.WindowState = WindowState.Normal;
-                    }
-
-                    // 🔥 3. 用 Focus 替代 Activate（关键！）
-                    window.Focus();
-
-                }
-                catch (Exception ex)
-                {
-                    Debug.WriteLine($"[ShowWindowAsync] 异常: {ex.Message}");
-                }
-
-            }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
-
+            if (Application.Current.MainWindow is MainWindow window)
+                return window.Dispatcher.InvokeAsync(window.RestoreFromTray).Task;
             return Task.CompletedTask;
         }
 
@@ -158,19 +127,20 @@ namespace Snet.Iot.Daq
         /// 关闭应用程序，设置强制关闭标志后执行退出
         /// </summary>
         /// <returns>完成运行资源清理并请求应用退出的任务。</returns>
-        private async Task CloseAsync()
+        private Task CloseAsync() => Application.Current.MainWindow is MainWindow window
+            ? window.RequestExitAsync() : Task.CompletedTask;
+
+        /// <summary>经用户确认后依次释放实际运行的控制台、插件浏览器与主窗口。</summary>
+        internal async Task ShutdownAsync()
         {
-            // 只获取已登记的控制台，不在退出时创建新的监控或服务端实例。
-            if (InjectionWpf.ExistService<ConsoleModel>())
-            {
-                var console = InjectionWpf.GetProvider().GetService<ConsoleModel>();
-                if (console is not null) await console.DisposeAsync();
-            }
+            if (GlobalConfigModel.ActiveConsole is { } console)
+                await console.DisposeAsync();
             if (InjectionWpf.ExistService<PluginBrowseModel>())
             {
                 var browser = InjectionWpf.GetProvider().GetService<PluginBrowseModel>();
                 if (browser is not null) await browser.DisposeAsync();
             }
+            LanguageHandler.OnLanguageEventAsync -= LanguageHandler_OnLanguageEventAsync;
             // 设置强制关闭标志，避免 OnClosing 拦截
             if (Application.Current.MainWindow is MainWindow mainWindow)
             {
