@@ -502,9 +502,9 @@ public class DaqHostedService : BackgroundService
     /// <summary>两处日志共用一次序列化，服务详情按有界索引读取，不因每个驱动事件重新遍历采集设备。</summary>
     private Task RecordDriverEventAsync(BuiltInServiceState state, string source, EventInfoResult e)
     {
-        var line = $"[{source}] {e.ToJson(true)}";
-        ServiceNotices.RecordLog(state.Id, state.Name, line, isError: !e.Status);
-        _loggerBuffer.Push(line);
+        var json = e.ToJson(true);
+        ServiceNotices.RecordLog(state.Id, state.Name, $"[{source}] {json}", isError: !e.Status);
+        _loggerBuffer.Push(ConsoleLogFormatter.Service(source, e.Status, json));
         return Task.CompletedTask;
     }
 

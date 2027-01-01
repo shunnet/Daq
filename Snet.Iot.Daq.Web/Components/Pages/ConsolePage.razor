@@ -121,16 +121,7 @@
 <div class="console-bottom">
     <ConsoleMonitor />
 
-    <div class="card console-log">
-        <div class="card-header">
-            <div class="card-title"><i class="bi bi-info-circle me-2"></i>@T("信息")</div>
-            @if (_isAdmin)
-            {
-                <button class="btn btn-sm" @onclick="ClearLogAsync"><i class="bi bi-eraser"></i>@T("清空")</button>
-            }
-        </div>
-        <LogView Lines="@_logLines" />
-    </div>
+    <ConsoleLogPanel IsAdmin="_isAdmin" />
 </div>
 </div>
 
@@ -152,23 +143,12 @@
         _graphOpen = true;
     }
 
-    private List<string> _logLines = new();
-
     protected override void OnInitialized()
     {
         base.OnInitialized();
         RuntimeManager.RuntimesChanged += OnRuntimesChanged;
         RuntimeManager.RuntimeStateChanged += OnRuntimeStateChanged;
         AppState.EntityChanged += OnEntityChanged;
-        LogBuffer.Changed += OnLogChanged;
-        _logLines = LogBuffer.Snapshot(Localization.CurrentLanguage);
-    }
-
-    /// <summary>语言切换只重新选取当前电路的宿主日志，不清空其他设备输出。</summary>
-    protected override Task OnLanguageChangedCoreAsync()
-    {
-        _logLines = LogBuffer.Snapshot(Localization.CurrentLanguage);
-        return Task.CompletedTask;
     }
 
     /// <summary>感知更新：快照同步由 DeviceRuntimeManager 订阅 EntityChanged 完成（不依赖本电路在线），这里只负责重渲染</summary>
@@ -177,21 +157,12 @@
     /// <summary>重新读取最新拓扑，选中的设备移除时共用视图自动返回总览。</summary>
     private void OnRuntimesChanged() => InvokeAsync(StateHasChanged);
 
-    /// <summary>设备状态和日志通知共用一个渲染窗口，大量设备同时上报也只刷新一次设备墙。</summary>
+    /// <summary>合并设备状态通知，日志由独立面板增量更新，不触发设备墙渲染。</summary>
     private void OnRuntimeStateChanged(DeviceRuntime rt) => ScheduleRender();
 
-    /// <summary>分别记录渲染请求和日志变化，单纯的设备更新无需复制日志缓冲区。</summary>
     private int _renderPending;
-    private int _logChanged;
     private volatile bool _disposed;
     private bool _refreshing;
-
-    /// <summary>先标记日志，再尝试预约渲染，防止合并期间遗漏最新日志。</summary>
-    private void OnLogChanged()
-    {
-        Interlocked.Exchange(ref _logChanged, 1);
-        ScheduleRender();
-    }
 
     /// <summary>跨设备合并后台通知，每 200 毫秒最多安排一次渲染，页面关闭后不再读取快照。</summary>
     private void ScheduleRender()
@@ -202,8 +173,6 @@
             await Task.Delay(200);
             Interlocked.Exchange(ref _renderPending, 0);
             if (_disposed) return;
-            if (Interlocked.Exchange(ref _logChanged, 0) != 0)
-                _logLines = LogBuffer.Snapshot(Localization.CurrentLanguage);
             StateHasChanged();
         });
     }
@@ -240,11 +209,6 @@
     {
         await OperateInfoAsync($"重试采集：{rt.DeviceName}");
         await rt.RetryAsync();
-    }
-    private async Task ClearLogAsync()
-    {
-        await OperateInfoAsync("清空信息日志");
-        LogBuffer.Clear();
     }
 
     // ================= 设备卡操作菜单（对齐 WPF ConsoleDevice.xaml Row2 的 ⋯ 菜单） =================
@@ -323,9 +287,9 @@
         await OperateInfoAsync($"WebApi 请求示例：{rt.DeviceName}");
         var r = await rt.WebApiExampleAsync();
         if (r.Status)
-            LogBuffer.Push($"[{rt.DeviceName}] WebApi 请求示例: {r.ResultData?.ToString() ?? T("无数据")}");
+            LogBuffer.Push($"[Info] [{rt.DeviceName}] WebApi 请求示例: {r.ResultData?.ToString() ?? T("无数据")}");
         else
-            LogBuffer.Push($"[{rt.DeviceName}] WebApi 请求示例失败: {r.Message}");
+            LogBuffer.Push($"[Error] [{rt.DeviceName}] WebApi 请求示例失败: {r.Message}");
     }
 
     private async Task SoftCollectAsync(DeviceRuntime rt, bool on)
@@ -349,7 +313,6 @@
         RuntimeManager.RuntimesChanged -= OnRuntimesChanged;
         RuntimeManager.RuntimeStateChanged -= OnRuntimeStateChanged;
         AppState.EntityChanged -= OnEntityChanged;
-        LogBuffer.Changed -= OnLogChanged;
         // 注销 document 上的外部点击监听：先让 JS 移除监听，再释放引用（避免残留回调打到已释放对象 → EndInvokeDotNet NRE）
         OutsideClickHelper.DisposeAfterUnregister(JS, _jsRef, _outsideClickOwner);
         _jsRef = null;

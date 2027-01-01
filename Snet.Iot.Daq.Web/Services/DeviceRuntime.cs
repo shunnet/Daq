@@ -56,7 +56,7 @@ public class DeviceRuntime : IAsyncDisposable
     internal object GraphSnapshot() => _graph.Snapshot(IsRun, _mqHandlers, CollectTimeSeconds);
 
     private string _settingsSignature = "";
-    private readonly Action<string> _pushLog;
+    private readonly Action<string, DateTime?> _pushLog;
     private readonly Action<DeviceRuntime> _pushState;
     private readonly Func<OpcUaServiceOperate?> _uaService;
     private readonly LocalizationService _localization;
@@ -130,6 +130,13 @@ public class DeviceRuntime : IAsyncDisposable
     /// <param name="localization">状态文本本地化服务。</param>
     /// <param name="projectTreeLock">与项目树结构修改共用的同步对象。</param>
     public DeviceRuntime(IProjectTreeViewModel deviceNode, Func<OpcUaServiceOperate?> uaService, Action<string> pushLog, Action<DeviceRuntime> pushState, LocalizationService localization, object projectTreeLock)
+        : this(deviceNode, uaService, (message, _) => pushLog(message), pushState, localization, projectTreeLock)
+    {
+    }
+
+    /// <summary>Web 宿主额外传递驱动时间，消费排队时仍展示实际事件时间。</summary>
+    internal DeviceRuntime(IProjectTreeViewModel deviceNode, Func<OpcUaServiceOperate?> uaService,
+        Action<string, DateTime?> pushLog, Action<DeviceRuntime> pushState, LocalizationService localization, object projectTreeLock)
     {
         _projectTreeLock = projectTreeLock;
         lock (_projectTreeLock)
@@ -242,7 +249,7 @@ public class DeviceRuntime : IAsyncDisposable
                 restart = true;
             }
             if (reportConflict)
-                _pushLog(string.Format(T("设备路径重复，已暂停此设备的 MQ 和 OPC UA 转发：{0}"), DeviceHierarchy));
+                WriteLog(string.Format(T("设备路径重复，已暂停此设备的 MQ 和 OPC UA 转发：{0}"), DeviceHierarchy), false);
             if (restart || (first && softStart))
             {
                 // 运行中更换配置相当于重启。普通同步及手动停采后再启动仍沿用累计时间。
@@ -277,7 +284,7 @@ public class DeviceRuntime : IAsyncDisposable
             {
                 SetCollectionStatus("启动失败");
                 _pushState(this);
-                _pushLog(string.Format(T("[{0}] 启动采集失败: {1}"), DeviceName, T("设备下没有可采集的地址")));
+                WriteLog(string.Format(T("[{0}] 启动采集失败: {1}"), DeviceName, T("设备下没有可采集的地址")), false);
                 return;
             }
             _failedBytesModels.Clear();
@@ -305,7 +312,7 @@ public class DeviceRuntime : IAsyncDisposable
                 await ReleaseHandlerInternalAsync();
                 SetCollectionStatus("启动失败");
                 _pushState(this);
-                _pushLog(string.Format(T("[{0}] 启动采集失败: {1}"), DeviceName, result.Message));
+                WriteLog(string.Format(T("[{0}] 启动采集失败: {1}"), DeviceName, result.Message), false, result.Time);
                 return;
             }
 
@@ -313,7 +320,7 @@ public class DeviceRuntime : IAsyncDisposable
             _runtime.Start();
             RefreshCollectionStatus(force: true);
             // 日志显示实际订阅数，包含未配置转发的地址。
-            _pushLog(string.Format(T("[{0}] 启动采集成功，地址数 {1}"), DeviceName, _addressDatas.Count));
+            WriteLog(string.Format(T("[{0}] 启动采集成功，地址数 {1}"), DeviceName, _addressDatas.Count));
 
             // 采集启动后触发把本设备注入 OPC UA 服务端（不等待；服务端未运行时无操作，服务启动后由管理器再次触发）
             TriggerUaForwarding();
@@ -327,11 +334,11 @@ public class DeviceRuntime : IAsyncDisposable
                     var tip = !waResult.Status && _daqConfig.WebApi.Port > 0 && _daqConfig.WebApi.Port < 1024
                         ? T("（端口小于 1024 需管理员权限运行或 netsh URLACL 授权）")
                         : "";
-                    _pushLog(string.Format(T("[{0}] WebApi 启动{1}: {2}") + "{3}", DeviceName, waResult.Status ? T("成功") : T("失败"), waResult.Message, tip));
+                    WriteLog(string.Format(T("[{0}] WebApi 启动{1}: {2}") + "{3}", DeviceName, waResult.Status ? T("成功") : T("失败"), waResult.Message, tip), waResult.Status, waResult.Time);
                 }
                 catch (Exception ex)
                 {
-                    _pushLog(string.Format(T("[{0}] WebApi 启动异常: {1}"), DeviceName, ex.Message));
+                    WriteLog(string.Format(T("[{0}] WebApi 启动异常: {1}"), DeviceName, ex.Message), false);
                 }
             }
         }
@@ -342,7 +349,7 @@ public class DeviceRuntime : IAsyncDisposable
             _runtime.Stop();
             SetCollectionStatus("启动失败");
             _pushState(this);
-            _pushLog(string.Format(T("[{0}] 启动采集异常: {1}"), DeviceName, ex.Message));
+            WriteLog(string.Format(T("[{0}] 启动采集异常: {1}"), DeviceName, ex.Message), false);
         }
 
     }
@@ -365,7 +372,7 @@ public class DeviceRuntime : IAsyncDisposable
             try { await _daqHandler.DisposeAsync(); }
             catch (Exception ex)
             {
-                _pushLog(string.Format(T("[{0}] 退订异常: {1}"), DeviceName, ex.Message));
+                WriteLog(string.Format(T("[{0}] 退订异常: {1}"), DeviceName, ex.Message), false);
             }
             _daqHandler = null;
         }
@@ -379,7 +386,7 @@ public class DeviceRuntime : IAsyncDisposable
         foreach (var mq in _mqHandlers.Values)
         {
             try { await mq.DisposeAsync(); }
-            catch (Exception ex) { _pushLog($"[{DeviceName}] MQ 释放异常: {ex.Message}"); }
+            catch (Exception ex) { WriteLog($"[{DeviceName}] MQ 释放异常: {ex.Message}", false); }
         }
         _mqHandlers.Clear();
         _graph.Reset();
@@ -391,7 +398,7 @@ public class DeviceRuntime : IAsyncDisposable
         if (_bytesHandler is not null)
         {
             try { await _bytesHandler.DisposeAsync(); }
-            catch (Exception ex) { _pushLog($"[{DeviceName}] 字节处理器释放异常: {ex.Message}"); }
+            catch (Exception ex) { WriteLog($"[{DeviceName}] 字节处理器释放异常: {ex.Message}", false); }
             _bytesHandler = null;
         }
         _bytesModels.Clear();
@@ -463,7 +470,7 @@ public class DeviceRuntime : IAsyncDisposable
                 }
                 catch (Exception ex)
                 {
-                    _pushLog(string.Format(T("[{0}] 退订异常: {1}"), DeviceName, ex.Message));
+                    WriteLog(string.Format(T("[{0}] 退订异常: {1}"), DeviceName, ex.Message), false);
                 }
                 // 对齐 WPF StopAsync：停止设备时同步关闭 WebApi
                 if (_daqConfig.WebApi is not null)
@@ -474,7 +481,7 @@ public class DeviceRuntime : IAsyncDisposable
                     }
                     catch (Exception ex)
                     {
-                        _pushLog(string.Format(T("[{0}] WebApi 关闭异常: {1}"), DeviceName, ex.Message));
+                        WriteLog(string.Format(T("[{0}] WebApi 关闭异常: {1}"), DeviceName, ex.Message), false);
                     }
                 }
             }
@@ -482,7 +489,7 @@ public class DeviceRuntime : IAsyncDisposable
 
             SetCollectionStatus("未采集");
             _pushState(this);
-            _pushLog(string.Format(T("[{0}] 停止采集"), DeviceName));
+            WriteLog(string.Format(T("[{0}] 停止采集"), DeviceName));
         }
         finally
         {
@@ -547,14 +554,14 @@ public class DeviceRuntime : IAsyncDisposable
         }
         if (status.Status)
         {
-            _pushLog(string.Format(T("[{0}] {1}"), DeviceName, status.Message));
+            WriteLog(string.Format(T("[{0}] {1}"), DeviceName, status.Message), time: status.Time);
             return status;
         }
         var result = await handler.WAOnAsync(_daqConfig.Guid, _daqConfig.WebApi);
         var tip = !result.Status && _daqConfig.WebApi.Port > 0 && _daqConfig.WebApi.Port < 1024
             ? T("（端口小于 1024 需管理员权限运行或 netsh URLACL 授权）")
             : "";
-        _pushLog(string.Format(T("[{0}] WebApi 启动{1}: {2}") + "{3}", DeviceName, result.Status ? T("成功") : T("失败"), result.Message, tip));
+        WriteLog(string.Format(T("[{0}] WebApi 启动{1}: {2}") + "{3}", DeviceName, result.Status ? T("成功") : T("失败"), result.Message, tip), result.Status, result.Time);
         return result;
     }
 
@@ -571,7 +578,7 @@ public class DeviceRuntime : IAsyncDisposable
             return OperateResult.CreateFailureResult(string.Format(T("[{0}] 未设置 WebApi 参数"), DeviceName));
         // WAStatusAsync 会尝试打开采集连接；停止命令必须只作用于现有实例。
         var result = await handler.WAOffAsync(_daqConfig.Guid);
-        _pushLog(string.Format(T("[{0}] WebApi 停止{1}: {2}"), DeviceName, result.Status ? T("成功") : T("失败"), result.Message));
+        WriteLog(string.Format(T("[{0}] WebApi 停止{1}: {2}"), DeviceName, result.Status ? T("成功") : T("失败"), result.Message), result.Status, result.Time);
         return result;
     }
 
@@ -634,7 +641,7 @@ public class DeviceRuntime : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _pushLog(string.Format(T("[{0}] 数据入队异常: {1}"), DeviceName, ex.Message));
+            WriteLog(string.Format(T("[{0}] 数据入队异常: {1}"), DeviceName, ex.Message), false);
         }
     }
 
@@ -648,7 +655,7 @@ public class DeviceRuntime : IAsyncDisposable
         }
         RefreshCollectionStatus(session: session);
         if (!string.IsNullOrWhiteSpace(e.Message))
-            ThrottledLog(e.Message, "info:" + e.Message);
+            WriteThrottled(e.Message, (e.Status ? "info:" : "error:") + e.Message, e.Status, e.Time);
         return Task.CompletedTask;
     }
 
@@ -680,7 +687,7 @@ public class DeviceRuntime : IAsyncDisposable
                         _graph.RecordFailure();
                         RefreshCollectionStatus();
                         if (!string.IsNullOrWhiteSpace(e.Message))
-                            ThrottledLog(e.Message, "e:" + e.Message);
+                            WriteThrottled(e.Message, "e:" + e.Message, false, e.Time);
                         continue;
                     }
                     // 数据批次前做一次廉价检查：UA 服务换了新实例、或上次注册失败已过退避期时，在后台重新注入
@@ -726,7 +733,7 @@ public class DeviceRuntime : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _pushLog(string.Format(T("[{0}] 数据通道异常: {1}"), DeviceName, ex.Message));
+            WriteLog(string.Format(T("[{0}] 数据通道异常: {1}"), DeviceName, ex.Message), false);
         }
         finally
         {
@@ -871,7 +878,8 @@ public class DeviceRuntime : IAsyncDisposable
             }
             var result = await mq.ProduceAsync(plugin.Guid, address, value, _mqSnPrefix);
             if (!result.Status && !token.IsCancellationRequested)
-                ThrottledLog(string.Format(T("MQ 转发失败 {0}: {1}"), address.Address, result.Message), address.Address);
+                WriteThrottled(string.Format(T("MQ 转发失败 {0}: {1}"), address.Address, result.Message),
+                    $"mq:{plugin.Guid}:{address.Address}", false, result.Time, "Mq");
         }
     }
 
@@ -910,8 +918,8 @@ public class DeviceRuntime : IAsyncDisposable
         {
             var result = await UaForwarding.EnsureRegisteredAsync(service, plugin, daq, () => addresses, usePacker, _uaLifetime.Token, devicePath);
             if (result is null) return;
-            if (result.Status) _pushLog($"[{DeviceName}] {result.Message}");
-            else ThrottledLog(result.Message ?? string.Empty, "ua:register");
+            if (result.Status) WriteLog($"[{DeviceName}] {result.Message}", time: result.Time);
+            else WriteThrottled(result.Message ?? string.Empty, "ua:register", false, result.Time);
         }
         catch (OperationCanceledException)
         {
@@ -946,7 +954,7 @@ public class DeviceRuntime : IAsyncDisposable
             {
                 // 注册超时后也要释放旧代的占位，防止迟到的注册把已停止的设备重新挂回服务端。
                 var result = await UaForwarding.UnregisterAsync(service, plugin.Guid, daq).WaitAsync(UaStopTimeout);
-                if (result is { Status: true }) _pushLog($"[{DeviceName}] {result.Message}");
+                if (result is { Status: true }) WriteLog($"[{DeviceName}] {result.Message}", time: result.Time);
             }
         }
         catch (Exception ex)
@@ -958,8 +966,15 @@ public class DeviceRuntime : IAsyncDisposable
     #endregion
 
     #region 日志节流
+    /// <summary>显式写入级别，避免名为 Error、Info 等的设备被误作级别前缀。</summary>
+    private void WriteLog(string message, bool success = true, DateTime? time = null) =>
+        _pushLog((success ? "[Info] " : "[Error] ") + message, time);
+
     /// <summary>失败日志节流：同一键 5 秒内只记一次，避免高频失败刷爆日志缓冲</summary>
-    private void ThrottledLog(string message, string key)
+    private void ThrottledLog(string message, string key) => WriteThrottled(message, key, false);
+
+    /// <summary>由采集或转发结果指定消息级别，命中节流时不再拼接显示字符串。</summary>
+    private void WriteThrottled(string message, string key, bool success, DateTime? time = null, string source = "Daq")
     {
         lock (_throttleLock)
         {
@@ -972,7 +987,7 @@ public class DeviceRuntime : IAsyncDisposable
                 _recentLogs.Remove(_logExpiry.Dequeue().Key);
             _logExpiry.Enqueue((key, now));
         }
-        _pushLog($"[{DeviceName}] {message}");
+        WriteLog($"[ {source} ] [{DeviceName}] {message}", success, time);
     }
 
     /// <summary>停止采集并释放运行时拥有的通道、处理器和同步资源。</summary>
@@ -1021,7 +1036,7 @@ public class DeviceRuntime : IAsyncDisposable
         }
         _pushState(this);
         if (recovery is TimeSpan elapsed)
-            _pushLog(CommunicationGraph.RecoveryMessage(DeviceHierarchy, T("已恢复，耗时"), elapsed));
+            WriteLog(CommunicationGraph.RecoveryMessage(DeviceHierarchy, T("已恢复，耗时"), elapsed));
     }
     #endregion
 }

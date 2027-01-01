@@ -359,7 +359,7 @@ public class AppStateService
             device.IsSoftStart = enabled;
             return () => device.IsSoftStart = previous;
         });
-        if (error is null) _logger.PushLocalized(enabled ? "添加软启采集成功" : "取消软启采集成功", $"[{device.Name}] ");
+        if (error is null) _logger.PushLocalized(enabled ? "添加软启采集成功" : "取消软启采集成功", $"[Info] [{device.Name}] ");
         return error;
     }
 

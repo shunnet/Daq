@@ -617,18 +617,6 @@ a:hover { color: var(--primary-hover); }
 
 /* 按钮尺寸统一：btn / btn-sm / btn-lg 同尺寸同样式 */
 /* btn-sm / btn-lg：高度继承全局 34px（不再各自覆盖） */
-/* 控制台 card-header 操作按钮：仅左侧分隔线，无边框/背景，线上下贯穿 header 高度 */
-.console-log .card-header .btn {
-    background: transparent;
-    border: none;
-    border-left: 1px solid var(--border);
-    border-radius: 0;
-    padding: 0 12px;
-    align-self: stretch;
-    margin: -10px -16px -11px 0; /* 上下贯穿无留白；右 -16 抵消 header 右 padding，右侧留白与左侧一致 */
-}
-.console-log .card-header .btn { margin-right: -12px; } /* 信息卡片内边距 12px，多抵消的 4px 收回 */
-.console-log .card-header .btn:hover { background: transparent; }
 
 .toolbar {
     display: flex;
@@ -939,7 +927,7 @@ table.snet-table tr:hover td { background: var(--tint); }
     .card:has(table.snet-table) .item-cards { display: none; }
 }
 
-/* 日志框 */
+/* 服务详情弹窗的换行日志。控制台使用独立的只读编辑区。 */
 .log-view {
     font-family: var(--mono);
     font-size: 12px;
@@ -1808,17 +1796,6 @@ html[lang^="zh"] .device-info .row span.label::after { content: "\FF1A"; }
     padding: 10px 12px; /* 底部卡片内边距 12px：顶部贴齐、分割线贯通 */
 }
 .console-bottom .card .card-header { flex: none; }
-.console-bottom .card .log-view {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    /* 与监控卡片内容对齐：去掉独立边框/内边距/固定高，顶部留白一致 */
-    height: auto;
-    border: none;
-    border-radius: 0;
-    padding: 0;
-    background: transparent;
-}
 @media (min-width: 768px) {
     .console-bottom { flex-direction: row; align-items: stretch; }
     /* 与桌面端一致：监控和信息等宽，长日志不挤压曲线。 */
@@ -1830,7 +1807,6 @@ html[lang^="zh"] .device-info .row span.label::after { content: "\FF1A"; }
     .console-devices { flex: none; min-height: 0; padding-bottom: 16px; } /* 恢复底部内边距：末张设备卡不与卡片底边贴死 */
     .console-devices .device-wall { flex: none; overflow: visible; }
     .console-bottom .card { height: auto; }
-    .console-bottom .card .log-view { height: 200px; flex: none; }
 }
 
 /* 插件路径提示 */

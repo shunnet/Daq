@@ -101,7 +101,7 @@ public class DeviceRuntimeManager : IAsyncDisposable
             valid.Add(device.DaqDetails.Guid);
             if (!_runtimes.TryGetValue(device.DaqDetails.Guid, out var runtime))
             {
-                runtime = new DeviceRuntime(device, () => appState.UaService, _logger.Push,
+                runtime = new DeviceRuntime(device, () => appState.UaService, _logger.PushDevice,
                     rt => RuntimeStateChanged.Publish(rt), _localization, appState.ProjectTreeLock);
                 _runtimes[device.DaqDetails.Guid] = runtime;
             }

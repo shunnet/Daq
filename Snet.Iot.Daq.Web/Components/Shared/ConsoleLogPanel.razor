@@ -1,0 +1,105 @@
+@using System.Threading.Channels
+@using Snet.Iot.Daq.Core.notifications
+@inherits LocalizedComponentBase
+@inject LoggerBuffer LogBuffer
+@inject IJSRuntime JS
+@inject ILogger<ConsoleLogPanel> Logger
+@inject ToastService Toast
+
+<section class="card console-log" aria-label="@T("信息")">
+    <div class="card-header">
+        <div class="card-title"><i class="bi bi-chat-square-text me-2" aria-hidden="true"></i>@T("信息")</div>
+        @if (IsAdmin)
+        {
+            <button type="button" @onclick="ClearLogAsync">
+                <i class="bi bi-eraser" aria-hidden="true"></i>@T("清空")
+            </button>
+        }
+    </div>
+    <div class="log-editor" @ref="_editor" tabindex="0" role="log" aria-label="@T("信息")"></div>
+</section>
+
+@code {
+    /// <summary>沿用控制台的角色判断，只允许管理员清空共享日志。</summary>
+    [Parameter] public bool IsAdmin { get; set; }
+
+    /// <summary>通道只存一个刷新信号，日志正文始终从共享缓冲读取，避免慢浏览器积压消息副本。</summary>
+    private readonly Channel<bool> _updates = Channel.CreateBounded<bool>(1);
+    private readonly CancellationTokenSource _lifetime = new();
+    private ElementReference _editor;
+
+    /// <summary>后台设备回调只唤醒日志面板，不等待网络或设备列表重新渲染。</summary>
+    private void RequestRefresh() => _updates.Writer.TryWrite(true);
+
+    /// <summary>语言切换时重新读取本会话的宿主文案，不改变其他用户的历史。</summary>
+    protected override Task OnLanguageChangedCoreAsync()
+    {
+        RequestRefresh();
+        return Task.CompletedTask;
+    }
+
+    /// <summary>组件挂载后串行发送增量，收到浏览器确认才推进游标。单次渲染最多覆盖最近一个编辑窗口。</summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        var token = _lifetime.Token;
+        LogBuffer.Changed += RequestRefresh;
+        try
+        {
+            // 使用互操作默认超时，避免网络中断后初始化一直等待。导航离开时不再挂载新编辑器。
+            await using var module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/console-log.js");
+            token.ThrowIfCancellationRequested();
+            await using var editor = await module.InvokeAsync<IJSObjectReference>("createLog",
+                _editor, ConsoleLogFormatter.Colors, LoggerBuffer.ConsoleCapacity);
+            long cursor = -1;
+            string? language = null;
+            RequestRefresh();
+            await foreach (var _ in _updates.Reader.ReadAllAsync(token))
+            {
+                var current = Localization.CurrentLanguage;
+                var messages = LogBuffer.ReadConsoleAfter(current == language ? cursor : -1, current, out long latest, out bool reset);
+                if (!reset && messages.Count == 0) continue;
+                try
+                {
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    timeout.CancelAfter(TimeSpan.FromSeconds(10));
+                    await editor.InvokeVoidAsync("update", timeout.Token, messages, latest, reset);
+                    cursor = latest;
+                    language = current;
+                }
+                catch (Exception ex) when (!token.IsCancellationRequested && ex is JSDisconnectedException or OperationCanceledException)
+                {
+                    // 回执丢失时浏览器可能已切换语言，用本会话最新语言重建，避免重复或遗漏。
+                    cursor = -1;
+                    RequestRefresh();
+                }
+                await Task.Delay(200, token);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (JSDisconnectedException) { /* 首次加载或释放时浏览器已断开。 */ }
+        catch (Exception ex) when (ex is JSException or OperationCanceledException)
+        {
+            Logger.LogWarning(ex, "控制台信息日志显示失败");
+            if (!token.IsCancellationRequested) Toast.Error(T("信息") + " · " + T("操作失败"));
+        }
+        finally { LogBuffer.Changed -= RequestRefresh; }
+    }
+
+    /// <summary>记录操作后清空共享缓冲，所有打开的控制台都由同一通知刷新。</summary>
+    private async Task ClearLogAsync()
+    {
+        if (!IsAdmin) return;
+        await OperateInfoAsync("清空信息日志");
+        LogBuffer.Clear();
+    }
+
+    /// <summary>导航离开时取消未完成的读取与推送，由发送循环释放当前浏览器的模块引用。</summary>
+    public override void Dispose()
+    {
+        base.Dispose();
+        _updates.Writer.TryComplete();
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+    }
+}

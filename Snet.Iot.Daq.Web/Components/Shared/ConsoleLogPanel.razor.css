@@ -1,0 +1,62 @@
+/* 与监控卡保持相同的标题高度。清空命令独立靠右，权限变化不挪动标题。 */
+.console-log .card-header {
+    display: grid;
+    grid-template-columns: 1fr auto minmax(72px, 1fr);
+}
+.card-title { grid-column: 2; }
+button {
+    grid-column: 3;
+    justify-self: end;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: inherit;
+    line-height: 20px;
+    padding: 2px 5px;
+    border-radius: 5px;
+}
+button i { font-size: 15px; }
+button:hover { background: var(--tint-strong); }
+button:focus-visible { outline-offset: 0; }
+
+/* 每个物理行只占一行，保留 JSON 缩进。水平滚动时行号固定，选中复制时不带行号。 */
+.log-editor {
+    flex: 1;
+    min-height: 0;
+    /* 所有消息共用最长行的宽度，短行的行号也能一直吸附在左边。 */
+    display: grid;
+    grid-template-columns: minmax(max-content, 1fr);
+    align-content: start;
+    overflow: auto;
+    overflow-anchor: none;
+    counter-reset: line;
+    font: 13px/1.5 var(--mono);
+    white-space: pre;
+    tab-size: 4;
+    user-select: text;
+    --gutter: 2ch;
+    --highlight-mix: white 30%;
+}
+:root[data-theme="light"] .log-editor { --highlight-mix: black 46%; }
+.log-editor ::deep .log-row { counter-increment: line; }
+.log-editor ::deep .log-number {
+    position: sticky;
+    left: 0;
+    display: inline-block;
+    width: calc(var(--gutter) + 7px);
+    margin-right: 6px;
+    padding-right: 6px;
+    text-align: right;
+    color: var(--text-secondary);
+    background: var(--surface);
+    border-right: 1px dotted var(--border-strong);
+    cursor: pointer;
+    user-select: none;
+}
+.log-editor ::deep .log-number::before { content: counter(line); }
+.log-editor ::deep .log-row:hover .log-number { color: var(--primary); }
+.log-editor ::deep .log-token { color: color-mix(in srgb, var(--ink), var(--highlight-mix)); }
+
+@media (max-width: 767px) {
+    .log-editor { flex: none; height: 200px; }
+}

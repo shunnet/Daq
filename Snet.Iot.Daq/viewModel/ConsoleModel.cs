@@ -8,6 +8,7 @@ using Snet.Iot.Daq.Core.handler;
 using Snet.Iot.Daq.Core.@interface;
 using Snet.Iot.Daq.Core.monitoring;
 using Snet.Iot.Daq.Core.mvvm;
+using Snet.Iot.Daq.Core.notifications;
 using Snet.Iot.Daq.Core.services;
 using Snet.Iot.Daq.data;
 using Snet.Iot.Daq.utility;
@@ -540,11 +541,11 @@ namespace Snet.Iot.Daq.viewModel
 
         /// <summary>客户端连接和鉴权结果只写入服务日志，不据此将整个 MQTT 服务标为故障。</summary>
         private Task MqttService_OnInfoEventAsync(object? sender, EventInfoResult e) =>
-            ShowAsync($"[ MqttService ] {e.Status.ToString().ToUpperInvariant()}\r\n{e.ToJson(true)}", MqttServer.Id, MqttServer.Name, !e.Status);
+            ShowAsync(ConsoleLogFormatter.Service("MqttService", e.Status, e.ToJson(true)), MqttServer.Id, MqttServer.Name, !e.Status);
 
         /// <summary>桥接设备读写错误保留在 OPC UA 日志，不等同于服务停止。</summary>
         private Task UaService_OnInfoEventAsync(object? sender, EventInfoResult e) =>
-            ShowAsync($"[ OpcUaService ] {e.Status.ToString().ToUpperInvariant()}\r\n{e.ToJson(true)}", UaServer.Id, UaServer.Name, !e.Status);
+            ShowAsync(ConsoleLogFormatter.Service("OpcUaService", e.Status, e.ToJson(true)), UaServer.Id, UaServer.Name, !e.Status);
 
         /// <summary>
         /// 刷新
@@ -678,7 +679,7 @@ namespace Snet.Iot.Daq.viewModel
         {
             if (!result.Status)
             {
-                string msg = $"[ Error ] {result.Time} : [ {model.Type} ] {result.Message}";
+                string msg = ConsoleLogFormatter.Format(result.Time, $"[ {model.Type} ] {result.Message}", "Error");
                 string key = $"{deviceId}|{model.Guid}|{result.Message}";
                 long now = DateTime.UtcNow.Ticks;
                 if (_errorThrottle.TryGetValue(key, out long last))
@@ -713,7 +714,7 @@ namespace Snet.Iot.Daq.viewModel
         /// <summary>向控制台和本机日志输出相同时间戳的消息，不重复追加托盘记录。</summary>
         private async Task WriteMessageAsync(string message)
         {
-            string msg = $"[ Info ] {DateTime.Now} : {message}";
+            string msg = ConsoleLogFormatter.Format(DateTime.Now, message);
             await uiMessage.ShowAsync(msg, withTime: false);
             LogHelper.Info(msg, foldername: "msg");
         }
