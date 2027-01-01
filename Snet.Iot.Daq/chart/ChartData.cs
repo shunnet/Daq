@@ -159,7 +159,7 @@ namespace Snet.Iot.Daq.chart
             /// 保留的最大数据点数<br/>
             /// 超出后丢弃最旧数据，防止图表数据无限增长导致内存持续上升
             /// </summary>
-            private const int MaxDataCount = 5000;
+            private const int MaxDataCount = Core.monitoring.MonitorChart.Capacity;
 
             /// <summary>
             /// 数据（固定容量队列，只保留最近 MaxDataCount 个点）

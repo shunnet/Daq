@@ -6,6 +6,7 @@ using Snet.Iot.Daq.chart;
 using Snet.Iot.Daq.Core.data;
 using Snet.Iot.Daq.Core.handler;
 using Snet.Iot.Daq.Core.@interface;
+using Snet.Iot.Daq.Core.monitoring;
 using Snet.Iot.Daq.Core.mvvm;
 using Snet.Iot.Daq.Core.services;
 using Snet.Iot.Daq.data;
@@ -74,9 +75,9 @@ namespace Snet.Iot.Daq.viewModel
 
         #region 监控信息
 
-        private static readonly System.Windows.Media.SolidColorBrush s_cpuBrush = CreateFrozenBrush("#4CAF50");
-        private static readonly System.Windows.Media.SolidColorBrush s_gpuBrush = CreateFrozenBrush("#F44336");
-        private static readonly System.Windows.Media.SolidColorBrush s_ramBrush = CreateFrozenBrush("#2196F3");
+        private static readonly System.Windows.Media.SolidColorBrush s_cpuBrush = CreateFrozenBrush(MonitorChart.CpuColor);
+        private static readonly System.Windows.Media.SolidColorBrush s_gpuBrush = CreateFrozenBrush(MonitorChart.GpuColor);
+        private static readonly System.Windows.Media.SolidColorBrush s_ramBrush = CreateFrozenBrush(MonitorChart.RamColor);
 
         private static System.Windows.Media.SolidColorBrush CreateFrozenBrush(string hex)
         {
@@ -134,7 +135,7 @@ namespace Snet.Iot.Daq.viewModel
                     // 在循环外分配字典，避免每次迭代产生 GC 压力
                     System.Collections.Concurrent.ConcurrentDictionary<string, double> values = new();
 
-                    using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(200));
+                    using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(MonitorChart.IntervalMilliseconds));
                     while (await timer.WaitForNextTickAsync(token))
                     {
                         values.Clear(); // 每次采样独立，缺失传感器不沿用上次数据。
@@ -737,9 +738,9 @@ namespace Snet.Iot.Daq.viewModel
                 HideGrid = true
             });
             chartOperate.On();
-            chartOperate.Create(new() { SN = "Cpu", Title = "处理器", TitleEN = "Cpu", Color = "#4CAF50" });
-            chartOperate.Create(new() { SN = "Gpu", Title = "显卡", TitleEN = "Gpu", Color = "#F44336" });
-            chartOperate.Create(new() { SN = "RAM", Title = "内存", TitleEN = "RAM", Color = "#2196F3" });
+            chartOperate.Create(new() { SN = "Cpu", Title = MonitorChart.CpuLabel, TitleEN = "Cpu", Color = MonitorChart.CpuColor });
+            chartOperate.Create(new() { SN = "Gpu", Title = MonitorChart.GpuLabel, TitleEN = "Gpu", Color = MonitorChart.GpuColor });
+            chartOperate.Create(new() { SN = "RAM", Title = MonitorChart.RamLabel, TitleEN = "RAM", Color = MonitorChart.RamColor });
 
             // 系统监控
             systemMonitoring = SystemMonitoring.Instance();

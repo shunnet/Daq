@@ -6,7 +6,6 @@
 @using Snet.Iot.Daq.Web.Components.Shared
 @attribute [Authorize]
 @inject DeviceRuntimeManager RuntimeManager
-@inject MonitorSampler Sampler
 @inject LoggerBuffer LogBuffer
 @inject AppStateService AppState
 @inject ToastService Toast
@@ -120,23 +119,7 @@
 </div>
 
 <div class="console-bottom">
-    <div class="card console-monitor">
-        <div class="card-header">
-            <div class="card-title"><i class="bi bi-cpu me-2"></i>@T("监控")</div>
-        </div>
-        <div class="monitor-grid">
-            <div class="monitor-item">
-                <span class="monitor-label">CPU</span>
-                <span class="monitor-value num">@_cpu.ToString("F1")%</span>
-                <div class="monitor-bar"><div class="monitor-bar-fill monitor-bar-cpu" style="width: @Math.Min(100, _cpu)%"></div></div>
-            </div>
-            <div class="monitor-item" title="@(_totalRamMb.ToString("F0")) MB">
-                <span class="monitor-label">RAM</span>
-                <span class="monitor-value num">@_ramMb.ToString("F0")%</span>
-                <div class="monitor-bar"><div class="monitor-bar-fill monitor-bar-ram" style="width: @Math.Min(100, _ramMb)%"></div></div>
-            </div>
-        </div>
-    </div>
+    <ConsoleMonitor />
 
     <div class="card console-log">
         <div class="card-header">
@@ -169,9 +152,6 @@
         _graphOpen = true;
     }
 
-    private double _cpu;
-    private double _ramMb;
-    private double _totalRamMb;
     private List<string> _logLines = new();
 
     protected override void OnInitialized()
@@ -180,7 +160,6 @@
         RuntimeManager.RuntimesChanged += OnRuntimesChanged;
         RuntimeManager.RuntimeStateChanged += OnRuntimeStateChanged;
         AppState.EntityChanged += OnEntityChanged;
-        Sampler.Sample += OnSample;
         LogBuffer.Changed += OnLogChanged;
         _logLines = LogBuffer.Snapshot(Localization.CurrentLanguage);
     }
@@ -200,16 +179,6 @@
 
     /// <summary>设备状态和日志通知共用一个渲染窗口，大量设备同时上报也只刷新一次设备墙。</summary>
     private void OnRuntimeStateChanged(DeviceRuntime rt) => ScheduleRender();
-
-    /// <summary>监控采样来自后台线程，统一在当前电路更新显示数据。</summary>
-    private void OnSample(MonitorSampler.MonitorSample sample) => InvokeAsync(() =>
-    {
-        if (_disposed) return;
-        _cpu = sample.Cpu;
-        _ramMb = sample.RamPercent;
-        _totalRamMb = sample.TotalRamMb;
-        StateHasChanged();
-    });
 
     /// <summary>分别记录渲染请求和日志变化，单纯的设备更新无需复制日志缓冲区。</summary>
     private int _renderPending;
@@ -380,7 +349,6 @@
         RuntimeManager.RuntimesChanged -= OnRuntimesChanged;
         RuntimeManager.RuntimeStateChanged -= OnRuntimeStateChanged;
         AppState.EntityChanged -= OnEntityChanged;
-        Sampler.Sample -= OnSample;
         LogBuffer.Changed -= OnLogChanged;
         // 注销 document 上的外部点击监听：先让 JS 移除监听，再释放引用（避免残留回调打到已释放对象 → EndInvokeDotNet NRE）
         OutsideClickHelper.DisposeAfterUnregister(JS, _jsRef, _outsideClickOwner);

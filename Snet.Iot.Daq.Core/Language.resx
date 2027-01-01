@@ -2461,4 +2461,22 @@
   <data name="插件配置已更改，请重新验证" xml:space="preserve">
     <value>插件配置已更改，请重新验证</value>
   </data>
+  <data name="处理器" xml:space="preserve">
+    <value>处理器</value>
+  </data>
+  <data name="显卡" xml:space="preserve">
+    <value>显卡</value>
+  </data>
+  <data name="内存" xml:space="preserve">
+    <value>内存</value>
+  </data>
+  <data name="监控图表操作" xml:space="preserve">
+    <value>监控图表操作</value>
+  </data>
+  <data name="图片已复制" xml:space="preserve">
+    <value>图片已复制</value>
+  </data>
+  <data name="无法复制图片，请保存图片后重试" xml:space="preserve">
+    <value>无法复制图片，请保存图片后重试</value>
+  </data>
 </root>

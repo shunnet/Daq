@@ -1821,8 +1821,8 @@ html[lang^="zh"] .device-info .row span.label::after { content: "\FF1A"; }
 }
 @media (min-width: 768px) {
     .console-bottom { flex-direction: row; align-items: stretch; }
-    .console-monitor { flex: 0 0 38%; }  /* 监控在左 */
-    .console-log { flex: 1; }            /* 信息在右 */
+    /* 与桌面端一致：监控和信息等宽，长日志不挤压曲线。 */
+    .console-monitor, .console-log { flex: 1 1 0; min-width: 0; }
 }
 /* 移动端控制台：自然流式布局（设备卡全部展开 + 监控卡随内容 + 日志卡固定 200px），app-main 整体滚动 */
 @media (max-width: 767px) {
@@ -1832,28 +1832,6 @@ html[lang^="zh"] .device-info .row span.label::after { content: "\FF1A"; }
     .console-bottom .card { height: auto; }
     .console-bottom .card .log-view { height: 200px; flex: none; }
 }
-
-.monitor-grid {
-    flex: 1;
-    align-content: center;
-    display: grid;
-    grid-template-columns: 1fr;
-    gap: 12px;
-}
-@media (min-width: 768px) { .monitor-grid { grid-template-columns: 1fr 1fr; } }
-.monitor-item { display: flex; flex-direction: column; gap: 6px; }
-.monitor-label { font-size: 12px; color: var(--text-secondary); }
-.monitor-value { font-size: 20px; font-weight: 600; }
-.monitor-bar {
-    height: 8px;
-    background: var(--tint-strong);
-    border-radius: var(--radius-pill);
-    overflow: hidden;
-}
-.monitor-bar-fill { height: 100%; border-radius: var(--radius-pill); transition: width .5s; }
-/* 内联色移入 token 类（ConsolePage 不再写死色值）：CPU=主色青蓝，RAM=中性灰 */
-.monitor-bar-cpu { background: var(--primary); }
-.monitor-bar-ram { background: var(--info); }
 
 /* 插件路径提示 */
 .plugin-path-hint {
@@ -2060,7 +2038,7 @@ html[lang^="zh"] .param-label::after { content: "\FF1A"; }
 
 /* ============================================================
    无障碍：系统级减少动效（prefers-reduced-motion）
-   关闭装饰性动画与玻璃模糊（性能+动效双保险）；数据更新类过渡（monitor-bar 宽度）保留
+   关闭装饰性动画与玻璃模糊（性能+动效双保险）
    ============================================================ */
 @media (prefers-reduced-motion: reduce) {
     .led.on { animation: none; }
@@ -2347,21 +2325,6 @@ table.snet-table th {
 }
 table.snet-table td { transition: background-color var(--dur-fast); }
 
-/* ---- 监控条：流动高光（仅在有值时可见，overflow 裁剪） ---- */
-.monitor-bar-fill { position: relative; overflow: hidden; }
-.monitor-bar-fill::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, .28), transparent);
-    transform: translateX(-100%);
-    animation: bar-sheen 2.4s ease-in-out infinite;
-}
-:root[data-theme="light"] .monitor-bar-fill::after {
-    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, .55), transparent);
-}
-@keyframes bar-sheen { to { transform: translateX(100%); } }
-
 /* ---- 空态：图标轻浮 ---- */
 .empty svg { animation: empty-float 3.2s ease-in-out infinite; }
 @keyframes empty-float { 50% { transform: translateY(-5px); } }
@@ -2456,7 +2419,6 @@ table.snet-table td { transition: background-color var(--dur-fast); }
 /* ---- 打磨层动画的无障碍关闭（追加到既有 reduce 块之后生效） ---- */
 @media (prefers-reduced-motion: reduce) {
     .app-shell::before, .login-page::before { animation: none; }
-    .monitor-bar-fill::after { animation: none; }
     .empty svg { animation: none; }
     .led.on::after { animation: none; }
     .app-main > .card, .app-main > .console-page, .login-card { animation: none; }
@@ -2779,14 +2741,7 @@ table.snet-table tr:hover td { background: color-mix(in srgb, var(--primary) 9%,
     box-shadow: 0 0 6px currentColor;
 }
 
-/* ---- 控制台：监控条渐变 + 数值放大，设备卡按运行状态点亮顶部状态线 ---- */
-.monitor-value { font-size: 24px; letter-spacing: -.01em; }
-.monitor-bar { height: 8px; background: var(--tint-strong); }
-.monitor-bar-cpu { background: var(--grad-primary); box-shadow: 0 0 10px color-mix(in srgb, var(--primary) 45%, transparent); }
-.monitor-bar-ram {
-    background: linear-gradient(90deg, var(--success), var(--primary));
-    box-shadow: 0 0 10px color-mix(in srgb, var(--success) 35%, transparent);
-}
+/* ---- 控制台：设备卡按运行状态点亮顶部状态线 ---- */
 .device-card { position: relative; }
 .device-card::before {
     content: "";

@@ -1,0 +1,130 @@
+@using Snet.Iot.Daq.Core.monitoring
+@inherits LocalizedComponentBase
+@implements IAsyncDisposable
+@inject MonitorSampler Sampler
+@inject IJSRuntime JS
+@inject ILogger<ConsoleMonitor> Logger
+@inject ToastService Toast
+
+<section @ref="_panel" class="card console-monitor" aria-label="@T("监控")"
+         style="--cpu:@MonitorChart.CpuColor;--gpu:@MonitorChart.GpuColor;--ram:@MonitorChart.RamColor">
+    <div class="card-header monitor-head">
+        <button type="button" class="monitor-options" aria-label="@T("监控图表操作")" title="@T("监控图表操作")"
+                popovertarget="monitor-options">
+            <i class="bi bi-three-dots" aria-hidden="true"></i>
+        </button>
+        <div class="card-title"><i class="bi bi-display me-2" aria-hidden="true"></i>@T("监控")</div>
+        <div class="readings">
+            @foreach (var label in Labels)
+            {
+                <span class="reading" role="group" aria-label="@T(label)"><span></span></span>
+            }
+        </div>
+    </div>
+    <div class="monitor-plot" data-empty="@T("等待数据")" data-missing="@T("暂无数据")">
+        <canvas role="img" aria-label="@T("监控")"></canvas>
+        <div class="monitor-legend" role="group" aria-label="@T("线条操作")">
+            @foreach (var label in Labels)
+            {
+                <button type="button" aria-pressed="true">@T(label)</button>
+            }
+        </div>
+    </div>
+    <div id="monitor-options" popover="auto" role="group" aria-label="@T("监控图表操作")">
+        <button type="button" data-action="fit"><i class="bi bi-arrows-angle-expand"></i>@T("调整")</button>
+        <button type="button" data-action="reset"><i class="bi bi-arrow-counterclockwise"></i>@T("重置")</button>
+        <button type="button" data-action="save"><i class="bi bi-download"></i>@T("保存图片")</button>
+        <button type="button" data-action="copy"><i class="bi bi-clipboard"></i>@T("复制图片")</button>
+        <button type="button" data-action="series"><i class="bi bi-graph-up"></i>@T("线条操作")</button>
+    </div>
+</section>
+
+@code {
+    /// <summary>图例、读数和浏览器曲线复用相同顺序，语言切换不重建图表。</summary>
+    private static readonly string[] Labels = [MonitorChart.CpuLabel, MonitorChart.GpuLabel, MonitorChart.RamLabel];
+    private readonly CancellationTokenSource _lifetime = new();
+    private ElementReference _panel;
+    private IJSObjectReference? _chart;
+    private DotNetObjectReference<ConsoleMonitor>? _callback;
+    private bool _disposed;
+
+    /// <summary>只向当前浏览器发送新增点。等待上一批绘制确认后再读取，慢连接只保留最近一个历史窗口。</summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _disposed) return;
+        var token = _lifetime.Token;
+        try
+        {
+            await using (var module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/monitor.js"))
+            {
+                if (_disposed) return;
+                _callback = DotNetObjectReference.Create(this);
+                _chart = await module.InvokeAsync<IJSObjectReference>("createMonitor", _panel,
+                    MonitorChart.Capacity, MonitorChart.IntervalMilliseconds, _callback);
+            }
+            if (_disposed)
+            {
+                await ReleaseChartAsync();
+                return;
+            }
+
+            long cursor = 0;
+            using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(MonitorChart.IntervalMilliseconds));
+            do
+            {
+                var points = Sampler.History.ReadAfter(cursor, out long latest, out double totalRam);
+                if (points.Length == 0) continue;
+                try
+                {
+                    await _chart.InvokeVoidAsync("append", token, points, totalRam, latest);
+                    cursor = latest;
+                }
+                catch (JSDisconnectedException) { /* 重连后按原游标补齐，浏览器按序号去重。 */ }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested)
+                {
+                    // 浏览器休眠时互操作可能超时。保留游标并重试，不中止当前控制台的曲线更新。
+                }
+            } while (await timer.WaitForNextTickAsync(token));
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (JSDisconnectedException) { /* 首次渲染期间关闭页面。 */ }
+        catch (JSException ex)
+        {
+            Logger.LogWarning(ex, "控制台监控图表绘制失败");
+            if (!_disposed) Toast.Error(T("监控") + " · " + T("操作失败"));
+        }
+    }
+
+    /// <summary>由用户手势在浏览器本地完成图片操作，仅将结果送回当前会话。</summary>
+    [JSInvokable]
+    public void ImageResult(bool copied, bool failed)
+    {
+        if (_disposed) return;
+        if (failed) Toast.Error(T(copied ? "无法复制图片，请保存图片后重试" : "操作失败"));
+        else if (copied) Toast.Success(T("图片已复制"));
+    }
+
+    /// <summary>先解除尺寸与主题观察，再释放互操作对象。初始化与导航交错时仅有一个调用方取得图表。</summary>
+    private async ValueTask ReleaseChartAsync()
+    {
+        var chart = _chart;
+        _chart = null;
+        if (chart is null) return;
+        try { await chart.InvokeVoidAsync("dispose"); }
+        catch (JSException ex) { Logger.LogDebug(ex, "监控图表已卸载"); }
+        finally { await chart.DisposeAsync(); }
+    }
+
+    /// <summary>离开控制台时立即取消增量传输，并释放当前会话的资源。</summary>
+    public async ValueTask DisposeAsync()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        base.Dispose();
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+        _callback?.Dispose();
+        try { await ReleaseChartAsync(); }
+        catch (JSDisconnectedException) { /* 浏览器已经断开。 */ }
+    }
+}
