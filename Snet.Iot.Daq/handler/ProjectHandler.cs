@@ -60,16 +60,50 @@ namespace Snet.Iot.Daq.handler
         /// <param name="data">待保存的项目树数据</param>
         /// <param name="path">配置文件保存路径</param>
         /// <returns>true 表示写入成功；false 表示达到最大重试次数或发生非 IO 异常</returns>
-        public static async Task<bool> SaveConfigAsync(ObservableCollection<IProjectTreeViewModel> data, string path)
+        public static Task<bool> SaveConfigAsync(ObservableCollection<IProjectTreeViewModel> data, string path) =>
+            SaveConfigAsync(data, path, null);
+
+        /// <summary>提交项目编辑。失败时先撤销本次修改，再提示用户，防止把未落盘的配置应用到运行设备。</summary>
+        /// <param name="projects">当前项目或尚未替换全局状态的导入项目。</param>
+        /// <param name="rollback">只撤销本次修改，不重建整个项目树，保留其他窗口已绑定的引用。</param>
+        /// <returns>只有写盘成功才允许刷新运行设备或显示成功提示。</returns>
+        internal static async Task<bool> SaveChangeAsync(ObservableCollection<IProjectTreeViewModel> projects, Action rollback)
+        {
+            if (await SaveConfigAsync(projects, GlobalConfigModel.UI_ProjectConfigPath, rollback)) return true;
+            await Windows.Controls.message.MessageBox.Show(App.Translate("项目配置写入失败，请检查磁盘和文件占用情况"),
+                App.Translate("温馨提示"), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
+            return false;
+        }
+
+        /// <summary>写入和失败补偿使用同一把锁，避免等待中的选中状态保存抢先写出未提交的数据。</summary>
+        /// <param name="data">待持久化的项目集合。</param>
+        /// <param name="path">项目文件路径。</param>
+        /// <param name="rollback">写入失败后的补偿操作。单纯保存视图状态时为空。</param>
+        /// <returns>项目文件是否持久化成功。</returns>
+        internal static async Task<bool> SaveConfigAsync(ObservableCollection<IProjectTreeViewModel> data, string path, Action? rollback)
         {
             await SaveGate.WaitAsync();
             try
             {
-                return await ProjectHandlerCore.WriteToFileWithRetryAsync(
+                string content;
+                try
+                {
+                    content = data.ToJson(true);
+                }
+                catch (Exception ex) when (ex is System.Text.Json.JsonException or Newtonsoft.Json.JsonException or NotSupportedException)
+                {
+                    rollback?.Invoke();
+                    LogHelper.Error($"项目配置序列化失败: {ex.Message}");
+                    return false;
+                }
+
+                bool saved = await ProjectHandlerCore.WriteToFileWithRetryAsync(
                     path,
-                    data.ToJson(true),
+                    content,
                     onRetry: (retries, msg) => LogHelper.Error($"文件被占用，重试 {retries}/5：{msg}"),
                     onError: msg => LogHelper.Error($"配置保存失败: {msg}"));
+                if (!saved) rollback?.Invoke();
+                return saved;
             }
             finally
             {

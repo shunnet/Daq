@@ -192,10 +192,10 @@
     </ModalDialog>
 }
 
-@if (_confirmDelete)
+@if (_pendingDelete is { } pending)
 {
-    <ConfirmDialog Title="@T("温馨提示")" Message="@_deleteMessage" ConfirmText="@T("删除")" CancelText="@T("取消")"
-                   OnCancel="() => _confirmDelete = false" OnConfirm="@DoDeleteAsync" />
+    <ConfirmDialog Title="@T("温馨提示")" Message="@($"{T("确认删除选中的地址项吗？")} ({pending.Count})")" ConfirmText="@T("删除")" CancelText="@T("取消")"
+                   OnCancel="() => _pendingDelete = null" OnConfirm="@DoDeleteAsync" />
 }
 
 @if (_showSourceImportConfirm)
@@ -236,8 +236,8 @@
     /// <summary>当前页全选状态（计算属性，对齐 PluginBrowsePage：行勾选变化驱动表头显示）</summary>
     private bool _allSelected => _items.Count > 0 && _items.All(x => x.IsSelected);
     private bool _editing;
-    private bool _confirmDelete;
-    private string _deleteMessage = "";
+    /// <summary>待删除项固定为打开确认框时的版本，不随其他电路触发的列表刷新而改变。</summary>
+    private List<AddressModel>? _pendingDelete;
     /// <summary>底层源数据格式导入流程状态（对齐 DAQ：确认 → 参数设置 → 导入）</summary>
     private bool _showSourceImportConfirm;
     private bool _showSourceParamDialog;
@@ -387,8 +387,13 @@
 
     private async Task SaveAsync()
     {
+        // 与项目导入、绑定和删除串行，避免写盘等待期间订阅引用发生变化。
+        var pending = _form;
+        await AppState.ConfigSaveGate.WaitAsync();
         try
         {
+            // 排队期间可能关闭或重新打开了编辑窗口，不能将旧请求应用到新表单。
+            if (!_editing || !ReferenceEquals(pending, _form)) return;
             if (string.IsNullOrWhiteSpace(_form.Address) || string.IsNullOrWhiteSpace(_form.AnotherName))
             {
                 Toast.Warning(T("地址和别名不能为空"));
@@ -448,6 +453,7 @@
 
         }
         catch (SQLite.SQLiteException ex) { Toast.Error(ex.Message); }
+        finally { AppState.ConfigSaveGate.Release(); }
     }
 
     private Task DeleteSelectedAsync()
@@ -460,21 +466,29 @@
             Toast.Warning(T("地址配置在项目设置中有使用") + ": " + string.Join(", ", used));
             return Task.CompletedTask;
         }
-        _deleteMessage = string.Format("{0} ({1})", T("确认删除选中的地址项吗？"), selected.Count);
-        _confirmDelete = true;
+        _pendingDelete = selected;
         return Task.CompletedTask;
     }
 
     /// <summary>确认后重新检查项目引用，按稳定身份删除；仅将已提交的删除同步至内存。</summary>
     private async Task DoDeleteAsync()
     {
+        // 与项目导入、绑定和删除串行，避免写盘等待期间订阅引用发生变化。
+        if (_pendingDelete is not { } selected) return;
+        await AppState.ConfigSaveGate.WaitAsync();
         try
         {
-            _confirmDelete = false;
-            var selected = _items.Where(x => x.IsSelected).ToList();
+            if (!ReferenceEquals(_pendingDelete, selected)) return;
+            _pendingDelete = null;
             bool referenced;
             lock (AppState.ProjectTreeLock)
             {
+                if (selected.Any(item => !AppState.AddressDict.TryGetValue(item.Guid, out var current)
+                    || item.Index != current.Index || item.Time != current.Time))
+                {
+                    Toast.Warning(T("配置已被修改，请重新打开编辑窗口"));
+                    return;
+                }
                 referenced = selected.Any(item => ProjectHandlerCore.IsAddressReferenced(AppState.ProjectDict, item.Guid));
                 if (!referenced)
                 {
@@ -493,6 +507,7 @@
 
         }
         catch (SQLite.SQLiteException ex) { Toast.Error(ex.Message); }
+        finally { AppState.ConfigSaveGate.Release(); }
     }
 
     /// <summary>按当前项目树的完整 Guid 检查引用；使用与项目编辑相同的结构锁。</summary>
@@ -593,16 +608,22 @@
 
         // 仅把已提交的真实新增行回灌内存；批内重复项不应生成幽灵地址。
         var inserted = new List<AddressModel>();
-        var result = DbGate.InsertUniqueAddresses(cores, inserted.Add);
-        foreach (var row in inserted) AppState.AddressDict[row.Guid] = row;
-        if (result.Failed > 0) Toast.Error(T("导入失败"));
-        else if (result.Duplicate > 0)
-            Toast.Warning(string.Format(T("导入完成：新增 {0} 个，重复跳过 {1} 个"), result.Success, result.Duplicate));
-        else
-            Toast.Success(string.Format(T("导入成功：{0} 个地址"), result.Success));
-        _pageIndex = 1;
-        // 感知更新：导入的新地址同步回灌项目树引用
-        AppState.NotifyEntityChanged(AppStateService.ChangeKind.Address);
+        await AppState.ConfigSaveGate.WaitAsync();
+        try
+        {
+            var result = DbGate.InsertUniqueAddresses(cores, inserted.Add);
+            foreach (var row in inserted) AppState.AddressDict[row.Guid] = row;
+            if (result.Failed > 0) Toast.Error(T("导入失败"));
+            else if (result.Duplicate > 0)
+                Toast.Warning(string.Format(T("导入完成：新增 {0} 个，重复跳过 {1} 个"), result.Success, result.Duplicate));
+            else
+                Toast.Success(string.Format(T("导入成功：{0} 个地址"), result.Success));
+            _pageIndex = 1;
+        }
+        finally { AppState.ConfigSaveGate.Release(); }
+        // 只在有实际更新时广播给其他电路。
+        if (inserted.Count > 0) AppState.NotifyEntityChanged(AppStateService.ChangeKind.Address);
+        else await LoadAsync();
     }
 
     /// <summary>源格式确认 → 打开参数设置弹窗（对齐 DAQ：确认后弹出 AddressSourceModel 属性面板）</summary>

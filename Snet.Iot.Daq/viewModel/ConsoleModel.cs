@@ -551,7 +551,10 @@ namespace Snet.Iot.Daq.viewModel
         public IAsyncRelayCommand Refresh => refresh ??= new AsyncRelayCommand(GlobalConfigModel.RefreshAsyncFunc ??= RefreshAsync);
         private IAsyncRelayCommand? refresh;
         /// <summary>串行同步设备集合；等待前后检查退出状态，避免多个刷新创建同一设备或在关闭后启动设备。</summary>
-        public async Task RefreshAsync()
+        public Task RefreshAsync() => OnDispatcherAsync(RefreshCoreAsync);
+
+        /// <summary>设备集合和托盘均归属界面线程，后台调用必须先切回调度器再读写集合。</summary>
+        private async Task RefreshCoreAsync()
         {
             if (Volatile.Read(ref _stopping) != 0) return;
             await _refreshGate.WaitAsync();
@@ -578,7 +581,8 @@ namespace Snet.Iot.Daq.viewModel
                 return;
 
             // 刷新门已保证当前界面独占同步流程。按配置标识复用模型，避免重复查找和创建同一设备。
-            var deviceMap = new Dictionary<string, ConsoleDeviceModel>(uiDevices.Count, StringComparer.Ordinal);
+            var deviceMap = new System.Collections.Concurrent.ConcurrentDictionary<string, ConsoleDeviceModel>(StringComparer.Ordinal);
+            var changes = new HashSet<ConsoleDeviceModel>();
             foreach (var device in uiDevices)
                 if (device.DataContext is ConsoleDeviceModel model)
                     deviceMap.TryAdd(model.ToString(), model);
@@ -607,7 +611,9 @@ namespace Snet.Iot.Daq.viewModel
 
                 if (deviceMap.TryGetValue(guid, out var existing))
                 {
+                    var previous = existing.CurrentGraph;
                     await existing.SettingsAsync(item, Report, Write, duplicatePaths, version);
+                    if (previous != existing.CurrentGraph) changes.Add(existing);
                     continue;
                 }
 
@@ -619,7 +625,7 @@ namespace Snet.Iot.Daq.viewModel
                 {
                     await model.SettingsAsync(item, Report, Write, duplicatePaths, version);
                     uiDevices.Add(device);
-                    deviceMap.Add(guid, model);
+                    deviceMap.TryAdd(guid, model);
                 }
                 catch
                 {
@@ -642,10 +648,15 @@ namespace Snet.Iot.Daq.viewModel
                 uiDevices.RemoveAt(index);
             }
 
-            GlobalConfigModel.TrayDevices.Clear();
-            foreach (var device in uiDevices)
-                if (device.DataContext is ConsoleDeviceModel model)
-                    GlobalConfigModel.TrayDevices.Add(model);
+            // 复用同一批模型并按卡片顺序发布。无变化的刷新不重建来源；就地改名或修改转发关系也需通知托盘。
+            var tray = GlobalConfigModel.TrayDevices;
+            for (int i = 0; i < uiDevices.Count; i++)
+            {
+                var model = (ConsoleDeviceModel)uiDevices[i].DataContext;
+                if (i == tray.Count) tray.Add(model);
+                else if (tray[i] != model || changes.Contains(model)) tray[i] = model;
+            }
+            while (tray.Count > uiDevices.Count) tray.RemoveAt(tray.Count - 1);
         }
 
 

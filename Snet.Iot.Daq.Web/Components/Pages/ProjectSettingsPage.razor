@@ -12,6 +12,8 @@
 @using System.Collections.ObjectModel
 @attribute [Authorize(Policy = AuthService.AdminPolicy)]
 @inject AppStateService AppState
+@inject ProjectTreeState<IProjectTreeViewModel> Projects
+@inject ProjectTreeState<IProjectDetailsTreeViewModel> Details
 @inject ToastService ToastSvc
 @inject IJSRuntime JS
 
@@ -20,7 +22,7 @@
         <h1 class="card-title"><i class="bi bi-diagram-3 me-2"></i>@T("项目设置")</h1>
         <div class="toolbar">
             <InputFile OnChange="@OnImportProjectAsync" accept=".json" multiple="false" class="upload-input-hidden" />
-            <button class="btn btn-sm" @onclick="TriggerProjectImport"><i class="bi bi-file-earmark-arrow-down"></i>@T("导入")</button>
+            <button class="btn btn-sm" @onclick="TriggerProjectImport" disabled="@_importing"><i class="bi bi-file-earmark-arrow-down"></i>@T("导入")</button>
             <button class="btn btn-sm" @onclick="ExportProjectAsync"><i class="bi bi-file-earmark-arrow-up"></i>@T("导出")</button>
             <button class="btn btn-primary btn-sm" @onclick="AddTopProjectAsync"><i class="bi bi-plus-lg"></i>@T("添加顶级项")</button>
         </div>
@@ -210,7 +212,7 @@
             @if (_mqCandidates.Count > 0)
             {
                 <button class="btn" @onclick="() => _showMqDialog = false"><i class="bi bi-x-lg"></i>@T("取消")</button>
-                <button class="btn btn-primary" @onclick="@(_bulkMq ? ConfirmAddAllMqAsync : ConfirmAddMqAsync)"><i class="bi bi-check-lg"></i>@T("保存")</button>
+                <button class="btn btn-primary" @onclick="ConfirmAddMqAsync"><i class="bi bi-check-lg"></i>@T("保存")</button>
             }
         </Footer>
     </ModalDialog>
@@ -230,6 +232,12 @@
             <button class="btn btn-primary" @onclick="ConfirmRenameAsync"><i class="bi bi-check-lg"></i>@T("保存")</button>
         </Footer>
     </ModalDialog>
+}
+
+@if (_pendingImport is not null)
+{
+    <ConfirmDialog Title="@T("温馨提示")" Message="@T("确定覆盖当前项目列表吗？")" ConfirmText="@T("导入")" CancelText="@T("取消")"
+                   ConfirmIcon="bi-file-earmark-arrow-down" OnCancel="CancelImport" OnConfirm="ConfirmImportAsync" />
 }
 
 @if (_confirmRemoveNode)
@@ -301,70 +309,8 @@
     </ModalDialog>
 }
 
-@if (_autoPackTarget is not null)
-{
-    <ModalDialog Title="@T("组包设置")" TitleIcon="bi-boxes" OnClose="CloseAutoPack">
-        <ChildContent>
-            <div class="form-field">
-                <label>@T("单次批量读取的最大字节数")</label>
-                <input type="number" @bind="_autoPackMaxByteLength" />
-            </div>
-            <div class="form-field">
-                <label>@T("数据字节序格式")</label>
-                <select @bind="_autoPackFormat">
-                    @foreach (var fmt in Enum.GetNames(typeof(DataFormat)))
-                    {
-                        <option value="@fmt">@fmt</option>
-                    }
-                </select>
-            </div>
-            <div class="form-field">
-                <label>@T("String解包是否按字反转字节")</label>
-                <input type="checkbox" @bind="_isStringReverseByteWord" />
-            </div>
-        </ChildContent>
-        <Footer>
-            @if (_autoPackTarget.AutoPack is not null)
-            {
-            <button class="btn btn-danger" @onclick="RemoveAutoPackAsync"><i class="bi bi-trash"></i>@T("移除组包")</button>
-            }
-            <span class="spacer"></span>
-            <button class="btn" @onclick="CloseAutoPack"><i class="bi bi-x-lg"></i>@T("取消")</button>
-            <button class="btn btn-primary" @onclick="SaveAutoPackAsync"><i class="bi bi-check-lg"></i>@T("保存")</button>
-        </Footer>
-    </ModalDialog>
-}
-
-@if (_webApiTarget is not null)
-{
-    <ModalDialog Title="@T("WebApi 设置")" TitleIcon="bi-globe" OnClose="CloseWebApi">
-        <ChildContent>
-            <div class="form-field">
-                <label>@T("Ip 地址")</label>
-                <input @bind="_webApiIp" />
-            </div>
-            <div class="form-field">
-                <label>@T("端口")</label>
-                <input type="number" @bind="_webApiPort" />
-            </div>
-            <div class="form-field">
-                <label>@T("跨域")</label>
-                <input type="checkbox" @bind="_webApiCrossDomain" />
-            </div>
-        </ChildContent>
-        <Footer>
-            @if (_webApiTarget.WebApi is not null)
-            {
-            <button class="btn btn-danger" @onclick="RemoveWebApiAsync"><i class="bi bi-trash"></i>@T("移除 WebApi")</button>
-            }
-            <span class="spacer"></span>
-            <button class="btn" @onclick="CloseWebApi"><i class="bi bi-x-lg"></i>@T("取消")</button>
-            <button class="btn btn-primary" @onclick="SaveWebApiAsync"><i class="bi bi-check-lg"></i>@T("保存")</button>
-        </Footer>
-    </ModalDialog>
-}
-
-    <Toast />
+<PluginOptions @ref="_options" />
+<Toast />
 @code {
     private bool _showAddDialog;
     private bool _showDeviceDialog;
@@ -372,9 +318,15 @@
     private bool _showMqDialog;
     private bool _showRenameDialog;
     private bool _confirmRemoveNode;
+    // 候选树属于当前页面，读取和提交期间禁止重复选择。取消时直接丢弃，不修改全局项目。
+    private ObservableCollection<IProjectTreeViewModel>? _pendingImport;
+    private long _importRevision;
+    private bool _importing;
     private bool _confirmRemoveDetail;
     private string _newProjectName = "";
     private string _renameName = "";
+    /// <summary>打开重命名时的原始名称，防止过期弹窗覆盖其他会话刚提交的名称。</summary>
+    private string _originalName = "";
     private IProjectTreeViewModel? _targetParent;
     private IProjectTreeViewModel? _renameTarget;
     private IProjectTreeViewModel? _removeTarget;
@@ -445,12 +397,14 @@
         MenuCoordinator.Register(CloseMenu);
         base.OnInitialized();
 
-        // 项目树的选中状态会随配置恢复；页面首次进入时同步右侧详情，无需再次点击设备。
-        IProjectTreeViewModel? selectedNode;
+        // 导航回来时恢复当前电路的选择；首次进入或原节点已删除时才读取配置中的初始选中项。
         lock (AppState.ProjectTreeLock)
-            selectedNode = ProjectHandlerCore.GetFirstSelectItem(AppState.ProjectDict);
-        if (selectedNode?.NodeType == ProjectNodeType.Device)
-            ShowDeviceDetails(selectedNode);
+        {
+            var selected = Projects.Selected;
+            if (selected is null || !AppState.IsAttached(selected))
+                Projects.Selected = selected = ProjectHandlerCore.GetFirstSelectItem(AppState.ProjectDict);
+            if (selected?.NodeType == ProjectNodeType.Device) ShowDeviceDetails(selected);
+        }
     }
 
     /// <summary>全局互斥回调：其他菜单打开前先收起本页菜单</summary>
@@ -466,6 +420,7 @@
     /// <summary>感知更新：地址/插件信息变更后刷新树与详情区显示</summary>
     private void OnEntityChanged(AppStateService.ChangeKind kind) => InvokeAsync(() =>
     {
+        if (kind is AppStateService.ChangeKind.Catalog or AppStateService.ChangeKind.PluginStatus) return;
         lock (AppState.ProjectTreeLock)
         {
             if (_selectedDevice?.DaqDetails is { } previous)
@@ -475,15 +430,12 @@
             // 项目结构被其他电路修改后，编辑命令可能仍指向已移除的节点。
             if (kind is AppStateService.ChangeKind.Project or AppStateService.ChangeKind.Reload)
             {
-                bool Detached(IProjectTreeViewModel? node)
+                bool Detached(IProjectTreeViewModel? node) => node is not null && !AppState.IsAttached(node);
+                if (Detached(Projects.Selected)) Projects.Selected = _selectedDevice;
+                if (kind == AppStateService.ChangeKind.Reload)
                 {
-                    if (node is null) return false;
-                    while (node.Parent is { } parent)
-                    {
-                        if (!parent.Children.Contains(node)) return true;
-                        node = parent;
-                    }
-                    return !AppState.ProjectDict.Contains(node);
+                    Projects.Selected ??= ProjectHandlerCore.GetFirstSelectItem(AppState.ProjectDict);
+                    if (Projects.Selected?.NodeType == ProjectNodeType.Device) ShowDeviceDetails(Projects.Selected);
                 }
                 if (Detached(_targetParent)) _showAddDialog = _showDeviceDialog = false;
                 if (Detached(_renameTarget)) _showRenameDialog = false;
@@ -492,7 +444,6 @@
                 {
                     _showAddressPicker = _showMqDialog = _confirmRemoveDetail = _confirmRemoveAll = false;
                     _writeTarget = _mqTarget = _detailRemoveTarget = null;
-                    _autoPackTarget = _webApiTarget = null;
                 }
                 else
                 {
@@ -501,9 +452,22 @@
                 }
             }
             if (_showAddressPicker && kind is (AppStateService.ChangeKind.Address or AppStateService.ChangeKind.Reload))
+            {
                 _addressCandidates = AppState.AddressDict.Values.OrderBy(a => a.AnotherName).ToList();
-            if (_showDeviceDialog) _deviceCandidates = PluginCandidates(PluginType.Daq);
-            if (_showMqDialog) _mqCandidates = PluginCandidates(PluginType.Mq);
+                _pickedAddresses.RemoveWhere(id => !AppState.AddressDict.ContainsKey(id));
+            }
+            if (_showDeviceDialog)
+            {
+                _deviceCandidates = PluginCandidates(PluginType.Daq);
+                if (!_deviceCandidates.Any(c => c.Guid == _selectedDeviceConfig))
+                    _selectedDeviceConfig = _deviceCandidates.FirstOrDefault()?.Guid ?? "";
+            }
+            if (_showMqDialog)
+            {
+                _mqCandidates = PluginCandidates(PluginType.Mq);
+                if (!_mqCandidates.Any(c => c.Guid == _selectedMq))
+                    _selectedMq = _mqCandidates.FirstOrDefault()?.Guid ?? "";
+            }
         }
         StateHasChanged();
     });
@@ -512,14 +476,12 @@
     private List<PluginConfigModel> PluginCandidates(PluginType type) =>
         AppState.PluginDict.Values.Where(p => p.Type == type).OrderBy(p => p.Name).ToList();
 
-    private async Task<bool> SaveProjectsCheckedAsync()
+    /// <summary>在全局配置写门内重新检查目标并执行项目命令；失败时由状态服务撤销对应操作。</summary>
+    private async Task<bool> SaveProjectsCheckedAsync(Func<Action?> edit, string? rejected = null)
     {
-        if (await AppState.SaveProjectsAsync()) return true;
-        ToastSvc.Error(T("项目配置写入失败，请检查磁盘和文件占用情况"));
-        // 内存修改未落盘时立即恢复磁盘快照，避免界面显示一个重启后会丢失的状态。
-        await AppState.LoadAllAsync();
-        AppState.NotifyProjectsChanged(reloaded: true);
-        _selectedDevice = null;
+        var error = await AppState.EditProjectsAsync(edit);
+        if (error is null) return true;
+        ToastSvc.Error(T(rejected is not null && error == "配置已被修改，请重新打开编辑窗口" ? rejected : error));
         return false;
     }
 
@@ -542,8 +504,8 @@
         }
         else if (node.NodeType == ProjectNodeType.Device)
         {
-            <button class="btn btn-sm" @onclick="() => OpenAutoPack(node)"><i class="bi bi-boxes"></i>@T("组包")</button>
-            <button class="btn btn-sm" @onclick="() => OpenWebApi(node)"><i class="bi bi-globe"></i>WebApi</button>
+            <button class="btn btn-sm" @onclick="() => _options.Open(node.DaqDetails, true)"><i class="bi bi-boxes"></i>@T("组包")</button>
+            <button class="btn btn-sm" @onclick="() => _options.Open(node.DaqDetails, false)"><i class="bi bi-globe"></i>WebApi</button>
             <button class="btn btn-sm btn-danger" @onclick="() => ConfirmRemoveNode(node)"><i class="bi bi-trash"></i>@T("删除")</button>
         }
     </span>;
@@ -563,37 +525,34 @@
         }
     </span>;
 
+    /// <summary>选择项目只影响当前电路，打开设备时同步右侧详情。</summary>
     private void OnNodeClick(IProjectTreeViewModel node)
     {
         lock (AppState.ProjectTreeLock)
-            AppState.ProjectDict.EnsureSingleSelection(node);
-        if (node.NodeType == ProjectNodeType.Device)
         {
-            ShowDeviceDetails(node);
-        }
-        else
-        {
-            _selectedDevice = null;
+            if (!AppState.IsAttached(node)) return;
+            Projects.Selected = node;
+            if (node.NodeType == ProjectNodeType.Device) ShowDeviceDetails(node);
+            else _selectedDevice = null;
         }
     }
 
+    /// <summary>调用方持有项目锁。复用当前电路的详情选中项，新设备按配置恢复默认项。</summary>
     private void ShowDeviceDetails(IProjectTreeViewModel node)
     {
         _selectedDevice = node;
+        Projects.Selected = node;
+        for (var parent = node.Parent; parent is not null; parent = parent.Parent) Projects.SetExpanded(parent, true);
         _detailPage = 1;
-        node.Details ??= new ObservableCollection<IProjectDetailsTreeViewModel>();
-        node.Details.InitChildrenParent();
-
-        // 保留第一个已选详情节点，同时清除旧版本可能遗留的其他选中状态。
-        var selectedDetail = ProjectHandlerCore.GetFirstSelectItem(node.Details);
-        node.Details.EnsureSingleSelection(selectedDetail);
+        if (Details.Selected is not { } selected || !node.Details.Contains(selected.Parent ?? selected))
+            Details.Selected = ProjectHandlerCore.GetFirstSelectItem(node.Details);
     }
 
+    /// <summary>详情单选使用节点引用区分多个地址下同一转发插件，不遍历全量点表。</summary>
     private void OnDetailNodeClick(IProjectDetailsTreeViewModel node)
     {
-        // 对齐 WPF ProjectDetailsModel.TreeView_SelectedItemChanged：只更新选中态，不弹提示
-        _selectedDevice?.Details?.EnsureSingleSelection(node);
-        node.ExpandParents();
+        Details.Selected = node;
+        for (var parent = node.Parent; parent is not null; parent = parent.Parent) Details.SetExpanded(parent, true);
     }
 
     private void CloseAddDialog()
@@ -636,60 +595,67 @@
         catch (JSDisconnectedException) { }
     }
 
-    /// <summary>导入项目树（对齐 WPF ImportProjectAsync：解析 → 初始化父子/回灌 → 清空重填 → 立即保存）</summary>
+    /// <summary>先完整解析文件，有现存项目时等待用户确认。读取过程中保留选择文件时的版本。</summary>
     private async Task OnImportProjectAsync(InputFileChangeEventArgs e)
     {
+        if (_importing || _pendingImport is not null) return;
+        _importing = true;
+        _importRevision = AppState.ProjectRevision;
         try
         {
             var file = e.File;
-            const long maxProjectFileSize = 10 * 1024 * 1024;
-            if (file is null || file.Size > maxProjectFileSize)
+            if (file.Size > ProjectHandlerCore.MaxImportSize)
             {
                 ToastSvc.Error(T("文件过大或不合法"));
                 return;
             }
-            string json;
-            using (var reader = new StreamReader(file.OpenReadStream(maxProjectFileSize)))
-                json = await reader.ReadToEndAsync();
 
-            var projects = json.ToJsonEntity<ObservableCollection<IProjectTreeViewModel>>();
-            if (projects is null || projects.Count == 0)
+            using var reader = new StreamReader(file.OpenReadStream(ProjectHandlerCore.MaxImportSize));
+            _pendingImport = ProjectHandlerCore.ParseImport(await reader.ReadToEndAsync());
+        }
+        catch (InvalidDataException)
+        {
+            ToastSvc.Error(T("导入失败：未识别到项目数据"));
+            return;
+        }
+        catch (Exception ex)
+        {
+            ToastSvc.Error(T("导入失败") + ": " + ex.Message);
+            return;
+        }
+        finally { _importing = false; }
+
+        lock (AppState.ProjectTreeLock)
+        {
+            if (AppState.ProjectDict.Count > 0) return;
+        }
+        await ConfirmImportAsync();
+    }
+
+    /// <summary>取消覆盖并释放候选树。</summary>
+    private void CancelImport() => _pendingImport = null;
+
+    /// <summary>仅提交当前确认的候选树，其他会话在此期间提交过的项目不能被旧确认覆盖。</summary>
+    private async Task ConfirmImportAsync()
+    {
+        if (_importing || _pendingImport is not { } projects) return;
+        _pendingImport = null;
+        _importing = true;
+        try
+        {
+            if (!await AppState.TryImportProjectsAsync(projects, _importRevision))
             {
-                ToastSvc.Error(T("导入失败：未识别到项目数据"));
+                ToastSvc.Error(T(_importRevision != AppState.ProjectRevision
+                    ? "配置已被修改，请重新打开编辑窗口" : "项目配置写入失败，请检查磁盘和文件占用情况"));
                 return;
             }
-            // 持久化门先于结构锁；原树在新文件写入失败时仍保持有效。
-            await AppState.ConfigSaveGate.WaitAsync();
-            try
-            {
-                string projectJson;
-                lock (AppState.ProjectTreeLock)
-                {
-                    AppState.PrepareImportedProjects(projects);
-                    projectJson = projects.ToJson(true);
-                }
-                if (!await ProjectHandlerCore.WriteToFileWithRetryAsync(WebPaths.ProjectConfigPath, projectJson))
-                {
-                    ToastSvc.Error(T("项目配置写入失败，请检查磁盘和文件占用情况"));
-                    return;
-                }
-                lock (AppState.ProjectTreeLock)
-                {
-                    AppState.ProjectDict.Clear();
-                    foreach (var node in projects) AppState.ProjectDict.Add(node);
-                }
-                _selectedDevice = null;
-                var selected = ProjectHandlerCore.GetFirstSelectItem(projects);
-                if (selected?.NodeType == ProjectNodeType.Device) ShowDeviceDetails(selected);
-            }
-            finally { AppState.ConfigSaveGate.Release(); }
-            AppState.NotifyProjectsChanged(reloaded: true);
             ToastSvc.Success(string.Format(T("导入成功：{0} 个项目"), projects.Count));
         }
         catch (Exception ex)
         {
             ToastSvc.Error(T("导入失败") + ": " + ex.Message);
         }
+        finally { _importing = false; }
     }
 
     private void AddChildAsync(IProjectTreeViewModel parent)
@@ -707,19 +673,16 @@
             return;
         }
         var node = new ProjectTreeViewModelCore { Name = _newProjectName.Trim(), NodeType = ProjectNodeType.Describe };
-        lock (AppState.ProjectTreeLock)
+        var parent = _targetParent;
+        if (!await SaveProjectsCheckedAsync(() =>
         {
-            if (_targetParent is not null)
-            {
-                node.Parent = _targetParent;
-                _targetParent.Children.Add(node);
-            }
-            else
-            {
-                AppState.ProjectDict.Add(node);
-            }
-        }
-        if (!await SaveProjectsCheckedAsync()) return;
+            if (parent is not null && !AppState.IsAttached(parent)) return null;
+            var collection = parent?.Children ?? AppState.ProjectDict;
+            node.Parent = parent;
+            collection.Add(node);
+            return () => collection.Remove(node);
+        })) return;
+        if (parent is not null) Projects.SetExpanded(parent, true);
         ToastSvc.Success(T("添加成功"));
         CloseAddDialog();
     }
@@ -727,7 +690,7 @@
     private void RenameNodeAsync(IProjectTreeViewModel node)
     {
         _renameTarget = node;
-        _renameName = node.Name;
+        _renameName = _originalName = node.Name;
         _showRenameDialog = true;
     }
 
@@ -739,9 +702,15 @@
             ToastSvc.Warning(T("名称不能为空"));
             return;
         }
-        lock (AppState.ProjectTreeLock)
-            _renameTarget.Name = _renameName.Trim();
-        if (!await SaveProjectsCheckedAsync()) return;
+        var target = _renameTarget;
+        string previous = _originalName;
+        string next = _renameName.Trim();
+        if (!await SaveProjectsCheckedAsync(() =>
+        {
+            if (!AppState.IsAttached(target) || target.Name != previous) return null;
+            target.Name = next;
+            return () => target.Name = previous;
+        })) return;
         ToastSvc.Success(T("重命名成功"));
         _showRenameDialog = false;
         _renameTarget = null;
@@ -769,19 +738,14 @@
             IsExpanded = true,
             Parent = _targetParent
         };
-        bool added;
-        lock (AppState.ProjectTreeLock)
+        var parent = _targetParent;
+        if (!await SaveProjectsCheckedAsync(() =>
         {
-            added = AppState.ProjectDict.QueryDeviceUnique(node);
-            if (added)
-                _targetParent.Children.Add(node);
-        }
-        if (!added)
-        {
-            ToastSvc.Error(T("该设备已添加到项目中"));
-            return;
-        }
-        if (!await SaveProjectsCheckedAsync()) return;
+            if (!AppState.IsAttached(parent) || !AppState.PluginDict.TryGetValue(config.Guid, out var current)
+                || !ReferenceEquals(current, config) || !AppState.ProjectDict.QueryDeviceUnique(node)) return null;
+            parent.Children.Add(node);
+            return () => parent.Children.Remove(node);
+        }, "该设备已添加到项目中")) return;
         _showDeviceDialog = false;
         _targetParent = null;
         OnNodeClick(node);
@@ -803,9 +767,9 @@
             foreach (var n in _selectedDevice.Details) SetExpandedRecursive(n, true);
     }
 
-    private static void SetExpandedRecursive(IProjectDetailsTreeViewModel node, bool expanded)
+    private void SetExpandedRecursive(IProjectDetailsTreeViewModel node, bool expanded)
     {
-        node.IsExpanded = expanded;
+        Details.SetExpanded(node, expanded);
         foreach (var c in node.Children) SetExpandedRecursive(c, expanded);
     }
 
@@ -847,34 +811,29 @@
     private async Task ConfirmAddAddressesAsync()
     {
         if (_selectedDevice is null) return;
-        int added;
-        lock (AppState.ProjectTreeLock)
+        var device = _selectedDevice;
+        var picked = _pickedAddresses.ToArray();
+        int added = 0;
+        if (!await SaveProjectsCheckedAsync(() =>
         {
-            _selectedDevice.Details ??= new ObservableCollection<IProjectDetailsTreeViewModel>();
-            var existingAddresses = new HashSet<string>(_selectedDevice.Details
-                .Where(d => d.AddressDetails is not null).Select(d => d.AddressDetails!.Address));
-            var existingNames = new HashSet<string>(_selectedDevice.Details
-                .Where(d => d.AddressDetails is not null).Select(d => d.AddressDetails!.AnotherName));
-            added = 0;
-            foreach (var id in _pickedAddresses)
+            if (!AppState.IsAttached(device)) return null;
+            var existingAddresses = device.Details.Select(d => d.AddressDetails.Address).ToHashSet();
+            var existingNames = device.Details.Select(d => d.AddressDetails.AnotherName).ToHashSet();
+            foreach (var id in picked)
             {
-                if (!AppState.AddressDict.TryGetValue(id, out var a) || existingAddresses.Contains(a.Address) || existingNames.Contains(a.AnotherName))
-                    continue;
-                _selectedDevice.Details.Add(new ProjectDetailsTreeViewModelCore(a));
-                existingAddresses.Add(a.Address);
-                existingNames.Add(a.AnotherName);
+                if (!AppState.AddressDict.TryGetValue(id, out var address)
+                    || existingAddresses.Contains(address.Address) || existingNames.Contains(address.AnotherName)) continue;
+                device.Details.Add(new ProjectDetailsTreeViewModelCore(address));
+                existingAddresses.Add(address.Address);
+                existingNames.Add(address.AnotherName);
                 added++;
             }
-            if (added > 0)
-                _selectedDevice.UpdateSpecialData();
-        }
-        if (added == 0)
-        {
-            ToastSvc.Warning(T("没有可添加的地址（已全部绑定或重复）"));
-            return;
-        }
-        // 更新设备树节点 SpecialData（[ 插件 ] ( 地址数 )）：添加地址路径此前漏调用，左侧树数量不刷新
-        if (!await SaveProjectsCheckedAsync()) return;
+            if (added == 0) return null;
+            return () =>
+            {
+                for (int i = 0; i < added; i++) device.Details.RemoveAt(device.Details.Count - 1);
+            };
+        }, "没有可添加的地址（已全部绑定或重复）")) return;
         ToastSvc.Success(string.Format(T("已添加 {0} 个采集地址"), added));
         _showAddressPicker = false;
     }
@@ -899,56 +858,34 @@
         _showMqDialog = true;
     }
 
-    private async Task ConfirmAddAllMqAsync()
-    {
-        AppState.PluginDict.TryGetValue(_selectedMq, out var config);
-        if (config is null || _selectedDevice?.Details is null) return;
-        int added;
-        lock (AppState.ProjectTreeLock)
-        {
-            added = 0;
-            foreach (var addr in _selectedDevice.Details)
-            {
-                if (addr.Children.Any(c => c.MqDetails is not null && c.MqDetails.SN == config.SN))
-                    continue;
-                addr.Children.Add(new ProjectDetailsTreeViewModelCore(config));
-                addr.UpdateSpecialData();
-                added++;
-            }
-        }
-        if (added == 0)
-        {
-            ToastSvc.Warning(T("所有地址已添加该传输设备"));
-            return;
-        }
-        if (!await SaveProjectsCheckedAsync()) return;
-        ToastSvc.Success(string.Format(T("已为 {0} 个地址添加传输设备"), added));
-        _showMqDialog = false;
-        _bulkMq = false;
-    }
-
+    /// <summary>单个地址和批量绑定共用一条提交路径。建立父链使新传输可立即选中、删除，无需重开设备。</summary>
     private async Task ConfirmAddMqAsync()
     {
-        AppState.PluginDict.TryGetValue(_selectedMq, out var config);
-        if (config is null || _mqTarget is null) return;
-        bool alreadyAdded;
-        lock (AppState.ProjectTreeLock)
+        if (_selectedDevice is not { } device || !AppState.PluginDict.TryGetValue(_selectedMq, out var config)) return;
+        var target = _mqTarget;
+        bool bulk = _bulkMq;
+        var changed = new List<IProjectDetailsTreeViewModel>();
+        if (!await SaveProjectsCheckedAsync(() =>
         {
-            alreadyAdded = _mqTarget.Children.Any(c => c.MqDetails is not null && c.MqDetails.SN == config.SN);
-            if (!alreadyAdded)
+            if (!AppState.IsAttached(device) || !AppState.PluginDict.TryGetValue(config.Guid, out var current)
+                || !ReferenceEquals(config, current) || (!bulk && (target is null || !device.Details.Contains(target)))) return null;
+            IEnumerable<IProjectDetailsTreeViewModel> addresses = bulk ? device.Details : [target!];
+            foreach (var address in addresses)
             {
-                _mqTarget.Children.Add(new ProjectDetailsTreeViewModelCore(config));
-                _mqTarget.UpdateSpecialData();
+                if (address.Children.Any(child => child.MqDetails?.Guid == config.Guid)) continue;
+                address.Children.Add(new ProjectDetailsTreeViewModelCore(config) { Parent = address });
+                changed.Add(address);
             }
-        }
-        if (alreadyAdded)
-        {
-            ToastSvc.Error(T("该传输设备已添加到此地址"));
-            return;
-        }
-        if (!await SaveProjectsCheckedAsync()) return;
-        ToastSvc.Success(T("传输设备添加成功"));
+            if (changed.Count == 0) return null;
+            return () =>
+            {
+                foreach (var address in changed) address.Children.RemoveAt(address.Children.Count - 1);
+            };
+        }, bulk ? "所有地址已添加该传输设备" : "该传输设备已添加到此地址")) return;
+        if (target is not null) Details.SetExpanded(target, true);
+        ToastSvc.Success(bulk ? string.Format(T("已为 {0} 个地址添加传输设备"), changed.Count) : T("传输设备添加成功"));
         _showMqDialog = false;
+        _bulkMq = false;
         _mqTarget = null;
     }
 
@@ -969,112 +906,22 @@
 
     private void CloseTestResult() => _testResult = null;
 
-    // ================= 组包 / WebApi 设置（对齐 WPF SettingsAutoPack/UpdateAutoPack/RemoveAutoPack + SettingsWebApi 系列，支持感知更新） =================
-    private PluginConfigModel? _autoPackTarget;
-    private int _autoPackMaxByteLength = 200;
-    private string _autoPackFormat = "ABCD";
-    private bool _isStringReverseByteWord;
-
-    /// <summary>打开组包设置（已存在 → 修改，不存在 → 新建；弹窗内可移除）</summary>
-    private void OpenAutoPack(IProjectTreeViewModel node)
-    {
-        if (node.DaqDetails is not { } config) return;
-        _autoPackTarget = config;
-        _autoPackMaxByteLength = config.AutoPack?.MaxByteLength ?? 200;
-        _autoPackFormat = (config.AutoPack?.Format ?? DataFormat.ABCD).ToString();
-        _isStringReverseByteWord = config.AutoPack?.IsStringReverseByteWord ?? false;
-    }
-
-    private void CloseAutoPack() => _autoPackTarget = null;
-
-    private async Task SaveAutoPackAsync()
-    {
-        var item = _autoPackTarget;
-        if (item is null) return;
-        _autoPackTarget = null;
-        if (!Enum.TryParse<DataFormat>(_autoPackFormat, out var format))
-        {
-            ToastSvc.Error(T("数据字节序格式不合法"));
-            return;
-        }
-        if (!await AppState.SavePluginOptionsAsync(item, config => config.AutoPack = new AddressAutoPackModel { MaxByteLength = _autoPackMaxByteLength, Format = format, IsStringReverseByteWord = _isStringReverseByteWord }))
-        {
-            ToastSvc.Error(T("插件配置写入失败"));
-            return;
-        }
-        ToastSvc.Success(T("组包设置已保存"));
-    }
-
-    private async Task RemoveAutoPackAsync()
-    {
-        var item = _autoPackTarget;
-        if (item is null) return;
-        _autoPackTarget = null;
-        if (!await AppState.SavePluginOptionsAsync(item, config => config.AutoPack = null))
-        {
-            ToastSvc.Error(T("插件配置写入失败"));
-            return;
-        }
-        ToastSvc.Success(T("组包已移除"));
-    }
-
-    private PluginConfigModel? _webApiTarget;
-    private string _webApiIp = "";
-    private int _webApiPort = 80;
-    private bool _webApiCrossDomain;
-
-    /// <summary>打开 WebApi 设置（已存在 → 修改，不存在 → 新建；弹窗内可移除）</summary>
-    private void OpenWebApi(IProjectTreeViewModel node)
-    {
-        if (node.DaqDetails is not { } config) return;
-        _webApiTarget = config;
-        _webApiIp = config.WebApi?.IpAddress ?? "";
-        _webApiPort = config.WebApi?.Port ?? 80;
-        _webApiCrossDomain = config.WebApi?.CrossDomain ?? false;
-    }
-
-    private void CloseWebApi() => _webApiTarget = null;
-
-    private async Task SaveWebApiAsync()
-    {
-        var item = _webApiTarget;
-        if (item is null) return;
-        _webApiTarget = null;
-        if (string.IsNullOrWhiteSpace(_webApiIp))
-        {
-            ToastSvc.Warning(T("Ip 地址不能为空"));
-            return;
-        }
-        if (!await AppState.SavePluginOptionsAsync(item, config => config.WebApi = new WAModel(_webApiIp, _webApiPort, _webApiCrossDomain)))
-        {
-            ToastSvc.Error(T("插件配置写入失败"));
-            return;
-        }
-        ToastSvc.Success(T("WebApi 设置已保存"));
-    }
-
-    private async Task RemoveWebApiAsync()
-    {
-        var item = _webApiTarget;
-        if (item is null) return;
-        _webApiTarget = null;
-        if (!await AppState.SavePluginOptionsAsync(item, config => config.WebApi = null))
-        {
-            ToastSvc.Error(T("插件配置写入失败"));
-            return;
-        }
-        ToastSvc.Success(T("WebApi 已移除"));
-    }
-
+    /// <summary>与插件设置共享编辑逻辑，项目重载后由保存门拒绝陈旧实例。</summary>
+    private PluginOptions _options = null!;
 
     // ================= 写入 / 移除所有（对齐 WPF ProjectDetailsModel.WriteAsync / RemoveAllAsync） =================
     private IProjectDetailsTreeViewModel? _writeTarget;
+    /// <summary>打开写入弹窗时冻结地址和采集参数的版本，修改后的点位必须重新确认。</summary>
+    private IAddressModel? _writeAddress;
+    private string? _writeParameter;
     private string _writeValue = "";
     private bool _confirmRemoveAll;
 
     private void OpenWriteDialog(IProjectDetailsTreeViewModel node)
     {
         _writeTarget = node;
+        _writeAddress = node.AddressDetails;
+        _writeParameter = _selectedDevice?.DaqDetails?.Param;
         _writeValue = "";
     }
 
@@ -1090,6 +937,16 @@
             return;
         }
         var addr = node.AddressDetails;
+        lock (AppState.ProjectTreeLock)
+        {
+            if (_selectedDevice is null || !AppState.IsAttached(_selectedDevice) || !_selectedDevice.Details.Contains(node)
+                || !ReferenceEquals(addr, _writeAddress) || _writeParameter != daq.Param)
+            {
+                _writeTarget = null;
+                ToastSvc.Warning(T("配置已被修改，请重新打开编辑窗口"));
+                return;
+            }
+        }
         var write = new DaqPluginOperateModel.WriteModel
         {
             Address = addr.Address,
@@ -1115,10 +972,15 @@
     private async Task DoRemoveAllAsync()
     {
         _confirmRemoveAll = false;
-        if (_selectedDevice?.Details is null) return;
-        lock (AppState.ProjectTreeLock)
-            _selectedDevice.Details.Clear();
-        if (!await SaveProjectsCheckedAsync()) return;
+        if (_selectedDevice is not { } device) return;
+        if (!await SaveProjectsCheckedAsync(() =>
+        {
+            if (!AppState.IsAttached(device)) return null;
+            var original = device.Details;
+            device.Details = new();
+            return () => device.Details = original;
+        })) return;
+        Details.Selected = null;
         ToastSvc.Success(T("已移除全部地址与传输设备"));
     }
 
@@ -1145,25 +1007,6 @@
         }
         catch { }
         return s;
-    }
-
-    /// <summary>Parent 引用丢失时按引用递归查找并移除目标节点</summary>
-    private static bool RemoveNodeRecursive(ObservableCollection<IProjectTreeViewModel> roots, IProjectTreeViewModel target)
-    {
-        if (roots.Remove(target))
-            return true;
-        foreach (var node in roots)
-        {
-            if (node.Children.Contains(target))
-            {
-                node.Children.Remove(target);
-                node.UpdateSpecialData();
-                return true;
-            }
-            if (RemoveNodeRecursive(node.Children, target))
-                return true;
-        }
-        return false;
     }
 
     private static string? FormatResultData(object? data)
@@ -1198,15 +1041,14 @@
         _confirmRemoveNode = false;
         _removeTarget = null;
         if (target is null) return;
-        // 用 Core RemoveNode（内部处理 Parent 链）；Parent 引用丢失时递归兜底查找
-        lock (AppState.ProjectTreeLock)
+        if (!await SaveProjectsCheckedAsync(() =>
         {
-            if (!AppState.ProjectDict.RemoveNode(target))
-                RemoveNodeRecursive(AppState.ProjectDict, target);
-        }
-        if (_selectedDevice == target)
-            _selectedDevice = null;
-        if (!await SaveProjectsCheckedAsync()) return;
+            if (!AppState.IsAttached(target)) return null;
+            var collection = target.Parent?.Children ?? AppState.ProjectDict;
+            int index = collection.IndexOf(target);
+            collection.RemoveAt(index);
+            return () => collection.Insert(index, target);
+        })) return;
         ToastSvc.Success(T("删除成功"));
     }
 
@@ -1221,20 +1063,16 @@
         var target = _detailRemoveTarget;
         _confirmRemoveDetail = false;
         _detailRemoveTarget = null;
-        if (target is null) return;
-        if (_selectedDevice?.Details is null) return;
-        // 删除顶层地址时 Parent 为 null，仍需刷新设备节点的地址数量。
-        lock (AppState.ProjectTreeLock)
+        if (target is null || _selectedDevice is not { } device) return;
+        if (!await SaveProjectsCheckedAsync(() =>
         {
-            var removed = target.Parent is not null
-                ? target.Parent.Children.Remove(target)
-                : _selectedDevice.Details.Remove(target);
-            if (removed && target.Parent is not null)
-                target.Parent.UpdateSpecialData();
-            if (removed)
-                _selectedDevice.UpdateSpecialData();
-        }
-        if (!await SaveProjectsCheckedAsync()) return;
+            if (!AppState.IsAttached(device) || !device.Details.Contains(target.Parent ?? target)) return null;
+            var collection = target.Parent?.Children ?? device.Details;
+            int index = collection.IndexOf(target);
+            if (index < 0) return null;
+            collection.RemoveAt(index);
+            return () => collection.Insert(index, target);
+        })) return;
         ToastSvc.Success(T("删除成功"));
     }
 }

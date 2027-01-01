@@ -4,9 +4,9 @@ using Snet.Iot.Daq.Core.@interface;
 using Snet.Iot.Daq.Core.monitoring;
 using Snet.Model.data;
 using System.Collections.Concurrent;
+using System.Collections.Frozen;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using System.Text.Json;
 
 namespace Snet.Iot.Daq.Core.graph;
@@ -32,7 +32,9 @@ public sealed class CommunicationGraph
     private readonly (string Guid, string Name, string Plugin)[] _targets;
 
     // 地址表仅由本设备的单个消费循环更新。界面只读取计数，不与采集线程争用集合锁。
-    private readonly Dictionary<string, (long Samples, long Good, bool Valid, int Band)> _quality;
+    private readonly FrozenDictionary<string, int> _pointIndexes;
+    /// <summary>按固定索引存放采样质量，重启时只清空数据，避免重新构建点位索引。</summary>
+    private readonly (long Samples, long Good, bool Valid, int Band)[] _quality;
     // 本次运行每个点的累计成功率分档，未采集的点不计入任何档位。
     private readonly int[] _bands = new int[4];
     // 采集回调时间以 Unix 毫秒传输，宿主不预先格式化本地时区。
@@ -54,9 +56,10 @@ public sealed class CommunicationGraph
         _plugin = device.Name;
         _blocked = blocked;
         _configuredHz = ReadFrequency(device.Param);
-        _quality = new(addresses.Count, StringComparer.Ordinal);
-        foreach (var point in addresses.Keys)
-            if (!string.IsNullOrWhiteSpace(point.Address)) _quality.TryAdd(point.Address, default);
+        _pointIndexes = addresses.Keys.Select(static point => point.Address)
+            .Where(static name => !string.IsNullOrWhiteSpace(name)).Distinct(StringComparer.Ordinal).Index()
+            .ToFrozenDictionary(static pair => pair.Item, static pair => pair.Index, StringComparer.Ordinal);
+        _quality = new (long, long, bool, int)[_pointIndexes.Count];
 
         _targets = addresses.Values.SelectMany(list => list)
             .DistinctBy(target => target.Guid)
@@ -71,8 +74,17 @@ public sealed class CommunicationGraph
     private long _lastIncident;
     /// <summary>最近一次异常分类及发生时间，不保存插件原始消息，也不改变图谱的连续故障计数。</summary>
     private (string? Category, long Time) _lastError;
-    /// <summary>仅在观察转发时为处理器分配运行标记。弱键避免监控快照延长连接的生命周期。</summary>
+    /// <summary>运行标记跨设备重建保持唯一。按实例分配一次，避免使用含有业务标识的原始连接对象。</summary>
+    private static long _nextSession;
+
+    /// <summary>托盘按引用比较标记，图谱读取相同标记的序号。弱键避免快照延长转发处理器生命周期。</summary>
     private ConditionalWeakTable<MqHandler, object>? _sendSessions;
+
+    /// <summary>在单次快照的会话表中取得处理器对应的装箱序号，首次观察才分配。</summary>
+    /// <param name="sessions">重置时整体替换的当前运行标记表。</param>
+    /// <param name="handler">此设备独占的转发处理器。</param>
+    private static object SessionOf(ConditionalWeakTable<MqHandler, object> sessions, MqHandler handler)
+        => sessions.GetValue(handler, static _ => Interlocked.Increment(ref _nextSession));
 
     /// <summary>控制台显示当前最需要处理的状态，插件恢复后仍须检查已上报的逻辑点。</summary>
     public string CollectionStatus
@@ -98,7 +110,7 @@ public sealed class CommunicationGraph
     private TrayDeviceState CollectionState(int sampled, int valid, string? error)
     {
         if (error is not null) return error == "重连中" ? TrayDeviceState.Reconnecting : TrayDeviceState.Fault;
-        if (sampled == 0) return _quality.Count == 0 ? TrayDeviceState.Running : TrayDeviceState.NoData;
+        if (sampled == 0) return _quality.Length == 0 ? TrayDeviceState.Running : TrayDeviceState.NoData;
         if (valid == 0) return TrayDeviceState.Fault;
         return valid < sampled ? TrayDeviceState.Warning : TrayDeviceState.Running;
     }
@@ -137,7 +149,8 @@ public sealed class CommunicationGraph
         {
             if (info.Status)
             {
-                if (_pluginError != "重连中" || info.Message?.Contains("重连成功", StringComparison.Ordinal) == true)
+                if (_pluginError != "重连中" || info.Message?.Contains("重连成功", StringComparison.Ordinal) == true ||
+                    info.Message?.Contains("reconnected successfully", StringComparison.OrdinalIgnoreCase) == true)
                     _pluginError = null;
                 return;
             }
@@ -148,10 +161,19 @@ public sealed class CommunicationGraph
             }
             // 重连期间还可能收到读写异常。保持重连状态，直到驱动明确报告重连成功。
             if (_pluginError != "重连中")
-                _pluginError = info.Message?.Contains("重连中", StringComparison.Ordinal) == true ? "重连中" : "异常";
+                _pluginError = IsReconnecting(info.Message) ? "重连中" : "异常";
             _lastError = (_pluginError == "重连中" ? "重连中" : "采集异常", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         }
     }
+
+    /// <summary>识别 OPC UA 的重连阶段和 Snet.Core 通信驱动的连续重试事件，独立于界面当前语言。</summary>
+    /// <param name="message">驱动发出的事件内容，只读取分类，不保存原文。</param>
+    private static bool IsReconnecting(string? message) => message is not null &&
+        (message.Contains("重连中", StringComparison.Ordinal) ||
+         message.Contains("重连失败", StringComparison.Ordinal) ||
+         message.Contains("断线重连异常", StringComparison.Ordinal) ||
+         message.Contains("Failed to reconnect after disconnection", StringComparison.OrdinalIgnoreCase) ||
+         message.Contains("reconnected abnormally", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>记录原始点位的质量并返回是否可继续处理。组包成功的点位在解包后单独记账。</summary>
     /// <param name="address">订阅结果中的逻辑地址。</param>
@@ -185,10 +207,42 @@ public sealed class CommunicationGraph
         if (good && parameters is not null) return;
         if (parameters is List<BytesModel> batch)
         {
-            foreach (var point in batch) RecordPoint(point.Address, false);
+            foreach (var point in batch)
+                if (point?.Address is string name) RecordPoint(name, false);
             return;
         }
         RecordPoint(address, good);
+    }
+
+    /// <summary>
+    /// 按项目点表的归属记录一次解包结果。自动组包逐个核对逻辑点，手动解包只更新原地址，
+    /// 防止子项名称与项目中另一个地址相同时串写质量。解包器允许部分失败，正常子项仍可转发。
+    /// </summary>
+    /// <param name="source">原始订阅值。驱动组包携带模型列表，手动扩展参数使用 JSON 文本或路径。</param>
+    /// <param name="models">本次交给解包器的全部映射，缺少预期结果的点位计为失败。</param>
+    /// <param name="result">解包调用结果。原始值无法转换为字节时传空。</param>
+    /// <returns>解包器已有的结果字典，无结果时为空。调用方仅转发质量正常的条目。</returns>
+    public ConcurrentDictionary<string, AddressValue>? RecordUnpacked(AddressValue source,
+        List<BytesModel> models, OperateResult? result)
+    {
+        var values = result?.ResultData as ConcurrentDictionary<string, AddressValue>;
+        if (values?.IsEmpty == true) values = null;
+        if (source.AddressExtendParam is List<BytesModel> && models.Count != 0)
+        {
+            // 以预期映射为准，子点遗漏后不能继续沿用上一轮的正常质量。
+            foreach (var model in models)
+                if (model?.Address is string address)
+                    RecordPoint(address, values is not null && values.TryGetValue(address, out var value) &&
+                        value?.Quality == Snet.Model.@enum.QualityType.Normal);
+        }
+        else
+        {
+            // 手动解包模型允许同名子项，解包器会为重复键补后缀，须核对全部结果。
+            var healthy = result?.Status == true && values is not null && values.Count == models.Count &&
+                values.All(static item => item.Value?.Quality == Snet.Model.@enum.QualityType.Normal);
+            RecordPoint(source.AddressName, healthy);
+        }
+        return values;
     }
 
     /// <summary>按逻辑地址记录最近一次质量。变化上报时保留其他点位的上次结果，忽略组包临时地址。</summary>
@@ -203,10 +257,17 @@ public sealed class CommunicationGraph
     /// <param name="batchFailed">当前点位是否来自整批失败。</param>
     private void RecordPoint(string address, bool good, bool batchFailed)
     {
-        if (address is null) return;
-        // 初始化后键集合固定，消费线程独占写入。直接更新值，避免高频采样重复查表和分配对象。
-        ref var point = ref CollectionsMarshal.GetValueRefOrNullRef(_quality, address);
-        if (System.Runtime.CompilerServices.Unsafe.IsNullRef(ref point)) return;
+        if (address is null || !_pointIndexes.TryGetValue(address, out var index)) return;
+        RecordPoint(index, good, batchFailed);
+    }
+
+    /// <summary>单消费者按下标原位更新统计；整批失败时直接遍历数组，避免逐点重复查表。</summary>
+    /// <param name="index">初始化阶段分配的逻辑点位索引。</param>
+    /// <param name="good">当前样本是否有效。</param>
+    /// <param name="batchFailed">整批异常由上层统一记录，仅更新各点的有效数和质量分档。</param>
+    private void RecordPoint(int index, bool good, bool batchFailed)
+    {
+        ref var point = ref _quality[index];
         if (!batchFailed && !good && (point.Valid || point.Samples == 0))
         {
             lock (_infoLock) _lastError = ("点位质量异常", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
@@ -235,13 +296,13 @@ public sealed class CommunicationGraph
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         Interlocked.Exchange(ref _updated, now);
         lock (_infoLock) _lastError = ("整批采集失败", now);
-        foreach (var address in _quality.Keys) RecordPoint(address, false, true);
+        for (int i = 0; i < _quality.Length; i++) RecordPoint(i, false, true);
     }
 
     /// <summary>重置所有点位，确保重启后首个坏值也能从“未采集”切换到零有效点。</summary>
     private void ResetQuality()
     {
-        foreach (var key in _quality.Keys) _quality[key] = default;
+        Array.Clear(_quality);
         Array.Clear(_bands);
         Volatile.Write(ref _sampled, 0);
         Interlocked.Exchange(ref _updated, 0);
@@ -292,7 +353,9 @@ public sealed class CommunicationGraph
             var target = _targets[i];
             MqHandler? handler = null;
             if (sessions is not null) connections.TryGetValue(target.Guid, out handler);
-            var state = !running ? TrayLinkState.Stopped : _blocked ? TrayLinkState.Blocked : handler?.LastSendSucceeded switch
+            // 上游异常期间保留累计量，但不沿用故障前的转发成功状态和在线时长。
+            var state = !running ? TrayLinkState.Stopped : _blocked ? TrayLinkState.Blocked :
+                error is not null ? TrayLinkState.Pending : handler?.LastSendSucceeded switch
             {
                 true => TrayLinkState.Online,
                 false => TrayLinkState.Failed,
@@ -303,7 +366,7 @@ public sealed class CommunicationGraph
             {
                 DeviceId = Id, DeviceName = _name, TargetId = target.Guid, TargetName = target.Name,
                 Plugin = target.Plugin, State = state, Updated = handler?.LastAttempt ?? 0, Sent = handler?.SentCount ?? 0,
-                Session = handler is null ? null : sessions!.GetOrCreateValue(handler),
+                Session = handler is null ? null : SessionOf(sessions!, handler),
                 OnlineSeconds = state == TrayLinkState.Online && since > 0 ? Math.Max(0, now - since) / 1000 : 0
             };
         }
@@ -312,7 +375,7 @@ public sealed class CommunicationGraph
         {
             Id = Id, Name = _name, Plugin = _plugin, Hierarchy = hierarchy, Blocked = _blocked,
             State = running ? CollectionState(sampled, valid, error) : TrayDeviceState.Stopped,
-            PluginFailed = error is not null, Points = _quality.Count, Sampled = sampled, Valid = sampled == 0 ? null : valid,
+            PluginFailed = error is not null, Points = _quality.Length, Sampled = sampled, Valid = sampled == 0 ? null : valid,
             UptimeSeconds = running ? uptime : 0, Frequency = running ? Math.Round(hz, 3) : 0,
             Updated = running ? Interlocked.Read(ref _updated) : 0,
             LastError = incident.Category, LastIncident = incident.Time, Sources = sources
@@ -332,11 +395,13 @@ public sealed class CommunicationGraph
         string? error;
         int incidents;
         long lastIncident;
+        ConditionalWeakTable<MqHandler, object>? sessions;
         lock (_infoLock)
         {
             error = running ? _pluginError : null;
             incidents = running ? _incidents : 0;
             lastIncident = running ? _lastIncident : 0;
+            sessions = running && !_blocked && _targets.Length != 0 ? _sendSessions ??= new() : null;
         }
         var hz = _configuredHz > 0 ? _configuredHz : Volatile.Read(ref _observedHz);
         return new
@@ -348,7 +413,7 @@ public sealed class CommunicationGraph
             bands = running ? new[] { Volatile.Read(ref _bands[0]), Volatile.Read(ref _bands[1]),
                 Volatile.Read(ref _bands[2]), Volatile.Read(ref _bands[3]) } : new int[4],
             plugin = _plugin,
-            points = _quality.Count,
+            points = _quality.Length,
             sampled,
             valid = sampled == 0 ? (int?)null : Math.Min(sampled, Volatile.Read(ref _valid)),
             frequency = running ? Math.Round(hz, 3) : 0,
@@ -360,17 +425,19 @@ public sealed class CommunicationGraph
             blocked = _blocked,
             targets = _targets.Select(target =>
             {
-                connections.TryGetValue(target.Guid, out var handler);
+                MqHandler? handler = null;
+                if (sessions is not null) connections.TryGetValue(target.Guid, out handler);
                 return new
                 {
                     id = target.Guid,
                     name = target.Name,
-                    updated = running ? handler?.LastAttempt ?? 0 : 0,
-                    since = running ? handler?.OnlineSince ?? 0 : 0,
-                    delay = running ? handler?.LastDurationMs ?? 0 : 0,
+                    session = handler is null ? 0 : (long)SessionOf(sessions!, handler),
+                    updated = handler?.LastAttempt ?? 0,
+                    since = error is null ? handler?.OnlineSince ?? 0 : 0,
+                    delay = error is null ? handler?.LastDurationMs ?? 0 : 0,
                     plugin = target.Plugin,
-                    success = running ? handler?.LastSendSucceeded : null,
-                    sent = running ? handler?.SentCount ?? 0 : 0
+                    success = error is null ? handler?.LastSendSucceeded : null,
+                    sent = handler?.SentCount ?? 0
                 };
             }).ToArray()
         };

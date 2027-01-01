@@ -32,7 +32,12 @@ internal sealed partial class TrayMenu
                 }));
                 children.Add(edit);
                 children.Add(Command(Symbol.DocumentText20, Translate("运行日志"), TrayAction.Logs, service.Id));
-            }), () => $"{service.Name}    {service.StatusText}"));
+            }), () =>
+            {
+                // 仅使用共享状态中的实际监听端口，保存但未生效的端口保留在详情提示中。
+                var port = service.Port is int number ? $" · {number}" : "";
+                return $"{service.Name}{port}    {(service.IsBusy ? service.ActionText : service.StatusText)}";
+            }));
         }
     }
 
@@ -42,7 +47,7 @@ internal sealed partial class TrayMenu
         list.Add(Command(Symbol.TextBulletListLtr20, Translate("实时日志"), TrayAction.Logs));
         list.Add(Command(Symbol.Warning20, Translate("异常日志"), TrayAction.Faults));
         list.Add(Command(Symbol.CheckmarkCircle20, Translate("恢复记录"), TrayAction.Recoveries));
-        list.Add(new Separator());
+        list.Add(Divider());
         list.Add(Command(Symbol.Folder20, Translate("打开日志目录"), TrayAction.Folder));
         list.Add(Command(Symbol.Copy20, Translate("复制运行摘要"), TrayAction.Copy));
     }
@@ -51,7 +56,7 @@ internal sealed partial class TrayMenu
     private void Batch(ItemCollection list)
     {
         Operations(list, null);
-        list.Add(new Separator());
+        list.Add(Divider());
         var refresh = Command(Symbol.ArrowClockwise20, "", TrayAction.Refresh);
         list.Add(Live(refresh, () =>
         {
@@ -105,11 +110,11 @@ internal sealed partial class TrayMenu
         list.Add(Setting("关闭到托盘", s.CloseToTray, p => p with { CloseToTray = !p.CloseToTray }));
         list.Add(Setting("最小化到托盘", s.MinimizeToTray, p => p with { MinimizeToTray = !p.MinimizeToTray }));
         list.Add(Setting("动态状态图标", s.DynamicIcon, p => p with { DynamicIcon = !p.DynamicIcon }));
-        list.Add(new Separator());
+        list.Add(Divider());
         list.Add(Setting("登录 Windows 时启动", s.StartWithWindows, p => p with { StartWithWindows = !p.StartWithWindows }));
         list.Add(Setting("启动时隐藏主窗口", s.StartHidden, p => p with { StartHidden = !p.StartHidden }));
         list.Add(Setting("退出前确认", s.ConfirmExit, p => p with { ConfirmExit = !p.ConfirmExit }));
-        list.Add(new Separator());
+        list.Add(Divider());
         list.Add(Branch(Symbol.Settings20, Translate("通知类型"), Categories));
         list.Add(Branch(Symbol.Pause20, Translate("暂停通知"), Quiet));
     }

@@ -105,14 +105,14 @@ public sealed class MonitorSampler : IAsyncDisposable
                 // 订阅者（页面电路）异常不能杀死采样循环，否则监控永久停摆
                 try
                 {
-                    Sample?.Invoke(new MonitorSample(
+                    Sample.Publish(new MonitorSample(
                         Math.Clamp(ReadCpu(), 0, 100),
                         Math.Clamp(ReadRamPercent(), 0, 100),
                         ReadTotalRamMb()));
                 }
                 catch (Exception ex)
                 {
-                    Console.Error.WriteLine($"[MonitorSampler] 采样订阅者异常（循环继续）: {ex.Message}");
+                    Console.Error.WriteLine($"[MonitorSampler] 监控采样异常（循环继续）: {ex.Message}");
                 }
             }
         }

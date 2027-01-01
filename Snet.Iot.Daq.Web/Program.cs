@@ -51,6 +51,7 @@ builder.Services.AddScoped<Microsoft.AspNetCore.Components.Authorization.Authent
 builder.Services.AddScoped<LocalizationService>();
 builder.Services.AddScoped<ThemeService>();
 builder.Services.AddScoped<MenuCoordinator>();
+builder.Services.AddScoped(typeof(ProjectTreeState<>));
 builder.Services.AddSingleton<AuthService>();
 builder.Services.AddScoped<Snet.Iot.Daq.Web.Components.Shared.ToastService>();
 builder.Services.AddSingleton<DbGate>();

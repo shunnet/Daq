@@ -94,8 +94,19 @@ public static class AddressStore
     /// <exception cref="InvalidDataException">新增地址的身份、必填字段、长度或业务唯一性无效。</exception>
     /// <exception cref="SQLiteException">事务失败；不会暴露部分提交。</exception>
     public static List<T> Import<T>(SQLiteConnection db, object dbLock, IEnumerable<IAddressModel> items)
+        where T : class, IAddressModel, new() => Import<T>(db, dbLock, items, out _);
+
+    /// <summary>在地址事务提交后额外返回本批真正插入的行，以便项目文件写入失败时仅撤销本批新增数据。</summary>
+    /// <typeparam name="T">当前宿主使用的 SQLite 地址实体。</typeparam>
+    /// <param name="db">共享数据库连接。</param>
+    /// <param name="dbLock">连接同步锁。</param>
+    /// <param name="items">项目中的地址快照，已有 Guid 始终采用数据库值。</param>
+    /// <param name="inserted">本次新增实体，调用方在项目文件提交前应保持其原始版本且不发布至全局字典。</param>
+    /// <returns>按首次引用顺序返回全部已解析实体，包含复用的旧行。</returns>
+    public static List<T> Import<T>(SQLiteConnection db, object dbLock, IEnumerable<IAddressModel> items, out List<T> inserted)
         where T : class, IAddressModel, new()
     {
+        var additions = new List<T>();
         var resolved = new List<T>();
         lock (dbLock)
         {
@@ -135,13 +146,24 @@ public static class AddressStore
                         Time = source.Time
                     };
                     db.Insert(entity);
+                    additions.Add(entity);
                     byGuid[entity.Guid] = entity;
                     resolved.Add(entity);
                 }
             });
         }
+        inserted = additions;
         return resolved;
     }
+
+    /// <summary>当项目文件保存失败时撤销新增地址。除身份外还需核对时间，保留在写文件期间由其他编辑操作更新的行。</summary>
+    /// <typeparam name="T">当前宿主使用的 SQLite 地址实体。</typeparam>
+    /// <param name="db">共享数据库连接。</param>
+    /// <param name="dbLock">连接同步锁。</param>
+    /// <param name="inserted">导入返回的新增行；不得传入包含旧地址的完整解析结果。</param>
+    /// <returns>实际撤销的行。调用方须串行化导入与项目绑定，防止其他项目并发引用尚未提交的地址。</returns>
+    public static List<T> RollbackImport<T>(SQLiteConnection db, object dbLock, IEnumerable<T> inserted)
+        where T : class, IAddressModel, new() => DeleteCore(db, dbLock, inserted, checkVersion: true);
 
     /// <summary>按主键和 Guid 双重身份批量删除，返回已提交的行；事务回滚时抛出异常，不向调用方暴露部分删除。</summary>
     /// <typeparam name="T">端侧地址实体类型。</typeparam>
@@ -150,6 +172,11 @@ public static class AddressStore
     /// <param name="items">待删除的快照；项目引用检查必须由调用方在其项目结构同步边界内完成。</param>
     /// <returns>实际删除的实体，供提交后同步内存字典；过期身份不会删除其他记录。</returns>
     public static List<T> Delete<T>(SQLiteConnection db, object dbLock, IEnumerable<T> items) where T : class, IAddressModel, new()
+        => DeleteCore(db, dbLock, items, checkVersion: false);
+
+    /// <summary>共享同一批量删除事务；导入补偿额外验证版本，正常删除保持原有双重身份约束。</summary>
+    private static List<T> DeleteCore<T>(SQLiteConnection db, object dbLock, IEnumerable<T> items, bool checkVersion)
+        where T : class, IAddressModel, new()
     {
         var deleted = new List<T>();
         lock (dbLock)
@@ -160,6 +187,7 @@ public static class AddressStore
                 {
                     var current = db.Find<T>(item.Index);
                     if (current is not null && string.Equals(current.Guid, item.Guid, StringComparison.Ordinal)
+                        && (!checkVersion || current.Time.Ticks == item.Time.Ticks)
                         && db.Delete(current) == 1)
                         deleted.Add(item);
                 }

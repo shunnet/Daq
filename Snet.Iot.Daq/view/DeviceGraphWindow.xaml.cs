@@ -2,6 +2,8 @@ using Microsoft.Web.WebView2.Core;
 using Snet.Core.handler;
 using Snet.Iot.Daq.Core.graph;
 using Snet.Iot.Daq.data;
+using Snet.Iot.Daq.tray;
+using Snet.Model.data;
 using Snet.Iot.Daq.viewModel;
 using Snet.Windows.Core.data;
 using Snet.Windows.Core.@enum;
@@ -57,9 +59,7 @@ public partial class DeviceGraphWindow : FluentWindow
         _device = device;
         Width = Math.Min(Width, SystemParameters.WorkArea.Width * 0.94);
         Height = Math.Min(Height, SystemParameters.WorkArea.Height * 0.90);
-        Title = App.Translate("设备通信图谱") + (device is null ? "" : " · " + device.DeviceName);
-        LoadingText.Text = Title + "…";
-        CloseButton.ToolTip = App.Translate("关闭");
+        UpdateLabels();
         Loaded += LoadGraph;
         _refresh.Tick += OnLoadTimeout;
     }
@@ -70,7 +70,7 @@ public partial class DeviceGraphWindow : FluentWindow
     internal static void Open(FrameworkElement button, ConsoleDeviceModel? device = null)
     {
         new DeviceGraphWindow(device) { Owner = Window.GetWindow(button) }.ShowDialog();
-        button.Focus();
+        if (MenuFocus.CanRestore(button)) button.Focus();
     }
 
     /// <summary>先设置原生加载层和浏览器底色，再让内嵌页面使用同一主题，避免浅色模式打开时闪黑。</summary>
@@ -87,6 +87,21 @@ public partial class DeviceGraphWindow : FluentWindow
 
     /// <summary>与 Web 根元素的 data-theme 取值一致，不在图谱内保存第二份主题偏好。</summary>
     private string ThemeName => _light ? "light" : "dark";
+
+    /// <summary>语言通知可能来自后台线程，异步入队以免阻塞窗口构造或主题初始化。</summary>
+    private void OnLanguageChanged(object? sender, EventLanguageResult e) => Dispatcher.InvokeAsync(UpdateLabels);
+
+    /// <summary>更新原生窗口和图谱词条，保留当前设备、筛选条件与已积累的历史曲线。</summary>
+    private void UpdateLabels()
+    {
+        if (_closed) return;
+        Title = App.Translate("设备通信图谱") + (_device is null ? "" : " · " + _device.DeviceName);
+        CloseButton.ToolTip = App.Translate("关闭");
+        if (Loading.Visibility == Visibility.Collapsed)
+            Surface.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { labels = CommunicationGraph.Labels(App.Translate) }));
+        else
+            LoadingText.Text = !IsLoaded || _refresh.IsEnabled ? Title + "…" : App.Translate("图谱加载失败");
+    }
 
     /// <summary>主题改变时只替换配色，不重新导航或清空当前选择和历史采样。</summary>
     private void OnSkinChanged(object? sender, EventSkinResult e)
@@ -136,6 +151,7 @@ public partial class DeviceGraphWindow : FluentWindow
             var theme = ApplicationThemeManager.GetAppTheme();
             ApplyTheme(theme == ApplicationTheme.Light || (theme == ApplicationTheme.Unknown && SkinHandler.GetSkin() == SkinType.Light));
             SkinHandler.OnSkinEvent += OnSkinChanged;
+            LanguageHandler.OnLanguageEvent += OnLanguageChanged;
             // 相对路径会被 WebView2 解析到宿主程序目录，安装在只读目录时会初始化失败。
             var cache = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "Snet.Iot.Daq", "Graph");
@@ -209,7 +225,7 @@ public partial class DeviceGraphWindow : FluentWindow
                 _refresh.Tick += UpdateGraph;
                 Loading.Visibility = Visibility.Collapsed;
                 Surface.Visibility = Visibility.Visible;
-                Surface.Focus();
+                if (MenuFocus.CanRestore(Surface)) Surface.Focus();
                 Surface.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { theme = ThemeName, labels = CommunicationGraph.Labels(App.Translate) }));
                 UpdateGraph(this, EventArgs.Empty);
                 _refresh.Start();
@@ -241,6 +257,7 @@ public partial class DeviceGraphWindow : FluentWindow
     {
         _closed = true;
         SkinHandler.OnSkinEvent -= OnSkinChanged;
+        LanguageHandler.OnLanguageEvent -= OnLanguageChanged;
         _refresh.Stop();
         _refresh.Tick -= OnLoadTimeout;
         _refresh.Tick -= UpdateGraph;

@@ -69,6 +69,9 @@ public sealed class TrayMenuTests
                 Assert.Single(Expand(rows[5]));
                 var services = Expand(rows[6]);
                 Assert.Equal(2, services.Length);
+                rows[6].RaiseEvent(new RoutedEventArgs(MenuItem.SubmenuOpenedEvent, rows[6]));
+                Assert.Same(services[0], rows[6].Items[0]);
+                Assert.Equal(2, rows[6].Items.Count);
                 // 对话框期间重新打开的菜单不能执行第二次配置，完成后同一棵菜单树恢复可用。
                 menu.Refresh(frame, false);
                 var blocked = Expand(services[0]);
@@ -114,6 +117,8 @@ public sealed class TrayMenuTests
     /// <summary>在没有桌面窗口的测试宿主中按 WPF 的路由事件展开子级，不启动菜单命令。</summary>
     private static Item[] Expand(Item branch)
     {
+        // 离屏宿主没有真实 Popup，按收起后重新展开的顺序派发完整事件。
+        branch.RaiseEvent(new RoutedEventArgs(MenuItem.SubmenuClosedEvent, branch));
         branch.RaiseEvent(new RoutedEventArgs(MenuItem.SubmenuOpenedEvent, branch));
         return branch.Items.OfType<Item>().ToArray();
     }

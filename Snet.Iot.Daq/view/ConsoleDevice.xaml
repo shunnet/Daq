@@ -175,7 +175,7 @@
                     <Label Content=":" />
                     <Label
                         Grid.Column="1"
-                        Content="{Binding UpdateTime}"
+                        Content="{Binding UpdateTime, TargetNullValue=-}"
                         ContentStringFormat="yyyy-MM-dd HH:mm:ss" />
                 </StackPanel>
 

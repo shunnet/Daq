@@ -450,7 +450,11 @@ public sealed class CodeQualityTests : IDisposable
         var node = new ProjectTreeViewModelCore { Name = "fixture", DaqDetails = new PluginConfigModel() };
         var runtime = new DeviceRuntime(node, () => null, _ => { }, _ => updates++, new LocalizationService(), new object());
         var info = typeof(DeviceRuntime).GetMethod("OnInfoEvent", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        async Task Send(Snet.Model.data.EventInfoResult result) => await (Task)info.Invoke(runtime, new object?[] { null, result })!;
+        // 模拟同一 Guid 经过停采再启动。前一代已经释放的驱动仍可能持有事件回调。
+        using var session = new CancellationTokenSource();
+        var current = typeof(DeviceRuntime).GetField("_cts", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        current.SetValue(runtime, session);
+        async Task Send(Snet.Model.data.EventInfoResult result) => await (Task)info.Invoke(runtime, [session, null, result])!;
         await Send(Snet.Model.data.EventInfoResult.CreateFailureResult("fixture error"));
         Assert.True(runtime.LedRed);
         Assert.False(runtime.LedGreen);
@@ -466,6 +470,10 @@ public sealed class CodeQualityTests : IDisposable
         Assert.True(runtime.LedRed);
         await Send(Snet.Model.data.EventInfoResult.CreateSuccessResult("重连成功"));
         Assert.True(runtime.LedGreen);
+        current.SetValue(runtime, new CancellationTokenSource());
+        await Send(Snet.Model.data.EventInfoResult.CreateFailureResult("previous session"));
+        Assert.True(runtime.LedGreen);
+        Assert.Equal("正常", runtime.CollectStatus);
         var first = runtime.DisposeAsync().AsTask();
         Assert.Same(first, runtime.DisposeAsync().AsTask());
         await first;

@@ -37,14 +37,7 @@ namespace Snet.Iot.Daq.Core.handler
         /// <summary>创建设备独占的 MQ 处理器；多个设备使用同一配置时，停止其中一个不能关闭其他设备的连接。</summary>
         /// <param name="config">消息插件配置；只复制建立连接所需的身份和参数，连接在首次操作时创建。</param>
         /// <returns>由单个设备运行时拥有并负责释放的处理器，不放入全局实例缓存。</returns>
-        public static MqHandler CreateScoped(PluginConfigModel config) => new(new PluginConfigModel
-        {
-            Guid = config.Guid,
-            SN = config.SN,
-            Name = config.Name,
-            Type = config.Type,
-            Param = config.Param
-        });
+        public static MqHandler CreateScoped(PluginConfigModel config) => new(config.ConnectionSnapshot());
 
         /// <summary>
         /// 已打开的 MQ 实例缓存<br/>

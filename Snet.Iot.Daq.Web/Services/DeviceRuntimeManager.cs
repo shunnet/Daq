@@ -102,7 +102,7 @@ public class DeviceRuntimeManager : IAsyncDisposable
             if (!_runtimes.TryGetValue(device.DaqDetails.Guid, out var runtime))
             {
                 runtime = new DeviceRuntime(device, () => appState.UaService, _logger.Push,
-                    rt => RuntimeStateChanged?.Invoke(rt), _localization, appState.ProjectTreeLock);
+                    rt => RuntimeStateChanged.Publish(rt), _localization, appState.ProjectTreeLock);
                 _runtimes[device.DaqDetails.Guid] = runtime;
             }
             versions ??= LoadPluginVersions();
@@ -114,7 +114,7 @@ public class DeviceRuntimeManager : IAsyncDisposable
             if (_runtimes.TryRemove(guid, out var runtime))
                 await runtime.DisposeAsync().ConfigureAwait(false);
         }
-        RuntimesChanged?.Invoke();
+        RuntimesChanged.Publish();
     }
 
     /// <summary>应用设备配置及全局路径冲突状态；单设备失败时继续同步其他设备。</summary>
@@ -135,7 +135,7 @@ public class DeviceRuntimeManager : IAsyncDisposable
     /// 对齐 WPF UploadPluginAsync / PrivateRemovalPlugin 的停设备语义：
     /// 设备插件类型是插件类名（如 SiemensOperate），插件包名是目录名（如 Snet.Siemens），
     /// 二者不一致，必须经 PluginList 的 Name → 包目录名 映射关联（等价 WPF libPath == DaqPluginPath 判定）。
-    /// MQ 插件与设备关联在地址转发中，简化：全部运行设备停止。
+    /// MQ 插件按本机的地址转发绑定匹配，仅暂停使用目标插件包的设备。
     /// </summary>
     /// <param name="type">插件类型</param>
     /// <param name="packageName">插件包名（lib/{type}/{包名} 目录名，如 Snet.Siemens）</param>
@@ -160,15 +160,9 @@ public class DeviceRuntimeManager : IAsyncDisposable
         return stopped;
     }
 
-    /// <summary>按采集插件类名建立版本索引，重复名称取第一项，避免同名 MQ 插件覆盖采集版本。</summary>
+    /// <summary>按两端共用的采集插件类型及版本规则建立索引，每轮项目同步仅加载清单一次。</summary>
     internal static IReadOnlyDictionary<string, string> LoadPluginVersions()
-    {
-        var versions = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var plugin in PluginCatalog.Load())
-            if (plugin.Type == Snet.Model.@enum.PluginType.Daq && !string.IsNullOrWhiteSpace(plugin.Name))
-                versions.TryAdd(plugin.Name, plugin.Version ?? "-");
-        return versions;
-    }
+        => PluginHandlerCore.CreateDaqVersionIndex(PluginCatalog.Load());
 
     /// <summary>等待配置同步完成并依次停止全部设备。</summary>
     public async Task StopAllAsync()
@@ -183,7 +177,10 @@ public class DeviceRuntimeManager : IAsyncDisposable
     }
 
     /// <summary>响应全局配置变化；使用可退订的命名回调，避免管理器释放后重新创建设备。</summary>
-    private void OnEntityChanged(AppStateService.ChangeKind kind) => SyncFromProjects(_appState);
+    private void OnEntityChanged(AppStateService.ChangeKind kind)
+    {
+        if (kind != AppStateService.ChangeKind.PluginStatus) SyncFromProjects(_appState);
+    }
 
     /// <summary>只在新的 UA 实例发布后触发设备注入，避免每次 MQTT 操作或编辑配置扫描所有设备。</summary>
     private void OnServerStateChanged()
@@ -218,7 +215,7 @@ public class DeviceRuntimeManager : IAsyncDisposable
             catch (Exception ex) { _logger.Push($"[Error] 设备释放失败 {runtime.DeviceName}: {ex.Message}"); }
         }
         _runtimes.Clear();
-        RuntimesChanged?.Invoke();
+        RuntimesChanged.Publish();
     }
 
     #endregion

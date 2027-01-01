@@ -25,6 +25,44 @@ namespace Snet.Iot.Daq.Core.handler
         /// <summary>两端安装、热更新和移除共用的进程内异步门；必须在确认后获取并在 finally 中释放，不等待用户对话框。</summary>
         public static SemaphoreSlim MutationGate { get; } = new(1, 1);
 
+        /// <summary>复制建立连接所需的身份与参数，防止测试窗口或运行中的转发连接在后台改用新配置。</summary>
+        /// <param name="config">打开测试窗口或创建转发器时选中的配置。</param>
+        /// <returns>独立的连接配置，不复制界面状态、事件订阅及文件路径。</returns>
+        public static PluginConfigModel ConnectionSnapshot(this PluginConfigModel config) => new()
+        {
+            Guid = config.Guid,
+            SN = config.SN,
+            Name = config.Name,
+            Type = config.Type,
+            Param = config.Param
+        };
+
+        /// <summary>确认发起操作的配置未被删除、替换或修改参数。相同 Guid 的新实例也需要重新确认。</summary>
+        /// <param name="plugins">宿主的当前配置清单。</param>
+        /// <param name="item">打开操作窗口时的原始实例。</param>
+        /// <param name="parameter">操作所使用的连接参数。</param>
+        public static bool IsCurrent(IReadOnlyDictionary<string, PluginConfigModel> plugins, PluginConfigModel item,
+            string parameter) => plugins.TryGetValue(item.Guid, out var current) && ReferenceEquals(current, item)
+                && item.Param == parameter;
+
+        /// <summary>
+        /// 异步验证结束后按实例和入参确认结果仍有效。调用方在界面线程或配置写入锁内提交，
+        /// 不持锁等待驱动响应；过期、未变化和已更新三种结果应分别处理。
+        /// </summary>
+        /// <param name="plugins">当前宿主中仍然有效的配置清单。</param>
+        /// <param name="item">发起验证时的配置实例。</param>
+        /// <param name="parameter">实际传给驱动的参数快照。</param>
+        /// <param name="status">本次验证的结果。</param>
+        /// <returns>已过期返回空；其余情况返回是否需要通知状态变化。</returns>
+        public static bool? ApplyVerification(IReadOnlyDictionary<string, PluginConfigModel> plugins,
+            PluginConfigModel item, string parameter, bool status)
+        {
+            if (!IsCurrent(plugins, item, parameter)) return null;
+            if (item.Status == status) return false;
+            item.Status = status;
+            return true;
+        }
+
         /// <summary>使用独立加载器探测插件接口，避免覆盖正式运行时的注册；探测完毕卸载临时实例，只返回元数据。</summary>
         /// <param name="path">已完整验证及解压的独占暂存目录。</param>
         /// <param name="interfaceName">预期的插件接口完整名称。</param>
@@ -80,12 +118,17 @@ namespace Snet.Iot.Daq.Core.handler
         /// <param name="filePath">当前宿主的 PluginList.json 完整路径。</param>
         /// <returns>独立于配置对象的只读版本索引，清单缺失时为空。</returns>
         public static IReadOnlyDictionary<string, string> GetPluginVersions(string filePath)
+            => CreateDaqVersionIndex(GetPluginUIConfig<List<PluginListModel>>(filePath) ?? []);
+
+        /// <summary>按采集插件名称构造控制台版本索引，避免同名消息插件覆盖设备版本。</summary>
+        /// <param name="plugins">宿主已加载的插件清单，顺序决定同名采集插件的优先级。</param>
+        /// <returns>当前刷新独占的版本快照，忽略空项、空名称和非采集插件。</returns>
+        public static IReadOnlyDictionary<string, string> CreateDaqVersionIndex(IEnumerable<PluginListModel> plugins)
         {
-            var versions = new Dictionary<string, string>(StringComparer.Ordinal);
-            if (GetPluginUIConfig<List<PluginListModel>>(filePath) is { } plugins)
-                foreach (var plugin in plugins)
-                    if (!string.IsNullOrEmpty(plugin?.Name))
-                        versions.TryAdd(plugin.Name, plugin.Version ?? "-");
+            var versions = new ConcurrentDictionary<string, string>(StringComparer.Ordinal);
+            foreach (var plugin in plugins)
+                if (plugin?.Type == PluginType.Daq && !string.IsNullOrWhiteSpace(plugin.Name))
+                    versions.TryAdd(plugin.Name, plugin.Version ?? "-");
             return versions;
         }
 

@@ -130,8 +130,8 @@
                                     }
                                     @if (item.Type == PluginType.Daq)
                                     {
-                                        <button class="btn btn-sm" @onclick="() => OpenAutoPack(item)"><i class="bi bi-boxes"></i>@T("组包")</button>
-                                        <button class="btn btn-sm" @onclick="() => OpenWebApi(item)"><i class="bi bi-globe"></i>WebApi</button>
+                                        <button class="btn btn-sm" @onclick="() => _options.Open(item, true)"><i class="bi bi-boxes"></i>@T("组包")</button>
+                                        <button class="btn btn-sm" @onclick="() => _options.Open(item, false)"><i class="bi bi-globe"></i>WebApi</button>
                                     }
                                     <button class="btn btn-sm btn-danger" @onclick="() => RemoveConfigAsync(item)"><i class="bi bi-trash"></i>@T("移除")</button>
                                 </span>
@@ -243,15 +243,15 @@
             </div>
         </ChildContent>
         <Footer>
-            <button class="btn" @onclick="CloseConfigDialog"><i class="bi bi-x-lg"></i>@T("取消")</button>
-            <button class="btn btn-primary" @onclick="SaveConfigAsync"><i class="bi bi-check-lg"></i>@T("保存")</button>
+            <button class="btn" disabled="@_savingConfig" @onclick="CloseConfigDialog"><i class="bi bi-x-lg"></i>@T("取消")</button>
+            <button class="btn btn-primary" disabled="@_savingConfig" @onclick="SaveConfigAsync"><i class="bi bi-check-lg"></i>@T("保存")</button>
         </Footer>
     </ModalDialog>
 }
 
-@if (_mqTestConfig is not null)
+@if (_testSnapshot?.Type == PluginType.Mq)
 {
-    <ModalDialog Title="@T("生产测试")" TitleIcon="bi-send" OnClose="CloseMqTest">
+    <ModalDialog Title="@T("生产测试")" TitleIcon="bi-send" OnClose="CloseTest">
         <ChildContent>
             <div class="form-field">
                 <label>@T("Topic")</label>
@@ -263,17 +263,17 @@
             </div>
         </ChildContent>
         <Footer>
-            <button class="btn" @onclick="CloseMqTest"><i class="bi bi-x-lg"></i>@T("取消")</button>
-            <button class="btn btn-primary" @onclick="RunMqTestAsync" disabled="@_mqTestRunning">
-            <i class="bi bi-play"></i>@(_mqTestRunning ? @T("测试中...") : @T("测试"))
+            <button class="btn" @onclick="CloseTest"><i class="bi bi-x-lg"></i>@T("取消")</button>
+            <button class="btn btn-primary" @onclick="RunMqTestAsync" disabled="@_testRunning">
+            <i class="bi bi-play"></i>@(_testRunning ? @T("测试中...") : @T("测试"))
             </button>
         </Footer>
     </ModalDialog>
 }
 
-@if (_daqTestConfig is not null)
+@if (_testSnapshot?.Type == PluginType.Daq)
 {
-    <ModalDialog Title="@(_daqTestMode == "read" ? T("读取测试") : T("写入测试"))" TitleIcon="bi-arrow-down-up" OnClose="CloseDaqTest">
+    <ModalDialog Title="@(_daqTestMode == "read" ? T("读取测试") : T("写入测试"))" TitleIcon="bi-arrow-down-up" OnClose="CloseTest">
         <ChildContent>
             @if (!string.IsNullOrEmpty(_daqTestProtocol))
             {
@@ -317,9 +317,9 @@
             }
         </ChildContent>
         <Footer>
-            <button class="btn" @onclick="CloseDaqTest"><i class="bi bi-x-lg"></i>@T("取消")</button>
-            <button class="btn btn-primary" @onclick="RunDaqTestAsync" disabled="@_daqTestRunning">
-            <i class="bi bi-play"></i>@(_daqTestRunning ? @T("测试中...") : @T("测试"))
+            <button class="btn" @onclick="CloseTest"><i class="bi bi-x-lg"></i>@T("取消")</button>
+            <button class="btn btn-primary" @onclick="RunDaqTestAsync" disabled="@_testRunning">
+            <i class="bi bi-play"></i>@(_testRunning ? @T("测试中...") : @T("测试"))
             </button>
         </Footer>
     </ModalDialog>
@@ -368,70 +368,8 @@
                    OnCancel="CancelHotUpdate" OnConfirm="@ConfirmHotUpdateAsync" />
 }
 
-@if (_autoPackConfig is not null)
-{
-    <ModalDialog Title="@T("组包设置")" TitleIcon="bi-boxes" OnClose="CloseAutoPack">
-        <ChildContent>
-            <div class="form-field">
-                <label>@T("单次批量读取的最大字节数")</label>
-                <input type="number" @bind="_autoPackMaxByteLength" />
-            </div>
-            <div class="form-field">
-                <label>@T("数据字节序格式")</label>
-                <select @bind="_autoPackFormat">
-                    @foreach (var fmt in Enum.GetNames(typeof(DataFormat)))
-                    {
-                        <option value="@fmt">@fmt</option>
-                    }
-                </select>
-            </div>
-            <div class="form-field">
-                <label>@T("String解包是否按字反转字节")</label>
-                <input type="checkbox" @bind="_isStringReverseByteWord" />
-            </div>
-        </ChildContent>
-        <Footer>
-            @if (_autoPackConfig.AutoPack is not null)
-            {
-            <button class="btn btn-danger" @onclick="RemoveAutoPackAsync"><i class="bi bi-trash"></i>@T("移除组包")</button>
-            }
-            <span class="spacer"></span>
-            <button class="btn" @onclick="CloseAutoPack"><i class="bi bi-x-lg"></i>@T("取消")</button>
-            <button class="btn btn-primary" @onclick="SaveAutoPackAsync"><i class="bi bi-check-lg"></i>@T("保存")</button>
-        </Footer>
-    </ModalDialog>
-}
-
-@if (_webApiConfig is not null)
-{
-    <ModalDialog Title="@T("WebApi 设置")" TitleIcon="bi-globe" OnClose="CloseWebApi">
-        <ChildContent>
-            <div class="form-field">
-                <label>@T("Ip 地址")</label>
-                <input @bind="_webApiIp" />
-            </div>
-            <div class="form-field">
-                <label>@T("端口")</label>
-                <input type="number" @bind="_webApiPort" />
-            </div>
-            <div class="form-field">
-                <label>@T("跨域")</label>
-                <input type="checkbox" @bind="_webApiCrossDomain" />
-            </div>
-        </ChildContent>
-        <Footer>
-            @if (_webApiConfig.WebApi is not null)
-            {
-            <button class="btn btn-danger" @onclick="RemoveWebApiAsync"><i class="bi bi-trash"></i>@T("移除 WebApi")</button>
-            }
-            <span class="spacer"></span>
-            <button class="btn" @onclick="CloseWebApi"><i class="bi bi-x-lg"></i>@T("取消")</button>
-            <button class="btn btn-primary" @onclick="SaveWebApiAsync"><i class="bi bi-check-lg"></i>@T("保存")</button>
-        </Footer>
-    </ModalDialog>
-}
-
-    <Toast />
+<PluginOptions @ref="_options" />
+<Toast />
 @code {
     private int _tab;
     private string _uploadType = "Daq";
@@ -449,8 +387,8 @@
     private PluginConfigModel? _editingConfig;
     /// <summary>记录打开编辑器时的参数，阻止并发保存覆盖其他电路已提交的修改。</summary>
     private string? _originalParam;
-    /// <summary>编辑保存落盘失败时的回滚快照（旧 SN/参数/时间）</summary>
-    private (string Sn, string Param, DateTime Time)? _editRollback;
+    /// <summary>提交期间锁定本次编辑，避免双击或关闭后重新打开造成回滚对象错位。</summary>
+    private bool _savingConfig;
     private string _newConfigType = "Daq";
     private string _newConfigPluginName = "";
     private string _configParam = "{}";
@@ -458,22 +396,15 @@
     private UploadStatus? _uploadStatus;
     private sealed record TestResult(bool Status, string Message, string? Data);
     private TestResult? _testResult;
-    /// <summary>组包设置弹窗状态（对齐 WPF SettingsAutoPack/UpdateAutoPack/RemoveAutoPack）</summary>
-    private PluginConfigModel? _autoPackConfig;
-    private int _autoPackMaxByteLength = 200;
-    private string _autoPackFormat = "ABCD";
-    private bool _isStringReverseByteWord = false;
-    /// <summary>WebApi 设置弹窗状态（对齐 WPF SettingsWebApi/UpdateWebApi/RemoveWebApi）</summary>
-    private PluginConfigModel? _webApiConfig;
-    private string _webApiIp = "";
-    private int _webApiPort = 80;
-    private bool _webApiCrossDomain;
+    /// <summary>组包和 WebApi 两种编辑入口与项目设置使用同一弹窗及并发校验规则。</summary>
+    private PluginOptions _options = null!;
 
-    private PluginConfigModel? _mqTestConfig;
+    /// <summary>弹窗持有独立连接参数；原实例用于执行前与返回时的有效性检查。</summary>
+    private PluginConfigModel? _testSource;
+    private PluginConfigModel? _testSnapshot;
+    private bool _testRunning;
     private string _mqTestTopic = "";
     private string _mqTestContent = "";
-    private bool _mqTestRunning;
-    private PluginConfigModel? _daqTestConfig;
     private string _daqTestMode = "read";
     /// <summary>读取/写入测试弹窗显示的协议类型（插件无协议字段时为空，隐藏"插件"行）</summary>
     private string _daqTestProtocol = "";
@@ -482,7 +413,6 @@
     private ushort _daqTestLength = 1;
     private EncodingType _daqTestEncoding = EncodingType.UTF8;
     private string _daqTestValue = "";
-    private bool _daqTestRunning;
     private bool _loadingParam;
 
     /// <summary>参数编辑视图：form = GetArgsAsync 动态表单，json = 原始 JSON 文本</summary>
@@ -589,6 +519,7 @@
 
     public override void Dispose()
     {
+        CloseTest();
         AppState.EntityChanged -= OnEntityChanged;
         base.Dispose();
         MenuCoordinator.Unregister(CloseMenu);
@@ -1023,22 +954,33 @@
         finally { PluginHandlerCore.MutationGate.Release(); }
     }
 
+    /// <summary>只统计仍对应当前配置的结果，过期时提示重新验证，并合并本批有效的状态通知。</summary>
     private async Task VerifyStatusAsync()
     {
+        if (_verifying) return;
         _verifying = true;
+        bool changed = false;
         try
         {
-            var failed = new List<string>();
+            int failed = 0;
+            bool stale = false;
             foreach (var item in AppState.PluginDict.Values)
             {
                 var iName = string.Format("Snet.Model.interface.I{0}", item.Type);
-                var result = await PluginHandlerCore.PluginOperate.StatusVerifyAsync(iName, item.Name, item.Param);
-                item.Status = result.Status;
-                if (!result.Status) failed.Add(item.Name);
+                string parameter = item.Param;
+                var result = await PluginHandlerCore.PluginOperate.StatusVerifyAsync(iName, item.Name, parameter);
+                var applied = await AppState.SetPluginStatusAsync(item, parameter, result.Status);
+                if (applied == null)
+                {
+                    stale = true;
+                    continue;
+                }
+                changed |= applied.Value;
+                if (!result.Status) failed++;
             }
-            // 状态变化也感知同步（树中设备/MQ 名称包含 SN，状态不影响名称但保持引用一致）
-            AppState.NotifyEntityChanged();
-            Toast.Success(failed.Count == 0 ? T("状态验证通过") : $"{T("验证完成")}，{failed.Count} 个异常");
+            if (failed != 0) Toast.Warning($"{T("验证完成")} · {T("异常")} {failed}");
+            if (stale) Toast.Warning(T("插件配置已更改，请重新验证"));
+            else if (failed == 0) Toast.Success(T("状态验证通过"));
         }
         catch (Exception ex)
         {
@@ -1047,6 +989,7 @@
         finally
         {
             _verifying = false;
+            if (changed) AppState.NotifyEntityChanged(AppStateService.ChangeKind.PluginStatus);
         }
     }
 
@@ -1591,91 +1534,6 @@
         await LoadParamDefAsync();
     }
 
-    // ================= 组包 / WebApi 设置（对齐 WPF SettingsAutoPack/UpdateAutoPack/RemoveAutoPack + SettingsWebApi 系列） =================
-
-    private void OpenAutoPack(PluginConfigModel item)
-    {
-        _autoPackConfig = item;
-        _autoPackMaxByteLength = item.AutoPack?.MaxByteLength ?? 200;
-        _autoPackFormat = (item.AutoPack?.Format ?? DataFormat.ABCD).ToString();
-        _isStringReverseByteWord = item.AutoPack?.IsStringReverseByteWord ?? false;
-    }
-
-    private void CloseAutoPack() => _autoPackConfig = null;
-
-    private async Task SaveAutoPackAsync()
-    {
-        var item = _autoPackConfig;
-        if (item is null) return;
-        _autoPackConfig = null;
-        if (!Enum.TryParse<DataFormat>(_autoPackFormat, out var format))
-        {
-            Toast.Error(T("数据字节序格式不合法"));
-            return;
-        }
-        if (!await AppState.SavePluginOptionsAsync(item, config => config.AutoPack = new AddressAutoPackModel { MaxByteLength = _autoPackMaxByteLength, Format = format, IsStringReverseByteWord = _isStringReverseByteWord }))
-        {
-            Toast.Error(T("插件配置写入失败"));
-            return;
-        }
-        Toast.Success(T("组包设置已保存"));
-    }
-
-    private async Task RemoveAutoPackAsync()
-    {
-        var item = _autoPackConfig;
-        if (item is null) return;
-        _autoPackConfig = null;
-        if (!await AppState.SavePluginOptionsAsync(item, config => config.AutoPack = null))
-        {
-            Toast.Error(T("插件配置写入失败"));
-            return;
-        }
-        Toast.Success(T("组包已移除"));
-    }
-
-    private void OpenWebApi(PluginConfigModel item)
-    {
-        _webApiConfig = item;
-        _webApiIp = item.WebApi?.IpAddress ?? "";
-        _webApiPort = item.WebApi?.Port ?? 80;
-        _webApiCrossDomain = item.WebApi?.CrossDomain ?? false;
-    }
-
-    private void CloseWebApi() => _webApiConfig = null;
-
-    private async Task SaveWebApiAsync()
-    {
-        var item = _webApiConfig;
-        if (item is null) return;
-        _webApiConfig = null;
-        if (string.IsNullOrWhiteSpace(_webApiIp))
-        {
-            Toast.Warning(T("Ip 地址不能为空"));
-            return;
-        }
-        if (!await AppState.SavePluginOptionsAsync(item, config => config.WebApi = new WAModel(_webApiIp, _webApiPort, _webApiCrossDomain)))
-        {
-            Toast.Error(T("插件配置写入失败"));
-            return;
-        }
-        Toast.Success(T("WebApi 设置已保存"));
-    }
-
-    private async Task RemoveWebApiAsync()
-    {
-        var item = _webApiConfig;
-        if (item is null) return;
-        _webApiConfig = null;
-        if (!await AppState.SavePluginOptionsAsync(item, config => config.WebApi = null))
-        {
-            Toast.Error(T("插件配置写入失败"));
-            return;
-        }
-        Toast.Success(T("WebApi 已移除"));
-    }
-
-
     /// <summary>检查当前项目树是否按 Guid 引用了指定采集或传输插件配置。</summary>
     private bool IsConfigUsedByProject(string guid)
     {
@@ -1702,10 +1560,24 @@
         }
     }
 
-    private void CloseConfigDialog() => _configEditing = false;
+    private void CloseConfigDialog()
+    {
+        if (!_savingConfig) _configEditing = false;
+    }
 
+    /// <summary>同一组件只允许一次保存，等待配置写门、磁盘或浏览器响应期间均不接受重复提交。</summary>
     private async Task SaveConfigAsync()
     {
+        if (_savingConfig || !_configEditing) return;
+        _savingConfig = true;
+        try { await SaveConfigCoreAsync(); }
+        finally { _savingConfig = false; }
+    }
+
+    /// <summary>将表单转换为插件参数，保存主配置和实例文件，失败时只还原本次编辑的对象。</summary>
+    private async Task SaveConfigCoreAsync()
+    {
+        (string Sn, string Param, DateTime Time, bool Status)? rollback = null;
         await OperateInfoAsync($"保存插件配置：{(_editingConfig?.SN ?? "新建配置")}");
         // 表单视图保存前先合并进 JSON（与实时同步同一路径）
         if (_paramTab == "form") SyncFormToJson();
@@ -1784,7 +1656,9 @@
                     Toast.Error(T("插件配置写入失败"));
                     return;
                 }
-                _editRollback = (rollbackSn, rollbackParam, rollbackTime);
+                rollback = (rollbackSn, rollbackParam, rollbackTime, _editingConfig.Status);
+                // 上一次验证属于旧连接参数，修改后等待当前参数重新验证。
+                if (rollbackParam != param) _editingConfig.Status = false;
             }
             else
             {
@@ -1842,28 +1716,28 @@
                         try { File.Delete(newConfigFile); } catch { }
                     }
                 }
-                else if (_editingConfig is not null && _editRollback is { } rb)
+                else if (_editingConfig is not null && rollback is { } rb)
                 {
                     _editingConfig.Param = rb.Param;
                     _editingConfig.Time = rb.Time;
+                    _editingConfig.Status = rb.Status;
                     _editingConfig.UpdateSnAndFileName(rb.Sn, _editingConfig.SN);
                 }
                 Toast.Error(T("插件配置写入失败"));
                 return;
             }
-            _editRollback = null;
             // 感知更新：项目树中引用该插件配置的节点（设备 SN / MQ 传输名）同步刷新
             AppState.NotifyEntityChanged();
             Toast.Success(_editingConfig is null ? T("配置添加成功") : T("配置修改成功"));
             _configEditing = false;
             _editingConfig = null;
-            // 从已装插件入口添加的配置：保存成功才切到「插件配置」展示新配置列表
-            await SelectTabAsync(1);
         }
         finally
         {
             AppState.ConfigSaveGate.Release();
         }
+        // 保存成功后再切换至插件配置；不在全局写门内等待某一浏览器的 JS 响应。
+        await SelectTabAsync(1);
     }
 
     private async Task RemoveConfigAsync(PluginConfigModel item)
@@ -1896,11 +1770,17 @@
                 Toast.Error(T("插件配置写入失败"));
                 return;
             }
-            // JSON 落盘成功后再删参数文件
-            if (File.Exists(configFile)) File.Delete(configFile);
-            // 感知更新：树中 MQ 传输节点保持引用但名称不再变化；设备节点引用移除后不复活（Refresh 不塞回）
+            // 主配置已提交，清理副本失败也要通知所有电路，避免列表仍展示已移除的配置。
             AppState.NotifyEntityChanged();
-            Toast.Success(T("配置已移除"));
+            try
+            {
+                if (File.Exists(configFile)) File.Delete(configFile);
+                Toast.Success(T("配置已移除"));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Toast.Warning(T("配置已移除，但参数文件清理失败"));
+            }
         }
         finally
         {
@@ -1910,90 +1790,64 @@
 
     private async Task OpenDaqTest(PluginConfigModel item, string mode)
     {
-        _daqTestConfig = item;
+        _testSource = item;
+        var snapshot = _testSnapshot = item.ConnectionSnapshot();
         _daqTestMode = mode;
         _daqTestAddress = "";
         _daqTestValue = "";
-        _daqTestRunning = false;
-        // 协议类型：从插件参数的自动分配属性读取当前协议值；插件无协议字段时留空（弹窗不显示该行）
+        _testRunning = false;
         _daqTestProtocol = "";
         try
         {
-            var (propName, _) = await GetAutoSubsetAsync(item.Name, item.Type, item.Param);
-            if (!string.IsNullOrEmpty(propName) && !string.IsNullOrWhiteSpace(item.Param))
-            {
-                using var doc = System.Text.Json.JsonDocument.Parse(item.Param);
-                if (doc.RootElement.TryGetProperty(propName, out var p)
-                    && p.ValueKind == System.Text.Json.JsonValueKind.String)
-                    _daqTestProtocol = p.GetString() ?? "";
-            }
+            var (propName, _) = await GetAutoSubsetAsync(snapshot.Name, snapshot.Type, snapshot.Param);
+            if (_testSnapshot != snapshot || string.IsNullOrEmpty(propName) || string.IsNullOrWhiteSpace(snapshot.Param)) return;
+            using var doc = JsonDocument.Parse(snapshot.Param);
+            if (doc.RootElement.TryGetProperty(propName, out var value) && value.ValueKind == JsonValueKind.String)
+                _daqTestProtocol = value.GetString() ?? "";
         }
         catch
         {
-            _daqTestProtocol = "";
+            // 协议显示为可选信息。旧窗口的查询失败不得清空新窗口的协议。
+            if (_testSnapshot == snapshot) _daqTestProtocol = "";
         }
     }
 
-    private void CloseDaqTest() => _daqTestConfig = null;
-
-    private async Task RunDaqTestAsync()
+    /// <summary>关闭仅解除当前窗口关联。已提交的驱动操作仍按原连接完成，不得关闭后来打开的新弹窗。</summary>
+    private void CloseTest()
     {
-        var item = _daqTestConfig;
-        if (item is null) return;
+        _testSnapshot = _testSource = null;
+        _testRunning = false;
+    }
+
+    private Task RunDaqTestAsync()
+    {
         if (string.IsNullOrWhiteSpace(_daqTestAddress))
         {
             Toast.Warning(T("地址不能为空"));
-            return;
+            return Task.CompletedTask;
         }
         if (_daqTestMode == "write" && string.IsNullOrWhiteSpace(_daqTestValue))
         {
             Toast.Warning(T("值不能为空"));
-            return;
+            return Task.CompletedTask;
         }
-        _daqTestRunning = true;
-        try
+
+        var model = new AddressModelCore
         {
-            var model = new AddressModelCore
-            {
-                Address = _daqTestAddress,
-                Type = _daqTestType,
-                Length = _daqTestLength,
-                EncodingType = _daqTestEncoding
-            };
-            if (_daqTestMode == "read")
-            {
-                var r = await model.TestReadAddressAsync(item);
-                CloseDaqTest();
-                ShowTestResult(r);
-                if (r.Status) Toast.Success($"{T("读取成功")}: {r.Message}");
-                else Toast.Error($"{T("读取失败")}: {r.Message}");
-            }
-            else
-            {
-                var write = new DaqPluginOperateModel.WriteModel
-                {
-                    Address = _daqTestAddress,
-                    Value = ParseWriteValue(_daqTestValue, _daqTestType),
-                    AddressDataType = _daqTestType,
-                    EncodingType = _daqTestEncoding
-                };
-                var r = await model.TestWriteAddressAsync(item, write);
-                CloseDaqTest();
-                ShowTestResult(r);
-                if (r.Status) Toast.Success($"{T("写入成功")}: {r.Message}");
-                else Toast.Error($"{T("写入失败")}: {r.Message}");
-            }
-        }
-        catch (Exception ex)
+            Address = _daqTestAddress,
+            Type = _daqTestType,
+            Length = _daqTestLength,
+            EncodingType = _daqTestEncoding
+        };
+        if (_daqTestMode == "read")
+            return RunTestAsync(model.TestReadAddressAsync, "读取成功", "读取失败");
+        return RunTestAsync(config => model.TestWriteAddressAsync(config, new DaqPluginOperateModel.WriteModel
         {
-            CloseDaqTest();
-            _testResult = new TestResult(false, ex.Message, null);
-            Toast.Error($"{T("测试失败")}: {ex.Message}");
-        }
-        finally
-        {
-            _daqTestRunning = false;
-        }
+            Address = model.Address,
+            Value = ParseWriteValue(_daqTestValue, model.Type),
+            AddressDataType = model.Type,
+            EncodingType = model.EncodingType
+        }), "写入成功", "写入失败");
     }
 
     /// <summary>按地址数据类型把用户输入字符串转换为对应 CLR 类型（失败回退字符串）</summary>
@@ -2023,13 +1877,12 @@
 
     private void OpenMqTest(PluginConfigModel item)
     {
-        _mqTestConfig = item;
+        _testSource = item;
+        _testSnapshot = item.ConnectionSnapshot();
         _mqTestTopic = "";
         _mqTestContent = "";
-        _mqTestRunning = false;
+        _testRunning = false;
     }
-
-    private void CloseMqTest() => _mqTestConfig = null;
 
     private void CloseTestResult() => _testResult = null;
 
@@ -2050,33 +1903,47 @@
     private void ShowTestResult(OperateResult r)
         => _testResult = new TestResult(r.Status, string.IsNullOrWhiteSpace(r.Message) ? T("无消息") : r.Message, FormatResultData(r.ResultData));
 
-    private async Task RunMqTestAsync()
+    private Task RunMqTestAsync()
     {
-        var item = _mqTestConfig;
-        if (item is null) return;
         if (string.IsNullOrWhiteSpace(_mqTestTopic))
         {
             Toast.Warning(T("Topic 不能为空"));
+            return Task.CompletedTask;
+        }
+        return RunTestAsync(config => config.TestProduceAsync(_mqTestTopic, _mqTestContent), "生产成功", "生产失败");
+    }
+
+    /// <summary>测试读写与生产共用原配置校验和结果通知。与 WPF 一致，单次操作成功可确认连通，业务失败不推断离线。</summary>
+    /// <param name="execute">在对话框确认的独立连接配置上执行一次操作。</param>
+    /// <param name="success">成功提示资源键。</param>
+    /// <param name="failure">失败提示资源键。</param>
+    private async Task RunTestAsync(Func<PluginConfigModel, Task<OperateResult>> execute, string success, string failure)
+    {
+        if (_testRunning || _testSource is not { } source || _testSnapshot is not { } snapshot) return;
+        if (!PluginHandlerCore.IsCurrent(AppState.PluginDict, source, snapshot.Param))
+        {
+            CloseTest();
+            Toast.Warning(T("配置已被修改，请重新打开编辑窗口"));
             return;
         }
-        _mqTestRunning = true;
+        _testRunning = true;
         try
         {
-            var r = await PluginHandlerCore.TestProduceAsync(item, _mqTestTopic, _mqTestContent);
-            CloseMqTest();
-            ShowTestResult(r);
-            if (r.Status) Toast.Success($"{T("生产成功")}: {r.Message}");
-            else Toast.Error($"{T("生产失败")}: {r.Message}");
+            var result = await execute(snapshot);
+            if (result.Status && await AppState.SetPluginStatusAsync(source, snapshot.Param, true) == true)
+                AppState.NotifyEntityChanged(AppStateService.ChangeKind.PluginStatus);
+            if (_testSnapshot != snapshot) return;
+            CloseTest();
+            ShowTestResult(result);
+            if (result.Status) Toast.Success($"{T(success)}: {result.Message}");
+            else Toast.Error($"{T(failure)}: {result.Message}");
         }
         catch (Exception ex)
         {
-            CloseMqTest();
+            if (_testSnapshot != snapshot) return;
+            CloseTest();
             _testResult = new TestResult(false, ex.Message, null);
             Toast.Error($"{T("测试失败")}: {ex.Message}");
-        }
-        finally
-        {
-            _mqTestRunning = false;
         }
     }
 }

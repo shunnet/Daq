@@ -30,6 +30,9 @@ internal sealed partial class TrayMenu
         _options = options;
         if (_root.IsOpen) _root.IsOpen = false;
     }
+
+    /// <summary>仅在控制台发布新的设备清单时递增。普通采样不触发项目与目标树重建。</summary>
+    private long _deviceRevision;
     private TraySnapshot _frame = new();
     private ConsoleServiceState? _mqtt;
     private ConsoleServiceState? _ua;
@@ -44,7 +47,11 @@ internal sealed partial class TrayMenu
         _execute = execute;
         _save = save;
         _warning = warning;
-        _root.Closed += (_, _) => Clear();
+        _root.Closed += (_, e) =>
+        {
+            // 快速连续右击时上一次关闭可能晚于本次打开，不能清空用户正在使用的菜单。
+            if (ReferenceEquals(e.OriginalSource, _root) && !_root.IsOpen) Clear();
+        };
     }
 
     /// <summary>按本次打开的语言构建一级菜单，不预先构造项目、设备和转发目标子项。</summary>
@@ -65,28 +72,32 @@ internal sealed partial class TrayMenu
         }
         items.Add(top);
         items.Add(Command(Symbol.Window20, Translate("显示主窗口"), TrayAction.Show));
-        items.Add(new Separator());
-        items.Add(Live(Branch(Symbol.Server20, "", list => Projects(list, _frame.Devices, 0)),
+        items.Add(Divider());
+        items.Add(DeviceList(Symbol.Server20, list => Projects(list, _frame.Devices, 0),
             () => $"{Translate("采集设备")}    {_frame.Running}/{_frame.Devices.Count}"));
-        items.Add(Live(Branch(Symbol.ArrowSwap20, "", Targets),
+        items.Add(DeviceList(Symbol.ArrowSwap20, Targets,
             () => $"{Translate("转发设备")}    {_frame.Online}/{_frame.Targets.Count}"));
         items.Add(Command(Symbol.DataLine20, Translate("通信图谱"), TrayAction.Graph));
-        items.Add(Live(Branch(Symbol.Warning20, "", Issues), () => $"{Translate("异常设备")}    {_frame.Affected}"));
-        items.Add(new Separator());
+        items.Add(DeviceList(Symbol.Warning20, Issues, () => $"{Translate("异常设备")}    {_frame.Affected}", IssuesChanged));
+        items.Add(Divider());
         items.Add(Branch(Symbol.PlugConnected20, Translate("内置服务"), Services));
         items.Add(Branch(Symbol.TextBulletListLtr20, Translate("运行日志"), Logs));
         items.Add(Branch(Symbol.Flash20, Translate("批量操作"), Batch));
-        items.Add(new Separator());
+        items.Add(Divider());
         items.Add(Setting("消息通知", options.Notifications, p => p with { Notifications = !p.Notifications }));
         items.Add(Branch(Symbol.Settings20, Translate("托盘设置"), Settings));
-        items.Add(new Separator());
+        items.Add(Divider());
         items.Add(Command(Symbol.Power20, Translate("退出程序"), TrayAction.Exit));
     }
 
-    /// <summary>只更改可见行的文本，保留当前 Popup、键盘焦点和用户已打开的子菜单。</summary>
-    internal void Refresh(TraySnapshot frame, bool ready)
+    /// <summary>优先原位更新可见行；仅在设备归属发生变化时重建对应的展开分组。</summary>
+    /// <param name="frame">同一轮采样生成的设备与转发状态。</param>
+    /// <param name="ready">当前控制台是否允许新命令。</param>
+    /// <param name="devicesChanged">本帧包含配置变化，旧项目层级与转发关系已失效。</param>
+    internal void Refresh(TraySnapshot frame, bool ready, bool devicesChanged = false)
     {
         _ready = ready;
+        if (devicesChanged) _deviceRevision++;
         // 启停与配置命令只改变服务入口的可用性，同一设备快照继续复用已生成的索引。
         if (!ReferenceEquals(_frame, frame))
         {
@@ -99,12 +110,33 @@ internal sealed partial class TrayMenu
             foreach (var update in _visible.ToArray()) update();
     }
 
+    /// <summary>控制台会话切换时使旧命令失效。普通状态变化只调用 Refresh，保持展开路径与焦点。</summary>
+    internal void InvalidateSession()
+    {
+        if (_root.IsOpen) _root.IsOpen = false;
+        else Clear();
+    }
+
     /// <summary>关闭、再次打开均先断开旧菜单，不长时间保留旧设备快照。</summary>
     private void Clear()
     {
         _mqtt = _ua = null;
+        _ready = false;
+        _devices = null;
+        _targets = null;
+        _active = null;
+        _issueIds = [];
         _visible.Clear();
         _root.Items.Clear();
+    }
+
+    /// <summary>各层可见分组共用主题分隔线。延迟加载的占位项不参与实际分组布局。</summary>
+    /// <returns>上下等距的单像素细线，沿用当前主题的分隔色。</returns>
+    private static Separator Divider()
+    {
+        var line = new Separator();
+        line.SetResourceReference(FrameworkElement.StyleProperty, "TrayDivider");
+        return line;
     }
 
     /// <summary>统一使用 Snet 文字控件和 WPF-UI 符号，长名称省略并保留完整提示与无障碍名称。</summary>
@@ -125,8 +157,7 @@ internal sealed partial class TrayMenu
                 chevron.Margin = new Thickness(0);
             if (control.Template?.FindName("Header", control) is ContentPresenter presenter)
                 presenter.VerticalAlignment = VerticalAlignment.Center;
-            if (control.Template?.FindName("Popup", control) is System.Windows.Controls.Primitives.Popup popup)
-                popup.HorizontalOffset = 5;
+            TrayPlacement.Attach(control);
         };
         return item;
     }
@@ -164,21 +195,34 @@ internal sealed partial class TrayMenu
         return item;
     }
 
-    /// <summary>先追加再移除旧项，避免 WPF 在子项瞬时为空时主动关闭弹层。忽略后代冒泡事件。</summary>
+    /// <summary>首次展开时加载当前层；收起后允许重新加载，忽略重复展开及后代冒泡事件。</summary>
     private Ui.MenuItem Branch(Symbol icon, string label, Action<ItemCollection> populate)
     {
         var branch = Item(icon, label);
         branch.Items.Add(new Separator());
+        bool populated = false;
+        branch.SubmenuClosed += (_, e) =>
+        {
+            if (ReferenceEquals(e.OriginalSource, branch) && !branch.IsSubmenuOpen) populated = false;
+        };
         branch.SubmenuOpened += (_, e) =>
         {
-            if (!ReferenceEquals(e.OriginalSource, branch)) return;
-            int previous = branch.Items.Count;
-            try { populate(branch.Items); }
-            catch (Exception ex) { _warning(ex.Message); }
-            if (branch.Items.Count == previous) branch.Items.Add(Note(Translate("暂无记录")));
-            for (int i = 0; i < previous; i++) branch.Items.RemoveAt(0);
+            // 展开过程中模板重新布局也可能产生重复通知，不替换已打开的子项或其焦点。
+            if (!ReferenceEquals(e.OriginalSource, branch) || populated || (branch.IsLoaded && !branch.IsSubmenuOpen)) return;
+            populated = true;
+            ReplaceChildren(branch, populate);
         };
         return branch;
+    }
+
+    /// <summary>先添加新一组再移除旧组，防止运行期间列表变空导致 WPF 自动关闭父级 Popup。</summary>
+    private void ReplaceChildren(Ui.MenuItem branch, Action<ItemCollection> populate)
+    {
+        int previous = branch.Items.Count;
+        try { populate(branch.Items); }
+        catch (Exception ex) { _warning(ex.Message); }
+        if (branch.Items.Count == previous) branch.Items.Add(Note(Translate("暂无记录")));
+        for (int i = 0; i < previous; i++) branch.Items.RemoveAt(0);
     }
 
     /// <summary>分层范围索引，每层最多创建 20 个菜单项。万台设备时不会预建几百个分页入口。</summary>

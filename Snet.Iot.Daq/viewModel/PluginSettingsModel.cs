@@ -260,7 +260,6 @@ namespace Snet.Iot.Daq.viewModel
             var stagingPath = Path.Combine(typePath, "upload-tmp-" + Guid.NewGuid().ToString("N"));
             var interfaceName = string.Format(GlobalConfigModel.InterfaceFullName, type);
             var stopped = new List<ConsoleDeviceModel>();
-            var previousStates = new ConcurrentDictionary<string, (string type, bool status)>();
             var oldList = PluginList.ToList();
             List<(PluginModel Model, object? Param)> discovered = new();
             string? backupPath = null;
@@ -291,7 +290,7 @@ namespace Snet.Iot.Daq.viewModel
                         App.Translate("温馨提示"), MessageBoxButton.OK, MessageBoxImage.Warning);
                     return;
                 }
-                var hotUpdate = Directory.Exists(libPath) || oldList.Any(item => item.PluginDetails.Path == libPath);
+                var hotUpdate = Directory.Exists(libPath) || oldList.Any(item => SamePackage(item, type, libPath));
                 if (hotUpdate && !await MessageBox.Show(App.Translate("此插件已上传，是否进行热更新？"),
                     App.Translate("温馨提示"), MessageBoxButton.YesNo, MessageBoxImage.Question)) return;
                 await PluginHandlerCore.MutationGate.WaitAsync();
@@ -301,15 +300,14 @@ namespace Snet.Iot.Daq.viewModel
 
                 mutationStarted = true;
                 oldList = PluginList.ToList();
-                var oldItems = oldList.Where(item => item.PluginDetails.Path == libPath).ToList();
-                foreach (var device in GlobalConfigModel.TrayDevices.Where(device => type == PluginType.Daq
-                    ? device.DaqPluginPath == libPath : device.MqPluginPath.Contains(libPath)).ToList())
+                var names = oldList.Where(item => SamePackage(item, type, libPath)).Select(item => item.Name)
+                    .Concat(discovered.Select(item => item.Model.Name)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                foreach (var device in GlobalConfigModel.TrayDevices.Where(device => device.UsesPlugin(type, names)).ToArray())
                 {
-                    previousStates[device.ToString()] = (device.DeviceType, device.IsRun);
-                    stopped.Add(device);
+                    if (device.IsRun) stopped.Add(device);
                     await device.Stop.ExecuteAsync(null);
                 }
-                foreach (var name in oldItems.Select(item => item.Name).Concat(discovered.Select(item => item.Model.Name)).Distinct())
+                foreach (var name in names)
                     await PluginHandlerCore.PluginOperate.RemovePluginAsync(name);
                 ValidateUploadPaths();
                 if (Directory.Exists(libPath))
@@ -323,7 +321,7 @@ namespace Snet.Iot.Daq.viewModel
                 registered = true;
                 var loaded = await PluginHandlerCore.PluginOperate.InitPluginAsync(libPath, interfaceName);
                 if (loaded.Count == 0) throw new InvalidDataException("正式目录未检索到插件接口");
-                var newList = oldList.Where(item => item.PluginDetails.Path != libPath
+                var newList = oldList.Where(item => !SamePackage(item, type, libPath)
                     && !loaded.Any(plugin => plugin.Model.Name == item.Name)).ToList();
                 foreach (var item in loaded)
                 {
@@ -367,7 +365,7 @@ namespace Snet.Iot.Daq.viewModel
                 if (entered) PluginHandlerCore.MutationGate.Release();
                 foreach (var device in stopped)
                 {
-                    try { await PrivateInitAsync(device, previousStates); }
+                    try { await device.Collect.ExecuteAsync(null); }
                     catch (Exception ex) { Snet.Log.LogHelper.Error($"恢复设备失败: {device.DeviceType}, {ex.Message}"); }
                 }
                 foreach (var directory in new[] { stagingPath, committed ? backupPath : null })
@@ -383,25 +381,11 @@ namespace Snet.Iot.Daq.viewModel
                 await MessageBox.Show(feedback, App.Translate("温馨提示"), MessageBoxButton.OK, feedbackImage);
         }
 
-        /// <summary>
-        /// 按更新前状态异步恢复设备，确保调用方等待恢复结束
-        /// </summary>
-        /// <param name="d">控制台设备对象</param>
-        /// <param name="pluginStatus">插件状态</param>
-        private async Task PrivateInitAsync(ConsoleDeviceModel d, ConcurrentDictionary<string, (string type, bool status)> pluginStatus)
-        {
-            bool status = pluginStatus.TryGetValue(d.ToString(), out (string type, bool status) plugin) ? plugin.status : false;
-            if (status)
-            {
-                //采集
-                await d.Retry.ExecuteAsync(null);
-            }
-            else
-            {
-                //停止
-                await d.Stop.ExecuteAsync(null);
-            }
-        }
+        /// <summary>同一类别下按完整目录比较，兼容清单中的相对路径、绝对路径及 Windows 大小写差异。</summary>
+        private static bool SamePackage(PluginListModel item, PluginType type, string path) =>
+            item.Type == type && item.PluginDetails?.Path is { Length: > 0 } installed &&
+            string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(installed)),
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)), StringComparison.OrdinalIgnoreCase);
 
         /// <summary>
         /// 移除插件
@@ -438,9 +422,9 @@ namespace Snet.Iot.Daq.viewModel
                 if (!PluginList.Contains(selected) || details is null || !PluginDirectory.IsPackage(GlobalConfigModel.FilePath, selected.Type, details.Path))
                     throw new InvalidDataException("插件路径不合法");
 
-                var affected = GlobalConfigModel.TrayDevices.Where(d => selected.Type == PluginType.Daq
-                    ? d.DeviceType == selected.Name || details.Path == d.DaqPluginPath
-                    : d.MqPluginPath.Contains(details.Path)).ToList();
+                var names = PluginList.Where(item => SamePackage(item, selected.Type, details.Path))
+                    .Select(item => item.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var affected = GlobalConfigModel.TrayDevices.Where(device => device.UsesPlugin(selected.Type, names)).ToArray();
                 foreach (var device in affected) await device.Stop.ExecuteAsync(null);
                 var removed = await PluginHandlerCore.PluginOperate.RemovePluginAsync(details.Name);
                 if (!removed && Directory.Exists(details.Path)) throw new IOException("插件卸载失败，已保留插件清单");
@@ -450,7 +434,7 @@ namespace Snet.Iot.Daq.viewModel
                         throw new InvalidDataException("插件路径不合法");
                     Directory.Delete(details.Path, true);
                 }
-                var remaining = PluginList.Where(item => item.PluginDetails.Path != details.Path).ToList();
+                var remaining = PluginList.Where(item => !SamePackage(item, selected.Type, details.Path)).ToList();
                 if (!await ProjectHandlerCore.WriteToFileWithRetryAsync(GlobalConfigModel.UI_PluginListConfigPath, remaining.ToJson(true)))
                     throw new IOException("插件清单写入失败，请刷新后重试");
                 PluginList.Clear();
@@ -530,12 +514,19 @@ namespace Snet.Iot.Daq.viewModel
         public IAsyncRelayCommand StatusVerification => statusVerification ??= new AsyncRelayCommand(StatusVerificationAsync);
         private IAsyncRelayCommand? statusVerification;
         /// <summary>在界面线程捕获配置快照，逐个等待插件验证，再在界面上下文更新状态；不在线程池枚举绑定集合。</summary>
-        public async Task StatusVerificationAsync()
+        public Task StatusVerificationAsync() => VerifyAsync(PluginConfig.ToArray());
+
+        /// <summary>插件列表与设备选择器共用验证流程。逐项验证当前配置，返回时按参数和实例双重校验。</summary>
+        /// <param name="configs">发起操作时截取的配置引用，避免异步期间枚举被其他操作修改的界面集合。</param>
+        internal static async Task VerifyAsync(PluginConfigModel[] configs)
         {
-            foreach (var item in PluginConfig.ToList())
+            foreach (var item in configs)
             {
                 string interfaceName = string.Format(GlobalConfigModel.InterfaceFullName, item.Type);
-                item.Status = (await PluginHandlerCore.PluginOperate.StatusVerifyAsync(interfaceName, item.Name, item.Param)).Status;
+                var parameter = item.Param;
+                var result = await PluginHandlerCore.PluginOperate.StatusVerifyAsync(interfaceName, item.Name, parameter);
+                // 设备响应可能晚于用户保存新参数或导入项目，只更新本次验证的实例和参数版本。
+                PluginHandlerCore.ApplyVerification(GlobalConfigModel.PluginDict, item, parameter, result.Status);
             }
         }
 
@@ -581,22 +572,13 @@ namespace Snet.Iot.Daq.viewModel
                 if (plugin.Check(newFileName, oldFileName) &&
                     !PluginConfig.Any(item => item.Guid != plugin.Guid && item.SN == newFileName))
                 {
-                    var previousTime = plugin.Time;
-                    plugin.Param = obj.ToJson();
-                    if (!plugin.UpdateSnAndFileName(newFileName, oldFileName))
+                    var rollback = StagePluginEdit(plugin, obj.ToJson(), newFileName);
+                    if (rollback is null)
                     {
-                        plugin.Param = originalParam;
                         await MessageBox.Show(App.Translate("插件配置写入失败"), App.Translate("温馨提示"), MessageBoxButton.OK, MessageBoxImage.Error);
                         return;
                     }
-                    plugin.Time = DateTime.Now;
-                    await SavePluginConfigAsync(() =>
-                    {
-                        plugin.Param = originalParam;
-                        plugin.Time = previousTime;
-                        if (!plugin.UpdateSnAndFileName(oldFileName, newFileName))
-                            throw new IOException(App.Translate("插件配置写入失败"));
-                    });
+                    await SavePluginConfigAsync(rollback);
                 }
                 else
                 {
@@ -604,6 +586,33 @@ namespace Snet.Iot.Daq.viewModel
                     return;
                 }
             }
+        }
+
+        /// <summary>先写实例参数文件，再由调用方提交全局清单。连接参数变化时，旧参数的验证结果立即失效。</summary>
+        /// <param name="plugin">已确认仍为当前版本的插件实例。</param>
+        /// <param name="parameter">新的参数 JSON。</param>
+        /// <param name="newFileName">已通过冲突检查的实例文件名。</param>
+        /// <returns>实例写入失败时返回空。成功时返回清单提交失败所需的补偿操作。</returns>
+        internal static Action? StagePluginEdit(PluginConfigModel plugin, string parameter, string newFileName)
+        {
+            var previous = (plugin.Param, plugin.SN, plugin.Time, plugin.Status);
+            plugin.Param = parameter;
+            if (!plugin.UpdateSnAndFileName(newFileName, previous.SN))
+            {
+                plugin.Param = previous.Param;
+                return null;
+            }
+
+            if (parameter != previous.Param) plugin.Status = false;
+            plugin.Time = DateTime.Now;
+            return () =>
+            {
+                plugin.Param = previous.Param;
+                plugin.Time = previous.Time;
+                plugin.Status = previous.Status;
+                if (!plugin.UpdateSnAndFileName(previous.SN, newFileName))
+                    throw new IOException(App.Translate("插件配置写入失败"));
+            };
         }
 
         /// <summary>
@@ -670,6 +679,7 @@ namespace Snet.Iot.Daq.viewModel
             if (PluginConfigSelectedItem is not { } plugin)
                 return;
 
+            var snapshot = plugin.ConnectionSnapshot();
             GlobalConfigModel.param.SetBasics(new DaqPluginOperateModel.ReadModel());
             if ((await DialogHost.Show(GlobalConfigModel.param, GlobalConfigModel.DialogHostTag))?.ToBool() == true)
             {
@@ -677,9 +687,10 @@ namespace Snet.Iot.Daq.viewModel
                     return;
 
                 AddressModel address = new AddressModel() { Address = model.Address, Type = model.Type, EncodingType = model.EncodingType, Length = model.Length };
-                OperateResult result = await address.TestReadAddressAsync(plugin);
+                if (!await CanTestAsync(plugin, snapshot)) return;
+                OperateResult result = await address.TestReadAddressAsync(snapshot);
                 if (result.Status)
-                    plugin.Status = result.Status;
+                    PluginHandlerCore.ApplyVerification(GlobalConfigModel.PluginDict, plugin, snapshot.Param, true);
                 if (result.GetDetails(out string? msg, out ConcurrentDictionary<string, AddressValue>? data)
                 && data is not null && data.TryGetValue(address.Address, out var value))
                 {
@@ -712,6 +723,7 @@ namespace Snet.Iot.Daq.viewModel
             if (PluginConfigSelectedItem is not { } plugin)
                 return;
 
+            var snapshot = plugin.ConnectionSnapshot();
             GlobalConfigModel.param.SetBasics(new DaqPluginOperateModel.WriteModel());
             if ((await DialogHost.Show(GlobalConfigModel.param, GlobalConfigModel.DialogHostTag))?.ToBool() == true)
             {
@@ -719,9 +731,10 @@ namespace Snet.Iot.Daq.viewModel
                     return;
 
                 AddressModel address = new AddressModel() { Address = model.Address, Type = model.AddressDataType, EncodingType = model.EncodingType };
-                OperateResult result = await address.TestWriteAddressAsync(plugin, model);
+                if (!await CanTestAsync(plugin, snapshot)) return;
+                OperateResult result = await address.TestWriteAddressAsync(snapshot, model);
                 if (result.Status)
-                    plugin.Status = result.Status;
+                    PluginHandlerCore.ApplyVerification(GlobalConfigModel.PluginDict, plugin, snapshot.Param, true);
                 await Windows.Controls.message.MessageBox.Show($"{App.Translate("写入")}{(result.Status ? App.Translate("成功") : App.Translate("失败") + $":{result.Message}")}", App.Translate("结果"), Windows.Controls.@enum.MessageBoxButton.OK, result.Status ? Windows.Controls.@enum.MessageBoxImage.Information : Windows.Controls.@enum.MessageBoxImage.Error);
             }
         }
@@ -737,17 +750,28 @@ namespace Snet.Iot.Daq.viewModel
             if (PluginConfigSelectedItem is not { } plugin)
                 return;
 
+            var snapshot = plugin.ConnectionSnapshot();
             GlobalConfigModel.param.SetBasics(new MqPluginOperateModel());
             if ((await DialogHost.Show(GlobalConfigModel.param, GlobalConfigModel.DialogHostTag))?.ToBool() == true)
             {
                 if (GlobalConfigModel.param.GetBasics() is not MqPluginOperateModel model)
                     return;
 
-                OperateResult result = await plugin.TestProduceAsync(model.Topic, model.Content?.ToString() ?? string.Empty);
+                if (!await CanTestAsync(plugin, snapshot)) return;
+                OperateResult result = await snapshot.TestProduceAsync(model.Topic, model.Content?.ToString() ?? string.Empty);
                 if (result.Status)
-                    plugin.Status = result.Status;
+                    PluginHandlerCore.ApplyVerification(GlobalConfigModel.PluginDict, plugin, snapshot.Param, true);
                 await Windows.Controls.message.MessageBox.Show($"{App.Translate("生产")}{(result.Status ? App.Translate("成功") : App.Translate("失败") + $":{result.Message}")}", App.Translate("结果"), Windows.Controls.@enum.MessageBoxButton.OK, result.Status ? Windows.Controls.@enum.MessageBoxImage.Information : Windows.Controls.@enum.MessageBoxImage.Error);
             }
+        }
+
+        /// <summary>拒绝在旧对话框上执行已换参或移除的配置，避免把操作发往用户未确认的目标。</summary>
+        private static async Task<bool> CanTestAsync(PluginConfigModel plugin, PluginConfigModel snapshot)
+        {
+            if (PluginHandlerCore.IsCurrent(GlobalConfigModel.PluginDict, plugin, snapshot.Param)) return true;
+            await MessageBox.Show(App.Translate("配置已被修改，请重新打开编辑窗口"), App.Translate("温馨提示"),
+                MessageBoxButton.OK, MessageBoxImage.Information);
+            return false;
         }
 
         #endregion

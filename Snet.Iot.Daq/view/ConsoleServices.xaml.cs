@@ -206,7 +206,7 @@ public partial class ConsoleServices : UserControl
         // 首次展开后行模板才进入可视树，延迟至布局完成再定位，快速切换详情时不抢焦点。
         Dispatcher.InvokeAsync(() =>
         {
-            if (QuickPanel.IsVisible && !QuickPanel.IsKeyboardFocusWithin)
+            if (QuickPanel.IsVisible && !QuickPanel.IsKeyboardFocusWithin && MenuFocus.CanRestore(QuickPanel))
                 (ua ? UaDetails : MqttDetails).MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
         }, DispatcherPriority.Loaded);
     }
@@ -285,7 +285,7 @@ public partial class ConsoleServices : UserControl
     {
         if (sender is not FrameworkElement { DataContext: ConsoleServiceState state } || Window.GetWindow(this) is not MainWindow window) return;
         await window.ExecuteServiceAsync(action(state), state);
-        if (IsVisible && Overlay.IsVisible && sender is Ui.Button button && button.IsVisible && window.IsActive)
+        if (Overlay.IsVisible && sender is Ui.Button button && ReferenceEquals(button.DataContext, state) && MenuFocus.CanRestore(button))
             button.Focus();
     }
 
@@ -335,7 +335,7 @@ public partial class ConsoleServices : UserControl
         Overlay.Visibility = DetailsPane.Visibility = Visibility.Collapsed;
         Chevron.Symbol = Symbol.ChevronDown20;
         ServiceToggle.ClearValue(BackgroundProperty);
-        if (focus) ServiceToggle.Focus();
+        if (focus && MenuFocus.CanRestore(ServiceToggle)) ServiceToggle.Focus();
     }
 
     /// <summary>未显示的区域不参与排版或键盘导航。</summary>

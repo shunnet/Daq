@@ -723,6 +723,7 @@ html[lang^="zh"] .modal .form-field > label::after { content: "\FF1A"; }
     flex: none;
 }
 .led.on { background: var(--led-on); box-shadow: var(--glow-led); animation: led-breathe 2s infinite; }
+.led.warning { background: var(--warning); box-shadow: 0 0 8px var(--warning); }
 .led.error { background: var(--led-error); box-shadow: 0 0 8px var(--led-error); }
 @keyframes led-breathe { 50% { opacity: .6; } }
 
@@ -1781,7 +1782,8 @@ html[lang^="zh"] .device-info .row span.label::after { content: "\FF1A"; }
     border-radius: var(--radius-xs);
     cursor: pointer;
 }
-.device-more-menu button:hover { background: var(--bg-hover); }
+.device-more-menu button:disabled { opacity: .5; cursor: not-allowed; }
+.device-more-menu button:enabled:hover { background: var(--bg-hover); }
 .device-more-menu button i { color: var(--primary); }
 
 /* 控制台底部：监控（左）+ 信息（右） */

@@ -60,7 +60,7 @@ internal sealed class TrayController : IDisposable
 
     /// <summary>通知只变更代数，不枚举设备，不触发界面排版。</summary>
     private void OnDevicesChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e) =>
-        _configuration++;
+        Interlocked.Increment(ref _configuration);
 
     /// <summary>启动单路采样。注册不成功时保留主窗口及运行记录。</summary>
     internal bool Start()
@@ -87,6 +87,8 @@ internal sealed class TrayController : IDisposable
     private void ObserveServices(ConsoleModel? console)
     {
         if (ReferenceEquals(_observed, console)) return;
+        // 会话被替换后，旧菜单中的服务命令不能再作用于新实例。
+        _menu.InvalidateSession();
         if (_observed != null)
         {
             _observed.MqttServer.PropertyChanged -= ServiceChanged;
@@ -101,17 +103,25 @@ internal sealed class TrayController : IDisposable
     /// <summary>服务启停不等待下一轮设备统计，直接更新图标和已展开的菜单。告警仍由单路采样确认。</summary>
     private void ServiceChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (_disposed || _exiting) return;
-        if (e.PropertyName is nameof(ConsoleServiceState.Running) or nameof(ConsoleServiceState.IsBusy) or nameof(ConsoleServiceState.Error))
-            Present(_tracker.Frame);
+        if (e.PropertyName is not (nameof(ConsoleServiceState.Running) or nameof(ConsoleServiceState.IsBusy)
+            or nameof(ConsoleServiceState.Error) or nameof(ConsoleServiceState.Port) or nameof(ConsoleServiceState.PendingPort))) return;
+        if (!_window.Dispatcher.CheckAccess())
+        {
+            // 驱动或后台恢复流程也可能发布状态。切回窗口线程后重新核对事件归属。
+            if (!_window.Dispatcher.HasShutdownStarted) _window.Dispatcher.InvokeAsync(() => ServiceChanged(sender, e));
+            return;
+        }
+        if (_disposed || _exiting || _observed == null ||
+            (sender != _observed.MqttServer && sender != _observed.UaServer)) return;
+        Present(_tracker.Frame);
     }
 
     /// <summary>使用此刻的服务状态，防止较早启动的后台采样覆盖刚完成的启停结果。</summary>
-    private void Present(TraySnapshot frame)
+    private void Present(TraySnapshot frame, bool devicesChanged = false)
     {
         var failure = _observed?.MqttRunning == false || _observed?.UaRunning == false;
         _host.Update(TrayMenu.Summary(frame, failure), Preferences.DynamicIcon ? TrayMenu.Badge(frame, failure) : null);
-        _menu.Refresh(frame, !_busy && _observed != null);
+        _menu.Refresh(frame, !_busy && _observed != null, devicesChanged);
     }
 
     /// <summary>后台采样慢于周期时跳过该帧，避免排队和计数器交错。</summary>
@@ -126,21 +136,23 @@ internal sealed class TrayController : IDisposable
     {
         try
         {
-            long configuration = _configuration;
+            long configuration = Volatile.Read(ref _configuration);
             var models = GlobalConfigModel.TrayDevices.ToArray();
             var console = GlobalConfigModel.ActiveConsole;
             ObserveServices(console);
-            var mqtt = console?.MqttRunning;
-            var ua = console?.UaRunning;
             var options = Preferences;
             var notices = await Task.Run(() =>
             {
                 var frame = _monitor.Sample(models.Select(model => model.TraySnapshot()));
-                return _tracker.Sample(frame, mqtt, ua, n => Enabled(options, n), DateTimeOffset.Now);
+                // 聚合万台设备期间项目可能已重新加载。过期帧不能先写入告警或覆盖供菜单读取的快照。
+                if (configuration != Volatile.Read(ref _configuration) || Volatile.Read(ref _disposed)) return null;
+                return _tracker.Sample(frame, console?.MqttRunning, console?.UaRunning, n => Enabled(options, n), DateTimeOffset.Now);
             });
-            if (_disposed || _exiting || configuration != _configuration) return;
-            Present(_tracker.Frame);
-            if (configuration != _publishedConfiguration)
+            if (_disposed || _exiting || notices == null || configuration != _configuration ||
+                console != GlobalConfigModel.ActiveConsole) return;
+            bool devicesChanged = configuration != _publishedConfiguration;
+            Present(_tracker.Frame, devicesChanged);
+            if (devicesChanged)
             {
                 _publishedConfiguration = configuration;
                 _logs?.RefreshSources();
@@ -267,6 +279,7 @@ internal sealed class TrayController : IDisposable
         _restoreHidden = false;
         try
         {
+            _menu.Refresh(_tracker.Frame, false);
             await Dispatcher.Yield(DispatcherPriority.Background);
             if (!_disposed) await operation();
         }
@@ -312,13 +325,20 @@ internal sealed class TrayController : IDisposable
     /// <summary>使用控制台既有配置编辑器、服务生命周期门与停机后的设备刷新逻辑。</summary>
     private async Task ServiceAsync(ConsoleModel console, ConsoleServiceState service, TrayAction action)
     {
-        bool CanRun() => !service.IsBusy && console == GlobalConfigModel.ActiveConsole &&
+        // 确认期间插件替换可能先停再启同一服务。与 Web 一样，旧确认不授权停止新启动的实例。
+        var changedAt = service.ChangedAt;
+        bool CanRun() => !_disposed && !_exiting && !service.IsBusy && console == GlobalConfigModel.ActiveConsole &&
             (action == TrayAction.EditService || (action == TrayAction.StopService) == (service.Running == true));
 
         if (!CanRun()) return;
         if (action == TrayAction.StopService)
         {
             if (!await ConfirmAsync(string.Format(Translate("停止 {0} 将断开客户端并中断相关转发，确定继续吗？"), service.Name))) return;
+            if (CanRun() && changedAt != service.ChangedAt)
+            {
+                await Dialog.Show(Translate("服务已重新启动，请重新确认停止操作。"), service.Name);
+                return;
+            }
         }
         else
         {
@@ -404,7 +424,7 @@ internal sealed class TrayController : IDisposable
     public void Dispose()
     {
         if (_disposed) return;
-        _disposed = true;
+        Volatile.Write(ref _disposed, true);
         _timer.Stop();
         _timer.Tick -= OnTick;
         GlobalConfigModel.TrayDevices.CollectionChanged -= OnDevicesChanged;

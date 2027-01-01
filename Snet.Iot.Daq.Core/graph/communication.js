@@ -589,9 +589,14 @@ function sample(devices, previous, elapsed, now, t) {
     // 告警按角色和原始标识定位；共享目标的分支告警仍保留来源和目标的完整名称。
     const alarm = (key, name, message, severity = 3, time = now, trace = 's:' + key.slice(key.indexOf(':') + 1)) =>
         alarms.set(key, { name, message, severity, now: time, trace });
-    // 仅计算已收到结果的逻辑点；首批数据尚未处理完时，未上报点既不算失败也不触发告警。
+    // 与托盘共用已采样点位口径，避免点位数相差很大的设备按台数平均后掩盖异常。
+    let sampled = 0, valid = 0;
     for (const d of devices) {
-        d.quality = d.valid == null || !d.sampled ? null : (100 * d.valid) / d.sampled;
+        d.quality = !d.running || d.valid == null || !d.sampled ? null : (100 * d.valid) / d.sampled;
+        if (d.quality != null) {
+            sampled += d.sampled;
+            valid += d.valid;
+        }
         // 插件错误与点位质量是两条独立信号。重连优先显示，但不篡改上次采样的质量。
         const failed = d.running && d.pluginFailed;
         const bad = d.running && d.quality != null && d.quality < 100;
@@ -605,8 +610,9 @@ function sample(devices, previous, elapsed, now, t) {
             d.state = 2;
             d.status = d.blocked ? t.paused : t.warning;
         } else {
-            d.state = d.sampled ? 0 : 1;
-            d.status = d.sampled ? t.running : t.unknown;
+            // 空点表允许仅运行通信通道；已配置点位但尚无样本的设备仍显示未采集。
+            d.state = d.sampled || d.points === 0 ? 0 : 1;
+            d.status = d.state === 0 ? t.running : t.unknown;
         }
         if (failed) {
             d.failureTime = d.lastIncident || previous.get(d.id)?.failureTime || now;
@@ -625,11 +631,14 @@ function sample(devices, previous, elapsed, now, t) {
         d.branches = new Map();
         for (const edge of d.targets) {
             d.branches.set(edge.id, edge);
-            const old = last?.branches.get(edge.id);
+            // 同一配置标识可能已在两帧之间换过实例，即使计数更高也必须重建基线。
+            const prior = last?.branches.get(edge.id);
+            const old = prior?.session === edge.session ? prior : null;
             edge.rate =
                 !d.running || failed || d.blocked
                     ? 0
-                    : old && last.running && edge.sent >= old.sent && elapsed > 0
+                    : old && last.running && !last.pluginFailed && !last.blocked && edge.success != null &&
+                      old.success != null && edge.sent >= old.sent && elapsed > 0
                       ? (edge.sent - old.sent) / elapsed
                       : null;
             // 只有单目标采集端使用微趋势。按来源和目标继承最近 16 帧，避免混入共享转发端的总速率。
@@ -641,16 +650,9 @@ function sample(devices, previous, elapsed, now, t) {
                 edge.recent.push([now, edge.rate]);
             }
             edge.live = d.running && !failed && !d.blocked && edge.success === true && d.valid > 0;
-            edge.state = !d.running || failed ? 1 : d.blocked ? 2 : edge.success === false ? 3 : edge.success ? 0 : 1;
-            edge.status = !d.running || failed
-                ? (failed ? t.waiting : t.stopped)
-                : d.blocked
-                  ? t.paused
-                  : edge.success == null
-                    ? t.waiting
-                    : edge.success
-                      ? t.connected
-                      : t.failed;
+            edge.state = !d.running ? 1 : d.blocked ? 2 : failed || edge.success == null ? 1 : edge.success ? 0 : 3;
+            edge.status = !d.running ? t.stopped : d.blocked ? t.paused :
+                failed || edge.success == null ? t.waiting : edge.success ? t.connected : t.failed;
             let target = targets.get(edge.id);
             if (!target) {
                 target = {
@@ -671,7 +673,7 @@ function sample(devices, previous, elapsed, now, t) {
                 sourceRate = (sourceRate ?? 0) + edge.rate;
             }
             target.updated = Math.max(target.updated, edge.updated);
-            if (!failed && edge.since && (!target.since || edge.since < target.since)) target.since = edge.since;
+            if (edge.state === 0 && edge.since && (!target.since || edge.since < target.since)) target.since = edge.since;
             if (edge.state === 0 && old?.state === 3)
                 recovered.add('failed:' + JSON.stringify([d.id, edge.id]));
             if (edge.state === 0 && old?.delay >= latencyLimitMs && edge.delay < latencyLimitMs)
@@ -686,19 +688,18 @@ function sample(devices, previous, elapsed, now, t) {
         appendTrend(d.trend, now, d.quality, sourceRate);
     }
     for (const target of targets.values()) {
-        // 共享目标有任一分支失败时显示故障，避免被最后一条成功连接掩盖。
+        // 与托盘按同一优先级合并。单个来源路径冲突不会暂停其他正常转发来源，发送失败优先提示。
         const chosen =
             target.edges.find((e) => e.state === 3) ??
-            target.edges.find((e) => e.state === 2) ??
             target.edges.find((e) => e.state === 0) ??
+            target.edges.find((e) => e.state === 2) ??
             target.edges.find((e) => e.status === t.waiting) ??
             target.edges[0];
         target.state = chosen.state;
         target.status = chosen.status;
         target.uptime = target.since ? Math.max(0, Math.floor((now - target.since) / 1000)) : 0;
     }
-    const active = devices.filter((d) => d.quality != null);
-    const average = active.length ? active.reduce((sum, d) => sum + d.quality, 0) / active.length : null;
+    const average = sampled ? (100 * valid) / sampled : null;
     return { devices, targets: [...targets.values()], alarms, recovered, average, now };
 }
 

@@ -46,10 +46,6 @@
                     <i:EventTrigger EventName="TextChanged">
                         <snet:EventCommand Command="{Binding AutoSuggestBox_TextChanged}" />
                     </i:EventTrigger>
-                    <!--  右键按下  -->
-                    <i:EventTrigger EventName="PreviewMouseRightButtonDown">
-                        <snet:EventCommand Command="{Binding TreeView_PreviewMouseRightButtonDown}" />
-                    </i:EventTrigger>
                 </i:Interaction.Triggers>
             </uis:AutoSuggestBox>
             <Menu Grid.Column="1" HorizontalAlignment="Right">

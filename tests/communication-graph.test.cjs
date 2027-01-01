@@ -474,3 +474,41 @@ test('千台设备独立滚动三分钟，重复时间戳只保留最后一帧',
     assert.equal(rows.length, 181);
     assert.equal(rows.at(-1).total, 10);
 });
+
+test('两端按已采样点数汇总质量，空点表运行时与控制台一致', () => {
+    const { tick } = session();
+    const empty = { ...device('empty', 0), points: 0, sampled: 0, valid: null, targets: [] };
+    const pending = { ...device('waiting', 0), sampled: 0, valid: null, targets: [] };
+    const frame = tick({ ...device('a', 0), valid: 0, sampled: 1 }, { ...device('b', 0), valid: 3, sampled: 3 }, empty, pending);
+    assert.equal(frame.average, 75);
+    assert.equal(empty.state, 0);
+    assert.equal(pending.state, 1);
+    assert.equal(tick({ ...empty }).average, null);
+});
+
+test('快速更换转发实例或采集重连后重新观察基线，不沿用旧速率和微趋势', () => {
+    const { tick } = session();
+    function source(sent, session, pluginFailed = false) {
+        const d = device('a', sent);
+        d.pluginFailed = pluginFailed;
+        d.targets[0].session = session;
+        return tick(d).devices[0].targets[0];
+    }
+    assert.equal(source(2, 1).rate, null);
+    assert.equal(source(5, 1).rate, 3);
+    assert.equal(source(42, 2).rate, null);
+    assert.equal(source(55, 2).recent.length, 1);
+    assert.equal(source(60, 2, true).state, 1);
+    assert.equal(source(68, 2).rate, null);
+    assert.equal(source(71, 2).rate, 3);
+});
+
+test('路径冲突仅暂停对应来源，共用转发端仍按其余可用连接显示', () => {
+    const { tick } = session();
+    const blocked = { ...device('a', 30), blocked: true };
+    const frame = tick(blocked, device('b', 20));
+    assert.equal(blocked.targets[0].state, 2);
+    assert.equal(frame.targets[0].state, 0);
+    assert.equal(frame.alarms.has('blocked:a'), true);
+    assert.equal(tick({ ...blocked }, device('b', 25, false)).targets[0].state, 3);
+});

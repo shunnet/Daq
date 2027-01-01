@@ -43,6 +43,9 @@ namespace Snet.Iot.Daq
         /// </summary>
         private async Task LanguageHandler_OnLanguageEventAsync(object? sender, EventLanguageResult e)
         {
+            // 两个插件选择视图绑定的是同一份状态提示。只重译文本，不触发驱动重验或覆盖原状态。
+            foreach (var plugin in GlobalConfigModel.PluginDict.Values)
+                plugin.StatusMessage = App.Translate(plugin.Status ? "正常" : "异常");
             SystemTitle = $"{await LanguageHandler.GetLanguageValueAsync("SystemTitle", App.LanguageOperate)}{(_settings.IsRunAsAdmin() ? " [ " + await LanguageHandler.GetLanguageValueAsync("管理员运行", App.LanguageOperate) + " ]" : string.Empty)}";
         }
 

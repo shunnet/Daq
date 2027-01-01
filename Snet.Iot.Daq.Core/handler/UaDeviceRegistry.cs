@@ -99,8 +99,16 @@ public sealed class UaDeviceRegistry
     /// <summary>记录注册成功（服务端已接管该对象）；之后同一对象的调用一律 <see cref="Decision.Skip"/>。</summary>
     /// <param name="key">设备键。</param>
     /// <param name="identity">已注册的 IDaq 对象。</param>
-    public void Succeeded(string key, object identity)
-        => states[key] = new DeviceState(identity, Phase.Registered, 0, 0);
+    public void Succeeded(string key, object identity) => TrySucceed(key, identity);
+
+    /// <summary>仅提交仍归本次设备对象持有的注册占位。若停止时已撤销占位，迟到的成功结果须由桥接调用方清理。</summary>
+    /// <param name="key">采集配置标识，设备重启时保持不变。</param>
+    /// <param name="identity">本次实际注入服务的采集对象，按引用区分新旧实例。</param>
+    /// <returns>成功接管当前登记返回真，已撤销或其他实例持有登记时返回假。</returns>
+    internal bool TrySucceed(string key, object identity) =>
+        states.TryGetValue(key, out var current) && current.Phase == Phase.InFlight &&
+        ReferenceEquals(current.Identity, identity) &&
+        states.TryUpdate(key, new DeviceState(identity, Phase.Registered, 0, 0), current);
 
     /// <summary>记录注册失败，按连续失败次数计算下次重试时刻；永久失败只等设备换成新对象后再试。</summary>
     /// <param name="key">设备键。</param>
@@ -108,9 +116,12 @@ public sealed class UaDeviceRegistry
     /// <param name="permanent">失败与时间无关（例如没有可注册的点位），不必按时间重试。</param>
     public void Failed(string key, object identity, bool permanent)
     {
-        int failures = states.TryGetValue(key, out DeviceState? current) && ReferenceEquals(current.Identity, identity) ? current.Failures + 1 : 1;
+        // 停止期间可能已经撤销或换代。旧设备返回的失败不能让新对象进入退避。
+        if (!states.TryGetValue(key, out var current) || current.Phase != Phase.InFlight ||
+            !ReferenceEquals(current.Identity, identity)) return;
+        int failures = current.Failures + 1;
         long retryAfter = permanent ? long.MaxValue : clock() + (long)NextDelay(failures).TotalMilliseconds;
-        states[key] = new DeviceState(identity, Phase.Failed, retryAfter, failures);
+        states.TryUpdate(key, new DeviceState(identity, Phase.Failed, retryAfter, failures), current);
     }
 
     /// <summary>放弃本次尝试（例如调用方正在停止）：撤销占位，下次调用立即重新尝试。</summary>
@@ -125,11 +136,13 @@ public sealed class UaDeviceRegistry
     /// <param name="identity">即将停止的 IDaq 对象。</param>
     public bool Release(string key, object identity)
     {
-        if (!states.TryGetValue(key, out DeviceState? current)) return false;
-        // 登记属于另一个（更新的）对象：不动它，也不需要取消。
-        if (!ReferenceEquals(current.Identity, identity)) return false;
-        if (!states.TryRemove(new KeyValuePair<string, DeviceState>(key, current))) return false;
-        return current.Phase == Phase.Registered;
+        while (states.TryGetValue(key, out var current) && ReferenceEquals(current.Identity, identity))
+        {
+            // 观察与移除之间若刚好注册完成，重读阶段以确保调用方负责摘除已经生效的绑定。
+            if (states.TryRemove(new KeyValuePair<string, DeviceState>(key, current)))
+                return current.Phase == Phase.Registered;
+        }
+        return false;
     }
 
     /// <summary>第 n 次连续失败后的等待时间：30 s、60 s、120 s…，不超过 <see cref="MaxRetry"/>。</summary>

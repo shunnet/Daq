@@ -4,17 +4,18 @@
 @using Snet.Iot.Daq.Web.Services
 @inject LocalizationService Localization
 @inject AppStateService AppState
+@inject ProjectTreeState<IProjectDetailsTreeViewModel> Tree
 
 <div class="project-tree detail-tree">
     @foreach (var node in SnapshotNodes())
     {
-        <div class="tree-node">
-            <div class="tree-node-row @(node.IsSelected ? "selected" : "")" @onclick="() => OnNodeClick.InvokeAsync(node)"
-                 @ondblclick:stopPropagation @ondblclick="() => node.IsExpanded = !node.IsExpanded">
+        <div class="tree-node" @key="node">
+            <div class="tree-node-row @(ReferenceEquals(Tree.Selected, node) ? "selected" : "")" @onclick="() => OnNodeClick.InvokeAsync(node)"
+                 @ondblclick:stopPropagation @ondblclick="() => Tree.Toggle(node)">
                 @if (node.Children.Count > 0)
                 {
-                    <button class="tree-toggle" @onclick:stopPropagation @onclick="() => node.IsExpanded = !node.IsExpanded">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14" style="transform: rotate(@(node.IsExpanded ? 90 : 0)deg); transition: transform .15s">
+                    <button class="tree-toggle" @onclick:stopPropagation @onclick="() => Tree.Toggle(node)">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14" style="transform: rotate(@(Tree.IsExpanded(node) ? 90 : 0)deg); transition: transform .15s">
                             <path d="M9 18l6-6-6-6" />
                         </svg>
                     </button>
@@ -46,7 +47,7 @@
                 }
                 @if (ActionsTemplate is not null)
                 {
-                    <span class="tree-actions">
+                    <span class="tree-actions" @onclick:stopPropagation @ondblclick:stopPropagation>
                         <span class="tree-actions-expand @(IsActionOpen(node) ? "open" : "")">
                             @ActionsTemplate(node)
                         </span>
@@ -60,7 +61,7 @@
                     </span>
                 }
             </div>
-            @if (node.IsExpanded && node.Children.Count > 0)
+            @if (Tree.IsExpanded(node) && node.Children.Count > 0)
             {
                 <ProjectDetailTree Nodes="@node.Children" OnNodeClick="@OnNodeClick" ActionsTemplate="@ActionsTemplate" />
             }

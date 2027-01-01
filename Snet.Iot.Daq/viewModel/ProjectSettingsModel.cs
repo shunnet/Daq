@@ -8,6 +8,7 @@ using Snet.Iot.Daq.Core.@interface;
 using Snet.Iot.Daq.Core.mvvm;
 using Snet.Iot.Daq.data;
 using Snet.Iot.Daq.handler;
+using Snet.Iot.Daq.tray;
 using Snet.Iot.Daq.view;
 using Snet.Model.@enum;
 using Snet.Utility;
@@ -77,7 +78,7 @@ namespace Snet.Iot.Daq.viewModel
         /// <summary>
         /// 设备选中的节点
         /// </summary>
-        public ProjectDetailsTabControlModel DetailsNodeSelectedItem
+        public ProjectDetailsTabControlModel? DetailsNodeSelectedItem
         {
             get => GetProperty(() => DetailsNodeSelectedItem);
             set => SetProperty(() => DetailsNodeSelectedItem, value);
@@ -165,10 +166,7 @@ namespace Snet.Iot.Daq.viewModel
                     await Windows.Controls.message.MessageBox.Show(App.Translate("存在空数据！"), App.Translate("温馨提示"), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
                     return;
                 }
-                ProjectNode.Add(item);
-                ProjectNodeSelectedItem = item;
-                await item.SetAsync(ProjectNode);
-                await GlobalConfigModel.RefreshAsync();
+                await AddNodeAsync(item);
             }
         }
 
@@ -195,79 +193,82 @@ namespace Snet.Iot.Daq.viewModel
         /// </summary>
         public IAsyncRelayCommand ImportProject => importProject ??= new AsyncRelayCommand(ImportProjectAsync);
         private IAsyncRelayCommand? importProject;
+        /// <summary>覆盖前先在独立集合中读取并验证项目。空数组与空对象均不能作为清空现有项目的指令。</summary>
+        /// <param name="file">用户选择的项目文件路径。</param>
+        /// <returns>至少包含一个根节点的项目树，此时尚未写入地址库或全局项目。</returns>
+        /// <exception cref="InvalidDataException">文件过大、根集合为空或含无效根节点。</exception>
+        internal static async Task<ObservableCollection<IProjectTreeViewModel>> ReadImportAsync(string file)
+        {
+            if (new FileInfo(file).Length > ProjectHandlerCore.MaxImportSize)
+                throw new InvalidDataException("项目文件超过大小限制");
+
+            return ProjectHandlerCore.ParseImport(await File.ReadAllTextAsync(file));
+        }
+
         private async Task ImportProjectAsync()
         {
             string file = GlobalConfigModel.SelectFiles("json");
             if (!string.IsNullOrEmpty(file))
             {
-                ObservableCollection<IProjectTreeViewModel>? models;
+                ObservableCollection<IProjectTreeViewModel> models;
                 try
                 {
-                    const long maxProjectFileSize = 10 * 1024 * 1024;
-                    if (new FileInfo(file).Length > maxProjectFileSize)
-                        throw new InvalidDataException("项目文件超过大小限制");
-                    models = (await File.ReadAllTextAsync(file)).ToJsonEntity<ObservableCollection<IProjectTreeViewModel>>();
+                    models = await ReadImportAsync(file);
                 }
-                catch (Exception ex) when (ex is IOException or System.Text.Json.JsonException or SQLite.SQLiteException or ArgumentException)
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException
+                    or System.Text.Json.JsonException or Newtonsoft.Json.JsonException or ArgumentException)
                 {
                     Snet.Log.LogHelper.Error($"项目导入失败: {ex.Message}");
                     await Windows.Controls.message.MessageBox.Show(App.Translate("导入失败"),
                         App.Translate("温馨提示"), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
                     return;
                 }
-                if (models == null)
+                if (ProjectNode.Count > 0)
                 {
-                    await Windows.Controls.message.MessageBox.Show(App.Translate("导入失败"), App.Translate("温馨提示"), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
-                }
-                else
-                {
-                    if (ProjectNode.Count > 0)
+                    if (!await Windows.Controls.message.MessageBox.Show(App.Translate("确定覆盖当前项目列表吗？"), App.Translate("温馨提示"), Windows.Controls.@enum.MessageBoxButton.OKCancel, Windows.Controls.@enum.MessageBoxImage.Information))
                     {
-                        if (!await Windows.Controls.message.MessageBox.Show(App.Translate("确定覆盖当前项目列表吗？"), App.Translate("温馨提示"), Windows.Controls.@enum.MessageBoxButton.OKCancel, Windows.Controls.@enum.MessageBoxImage.Information))
-                        {
-                            return;
-                        }
+                        return;
                     }
+                }
 
-                    try
-                    {
-                        var addresses = AddressStore.Import<AddressModel>(GlobalConfigModel.sqliteOperate, GlobalConfigModel.DbLock,
-                            ProjectHandlerCore.GetReferencedAddresses(models));
-                        foreach (var address in addresses) GlobalConfigModel.AddressDict.TryAdd(address.Guid, address);
-                    }
-                    catch (Exception ex) when (ex is InvalidDataException or SQLite.SQLiteException)
-                    {
-                        Snet.Log.LogHelper.Error($"项目地址导入失败: {ex.Message}");
-                        await Windows.Controls.message.MessageBox.Show(App.Translate("导入失败"),
-                            App.Translate("温馨提示"), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
-                        return;
-                    }
-                    //设置父级关系
+                List<AddressModel> addresses;
+                List<AddressModel> inserted;
+                try
+                {
                     models.InitChildrenParent();
-                    // 已存在的点位与插件以当前配置为准，导出的项目副本也必须与运行时一致。
-                    ProjectHandlerCore.RefreshBindings(models, GlobalConfigModel.AddressDict, GlobalConfigModel.PluginDict);
-                    // 先验证持久化成功，再替换现有树；失败时原项目保持不变。
-                    if (!await ProjectHandler.SaveConfigAsync(models, GlobalConfigModel.UI_ProjectConfigPath))
-                    {
-                        await Windows.Controls.message.MessageBox.Show(App.Translate("项目配置写入失败，请检查磁盘和文件占用情况"),
-                            App.Translate("温馨提示"), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
+                    addresses = AddressStore.Import<AddressModel>(GlobalConfigModel.sqliteOperate, GlobalConfigModel.DbLock,
+                        ProjectHandlerCore.GetReferencedAddresses(models), out inserted);
+                    // 仅在临时项目中绑定 SQLite 实际写入的地址。项目文件落盘后才允许其他界面看到新增地址。
+                    ProjectHandlerCore.RefreshBindings(models, addresses.ToDictionary(item => item.Guid, item => (IAddressModel)item),
+                        GlobalConfigModel.PluginDict);
+                    if (!await ProjectHandler.SaveChangeAsync(models, () =>
+                        AddressStore.RollbackImport(GlobalConfigModel.sqliteOperate, GlobalConfigModel.DbLock, inserted)))
                         return;
-                    }
-                    models.RebindGlobals();
-                    GlobalConfigModel.pluginSettings.RefreshImportedConfigs();
-                    // 保持全局集合实例稳定，控制台与项目界面继续使用同一集合。
-                    GlobalConfigModel.ProjectDict.Clear();
-                    foreach (var node in models) GlobalConfigModel.ProjectDict.Add(node);
-                    ProjectNode = GlobalConfigModel.ProjectDict;
-                    ProjectNodeSelectedItem = ProjectHandlerCore.GetFirstSelectItem(ProjectNode);
-                    DetailsNode.Clear();
-                    if (ProjectNodeSelectedItem?.NodeType == ProjectNodeType.Device)
-                    {
-                        await AddSelectDeviceNodeAsync(ProjectNodeSelectedItem);
-                    }
-                    await GlobalConfigModel.RefreshAsync();
-                    await Windows.Controls.message.MessageBox.Show(App.Translate("导入成功"), App.Translate("温馨提示"), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Information);
                 }
+                catch (Exception ex) when (ex is InvalidDataException or SQLite.SQLiteException)
+                {
+                    Snet.Log.LogHelper.Error($"项目地址导入失败: {ex.Message}");
+                    await Windows.Controls.message.MessageBox.Show(App.Translate("导入失败"),
+                        App.Translate("温馨提示"), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
+                    return;
+                }
+                foreach (var address in addresses) GlobalConfigModel.AddressDict.TryAdd(address.Guid, address);
+                models.RebindGlobals();
+                GlobalConfigModel.pluginSettings.RefreshImportedConfigs();
+                // 保持全局集合实例稳定，控制台与项目界面继续使用同一集合。
+                GlobalConfigModel.ProjectDict.Clear();
+                foreach (var node in models) GlobalConfigModel.ProjectDict.Add(node);
+                ProjectNode = GlobalConfigModel.ProjectDict;
+                ProjectNodeSelectedItem = ProjectHandlerCore.GetFirstSelectItem(ProjectNode);
+                DetailsNode.Clear();
+                DetailsNodeSelectedItem = null;
+                TabControlVisibility = Visibility.Collapsed;
+                if (ProjectNodeSelectedItem?.NodeType == ProjectNodeType.Device)
+                {
+                    await AddSelectDeviceNodeAsync(ProjectNodeSelectedItem);
+                }
+                await GlobalConfigModel.RefreshAsync();
+                await Windows.Controls.message.MessageBox.Show(App.Translate("导入成功"), App.Translate("温馨提示"), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Information);
             }
         }
 
@@ -290,10 +291,7 @@ namespace Snet.Iot.Daq.viewModel
                     await Windows.Controls.message.MessageBox.Show(App.Translate("存在空数据！"), App.Translate("温馨提示"), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
                     return;
                 }
-                target.Children.Add(item);
-                ProjectNodeSelectedItem = item; //在把子集设置为选中的节点
-                await item.SetAsync(ProjectNode);
-                await GlobalConfigModel.RefreshAsync();
+                await AddNodeAsync(item, target);
             }
         }
 
@@ -317,7 +315,7 @@ namespace Snet.Iot.Daq.viewModel
                     return;
                 }
                 target.Name = item.Name;
-                await target.SetAsync(ProjectNode);
+                if (!await ProjectHandler.SaveChangeAsync(ProjectNode, () => target.Name = name)) return;
                 await GlobalConfigModel.RefreshAsync();
             }
         }
@@ -342,17 +340,34 @@ namespace Snet.Iot.Daq.viewModel
 
                 if (ProjectNode.QueryDeviceUnique(item))
                 {
-                    target.Children.Add(item);
-                    ProjectNodeSelectedItem = item; //在把子集设置为选中的节点
-                    await item.SetAsync(ProjectNode);
-                    await AddSelectDeviceNodeAsync(item);
-                    await GlobalConfigModel.RefreshAsync();
+                    await AddNodeAsync(item, target);
                 }
                 else
                 {
                     await Windows.Controls.message.MessageBox.Show(App.Translate("此设备已添加！"), App.Translate("温馨提示"), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Error);
                 }
             }
+        }
+
+        /// <summary>顶级项、子项目和设备共用一次提交。成功后再打开设备详情，失败时只移除新增节点。</summary>
+        /// <param name="item">新建项目或设备。</param>
+        /// <param name="parent">所属项目，为空时加入根集合。</param>
+        private async Task AddNodeAsync(IProjectTreeViewModel item, IProjectTreeViewModel? parent = null)
+        {
+            var nodes = parent?.Children ?? ProjectNode;
+            nodes.Add(item);
+            ProjectNode.InitChildrenParent();
+            parent?.UpdateSpecialData();
+            if (!await ProjectHandler.SaveChangeAsync(ProjectNode, () =>
+            {
+                nodes.Remove(item);
+                parent?.UpdateSpecialData();
+            })) return;
+            ProjectNodeSelectedItem = item;
+            ProjectNode.EnsureSingleSelection(item);
+            item.ExpandParents();
+            if (item.NodeType == ProjectNodeType.Device) await AddSelectDeviceNodeAsync(item);
+            await GlobalConfigModel.RefreshAsync();
         }
 
         /// <summary>
@@ -366,18 +381,19 @@ namespace Snet.Iot.Daq.viewModel
             {
                 if (await Windows.Controls.message.MessageBox.Show(App.Translate("确定移除选中的项吗？"), App.Translate("温馨提示"), Windows.Controls.@enum.MessageBoxButton.OKCancel, Windows.Controls.@enum.MessageBoxImage.Question))
                 {
-                    //拷贝
                     var parent = target.Parent;
-                    //移除
-                    ProjectNode.RemoveNode(target);
-                    //更新特殊数据
-                    parent?.UpdateSpecialData();
-                    //清理tab
+                    var siblings = parent?.Children ?? ProjectNode;
+                    int index = siblings.IndexOf(target);
+                    if (index < 0 || !ProjectNode.RemoveNode(target)) return;
+                    if (!await ProjectHandler.SaveChangeAsync(ProjectNode, () =>
+                    {
+                        siblings.Insert(Math.Min(index, siblings.Count), target);
+                        parent?.UpdateSpecialData();
+                    })) return;
+
+                    // 写盘成功后再关闭相关标签，保留等待期间用户主动切换到的其他设备。
                     RemoveSelectDeviceNode(target);
-                    // 清空选中项，防止绑定未更新
-                    ProjectNodeSelectedItem = null;
-                    //保存配置
-                    await ProjectHandler.SaveConfigAsync(ProjectNode, GlobalConfigModel.UI_ProjectConfigPath);
+                    if (ReferenceEquals(ProjectNodeSelectedItem, target)) ProjectNodeSelectedItem = null;
                     await GlobalConfigModel.RefreshAsync();
                     await Windows.Controls.message.MessageBox.Show(App.Translate("移除成功"), App.Translate("温馨提示"), Windows.Controls.@enum.MessageBoxButton.OK, Windows.Controls.@enum.MessageBoxImage.Information);
                 }
@@ -522,10 +538,10 @@ namespace Snet.Iot.Daq.viewModel
             {
                 IProjectTreeViewModel? model = treeItem.DataContext.GetSource<IProjectTreeViewModel>();
                 ProjectNodeSelectedItem = model;
-                if (ProjectNodeSelectedItem is not null)
-                    await ProjectNodeSelectedItem.SetAsync(ProjectNode);
-                treeItem.Focus();
+                // 在鼠标事件内完成定位。异步保存结束时光标可能已经进入另一个菜单，不能再抢回焦点。
                 e.Handled = true;
+                if (MenuFocus.CanRestore(treeItem)) treeItem.Focus();
+                if (model != null && !treeItem.IsSelected) await model.SetAsync(ProjectNode);
             }
             else
             {
@@ -538,17 +554,15 @@ namespace Snet.Iot.Daq.viewModel
         /// <summary>
         /// 选中触发
         /// </summary>
-        public IAsyncRelayCommand TreeView_SelectedItemChanged => treeView_SelectedItemChanged ??= new AsyncRelayCommand<RoutedPropertyChangedEventArgs<object>>(TreeView_SelectedItemChangedAsync);
+        public IAsyncRelayCommand TreeView_SelectedItemChanged => treeView_SelectedItemChanged ??= new AsyncRelayCommand<RoutedPropertyChangedEventArgs<object>>(TreeView_SelectedItemChangedAsync, AsyncRelayCommandOptions.AllowConcurrentExecutions);
         private IAsyncRelayCommand? treeView_SelectedItemChanged;
         private async Task TreeView_SelectedItemChangedAsync(RoutedPropertyChangedEventArgs<object>? e)
         {
-            if (e?.NewValue is not IProjectTreeViewModel model)
-                return;
-            await model.SetAsync(ProjectNode);
-            if (model?.NodeType == ProjectNodeType.Device)
-            {
-                await AddSelectDeviceNodeAsync(model);
-            }
+            // 先完成界面联动，再串行写入选中状态，避免磁盘较慢时旧页面遮住用户刚选中的设备。
+            ProjectNodeSelectedItem = e?.NewValue as IProjectTreeViewModel;
+            if (ProjectNodeSelectedItem is not { } model) return;
+            if (model.NodeType == ProjectNodeType.Device) await AddSelectDeviceNodeAsync(model);
+            if (ReferenceEquals(ProjectNodeSelectedItem, model)) await model.SetAsync(ProjectNode);
         }
 
 
@@ -620,7 +634,9 @@ namespace Snet.Iot.Daq.viewModel
             var select = ProjectNode.FindByDaqGuid(selectedItem.Project.DaqDetails);
             if (select is null)
                 return Task.CompletedTask;
+            ProjectNodeSelectedItem = select;
             ProjectNode.EnsureSingleSelection(select);
+            select.ExpandParents();
             return Task.CompletedTask;
         }
 
@@ -689,6 +705,8 @@ namespace Snet.Iot.Daq.viewModel
                 IProjectTreeViewModel? project = ProjectNode.FindByName(QueryContent);
                 if (project is not null)
                 {
+                    ProjectNodeSelectedItem = project;
+                    if (project.NodeType == ProjectNodeType.Device) await AddSelectDeviceNodeAsync(project);
                     await project.SetAsync(ProjectNode);
                 }
                 else

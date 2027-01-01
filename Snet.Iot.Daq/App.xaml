@@ -11,6 +11,17 @@
                 <!--  加载默认样式  -->
                 <ResourceDictionary Source="pack://application:,,,/Snet.Windows.Core;component/themes/DarkTheme.xaml" />
             </ResourceDictionary.MergedDictionaries>
+            <!-- 托盘的一级和级联菜单共用贴边细线。上下各 4，加上菜单项自身的 1，与悬停背景侧边等距。 -->
+            <Style x:Key="TrayDivider" TargetType="Separator">
+                <Setter Property="Margin" Value="0,4"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Separator">
+                            <Border Height="1" SnapsToDevicePixels="True" Background="{DynamicResource DividerStrokeColorDefaultBrush}"/>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
         </ResourceDictionary>
     </Application.Resources>
 </Application>

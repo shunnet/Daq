@@ -1,6 +1,7 @@
 using CommunityToolkit.Mvvm.Input;
 using Snet.Iot.Daq.Core.mvvm;
 using Snet.Iot.Daq.handler;
+using Snet.Iot.Daq.tray;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -36,7 +37,7 @@ namespace Snet.Iot.Daq.viewModel
                 ItemsControl.ItemsControlFromItemContainer(row) is DataGrid grid)
             {
                 grid.SelectedItem = row.Item;
-                row.Focus();
+                if (MenuFocus.CanRestore(row)) row.Focus();
             }
             else if (ContextMenuHandler.FindAncestor<DataGrid>(source) is { } owner)
             {

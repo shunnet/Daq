@@ -89,7 +89,7 @@
                         <div class="row"><i class="bi bi-clock-history"></i><span class="label">@T("更新时间")</span><span class="num">@rt.UpdateTime</span></div>
                     </div>
                     <div class="device-footer">
-                        <Led State="@(rt.LedGreen ? "on" : rt.LedRed ? "error" : "off")" />
+                        <Led State="@(rt.LedGreen ? "on" : rt.LedRed ? "error" : rt.CollectStatus == "告警" ? "warning" : "off")" />
                         @if (_isAdmin)
                         {
                             <div class="device-more">
@@ -106,8 +106,8 @@
                                         <button @onclick="() => WebApiStartAsync(rt)"><i class="bi bi-play-circle"></i>@T("WebApi 启动")</button>
                                         <button @onclick="() => WebApiStopAsync(rt)"><i class="bi bi-stop-circle"></i>@T("WebApi 停止")</button>
                                         <button @onclick="() => WebApiExampleAsync(rt)"><i class="bi bi-braces"></i>@T("WebApi 请求示例")</button>
-                                        <button @onclick="() => SoftCollectAsync(rt, true)"><i class="bi bi-star"></i>@T("添加软启采集")</button>
-                                        <button @onclick="() => SoftCollectAsync(rt, false)"><i class="bi bi-slash-circle"></i>@T("取消软启采集")</button>
+                                        <button disabled="@rt.IsSoftStart" @onclick="() => SoftCollectAsync(rt, true)"><i class="bi bi-star"></i>@T("添加软启采集")</button>
+                                        <button disabled="@(!rt.IsSoftStart)" @onclick="() => SoftCollectAsync(rt, false)"><i class="bi bi-slash-circle"></i>@T("取消软启采集")</button>
                                     </div>
                                 }
                             </div>
@@ -362,12 +362,11 @@
     private async Task SoftCollectAsync(DeviceRuntime rt, bool on)
     {
         _moreOpen = null;
+        var device = rt.ProjectNode;
         await OperateInfoAsync($"{(on ? "添加软启采集" : "取消软启采集")}：{rt.DeviceName}");
-        rt.SetSoftCollect(on);
-        if (!await AppState.SaveProjectsAsync())
+        if (await AppState.SetSoftStartAsync(device, on) is { } error)
         {
-            rt.SetSoftCollect(!on);
-            Toast.Error(T("项目配置写入失败"));
+            Toast.Error(T(error));
             return;
         }
         Toast.Success(on ? T("添加软启采集成功") : T("取消软启采集成功"));

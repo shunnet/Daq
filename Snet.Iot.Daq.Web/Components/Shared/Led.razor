@@ -3,13 +3,14 @@
 <span class="led @(StateClass)" style="@Style"></span>
 
 @code {
-    /// <summary>on=绿色呼吸 / error=红色 / 默认灰</summary>
+    /// <summary>on=绿色呼吸 / warning=橙色 / error=红色 / 默认灰</summary>
     [Parameter] public string State { get; set; } = "off";
     [Parameter] public string? Style { get; set; }
 
     private string StateClass => State switch
     {
         "on" => "on",
+        "warning" => "warning",
         "error" => "error",
         _ => ""
     };

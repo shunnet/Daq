@@ -23,7 +23,7 @@
     <Grid x:Name="mainGrid">
         <Grid.Resources>
             <!-- 弹出菜单复用 Deploy 的 WPF-UI 模板，托盘句柄在窗口创建后统一注册。 -->
-            <ContextMenu x:Key="TrayContextMenu" MinWidth="268" FontSize="13" Style="{StaticResource UiContextMenu}" />
+            <ContextMenu x:Key="TrayContextMenu" MinWidth="268" FontSize="13" Style="{DynamicResource UiContextMenu}" />
         </Grid.Resources>
         <!--  菜单项  -->
         <uis:NavigationView

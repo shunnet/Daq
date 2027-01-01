@@ -7,6 +7,7 @@ using Snet.Model.@interface;
 using Snet.Opc.ua.service;
 using System.Collections.Frozen;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 
 namespace Snet.Iot.Daq.Core.handler;
 
@@ -60,8 +61,15 @@ public static class UaForwarding
     public static OpcUaServiceData.Basics ApplyPlatformDefaults(OpcUaServiceData.Basics basics, string? json)
     {
         ArgumentNullException.ThrowIfNull(basics);
-        if (string.IsNullOrWhiteSpace(json) || !json.Contains(nameof(OpcUaServiceData.Basics.CloseDaqOnStop), StringComparison.Ordinal))
-            basics.CloseDaqOnStop = false;
+        // 仅根对象中的同名属性能声明所有权。配置说明或嵌套字段含有该名称时不能关闭采集通道。
+        if (!string.IsNullOrWhiteSpace(json))
+        {
+            using var document = JsonDocument.Parse(json);
+            if (document.RootElement.ValueKind == JsonValueKind.Object &&
+                document.RootElement.TryGetProperty(nameof(OpcUaServiceData.Basics.CloseDaqOnStop), out _))
+                return basics;
+        }
+        basics.CloseDaqOnStop = false;
         return basics;
     }
 
@@ -112,7 +120,7 @@ public static class UaForwarding
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
             // 调用方正在停止：撤销占位，下次启动立即重试，不记为失败。
-            registry.Abandon(key);
+            registry.Release(key, daq);
             throw;
         }
         catch (Exception ex)
@@ -181,7 +189,7 @@ public static class UaForwarding
     /// 把设备的 IDaq 注入服务端，并把结果记入登记表。失败不会关闭或释放设备（它归采集通道所有）；
     /// 服务端接管成功后立刻记账，之后的消息拼装不会再改写状态。
     /// </summary>
-    private static async Task<OperateResult> RegisterAsync(OpcUaServiceOperate service, UaDeviceRegistry registry, string key,
+    private static async Task<OperateResult?> RegisterAsync(OpcUaServiceOperate service, UaDeviceRegistry registry, string key,
         PluginConfigModel plugin, IDaq daq, IReadOnlyCollection<IAddressModel> models, IReadOnlyList<string>? devicePath,
         bool usePacker, CancellationToken token)
     {
@@ -203,7 +211,13 @@ public static class UaForwarding
             return OperateResult.CreateFailureResult(string.Format(Text("OPC UA 注册失败：{0}"), result.Message));
         }
 
-        registry.Succeeded(key, daq);
+        if (!registry.TrySucceed(key, daq))
+        {
+            // 设备停采等待超时后，注册调用仍可能在 UA 服务端完成。仅撤销本次借用的同一个对象，
+            // 不能按配置标识或路径撤销已经接管的新实例。退出令牌不应中断补偿清理。
+            var removed = await service.UnRegisterDaqAsync(daq, CancellationToken.None).ConfigureAwait(false);
+            return removed.Status ? null : removed;
+        }
         return OperateResult.CreateSuccessResult(Describe(plugin, address, skipped, result.ResultData as OpcUaDaqRegistration));
     }
 

@@ -15,6 +15,37 @@ namespace Snet.Iot.Daq.Core.handler
     /// </summary>
     public static class ProjectHandlerCore
     {
+        /// <summary>桌面端和 Web 端允许导入的项目文件上限，单位为字节。</summary>
+        public const long MaxImportSize = 10 * 1024 * 1024;
+
+        /// <summary>导入前检查整棵候选树，避免空文件、缺失绑定或空子节点覆盖当前项目。</summary>
+        /// <param name="json">项目导出文件的内容。调用端负责在读取前检查文件大小。</param>
+        /// <returns>尚未关联运行时索引的候选树，确认后才能回灌地址并提交。</returns>
+        public static ObservableCollection<IProjectTreeViewModel> ParseImport(string json)
+        {
+            var projects = json.ToJsonEntity<ObservableCollection<IProjectTreeViewModel>>();
+            if (projects is not { Count: > 0 } || !projects.All(ValidNode))
+                throw new InvalidDataException("导入失败：未识别到项目数据");
+            return projects;
+
+            // 按稳定标识检查引用，允许读取未保存界面显示名称的旧版文件。
+            static bool ValidNode(IProjectTreeViewModel? node) =>
+                node is { Children: not null, Details: not null } && (node.NodeType switch
+                {
+                    ProjectNodeType.Describe => !string.IsNullOrWhiteSpace(node.Name),
+                    ProjectNodeType.Device => !string.IsNullOrWhiteSpace(node.DaqDetails?.Guid),
+                    _ => false
+                }) && node.Children.All(ValidNode) && node.Details.All(ValidDetail);
+
+            static bool ValidDetail(IProjectDetailsTreeViewModel? detail) =>
+                detail is { Children: not null } && (detail.NodeType switch
+                {
+                    ProjectDetailsNodeType.Address => !string.IsNullOrWhiteSpace(detail.AddressDetails?.Guid),
+                    ProjectDetailsNodeType.Mq => !string.IsNullOrWhiteSpace(detail.MqDetails?.Guid),
+                    _ => false
+                }) && detail.Children.All(ValidDetail);
+        }
+
         /// <summary>检查当前项目树是否引用指定采集或传输插件配置，供两端删除前校验。</summary>
         /// <param name="projects">当前项目节点；调用端负责遍历期间的结构同步。</param>
         /// <param name="guid">插件配置的唯一标识。</param>

@@ -151,6 +151,30 @@ public sealed class TrayNoticeTests
         Assert.Single(_tracker.Faults.Snapshot("a"));
     }
 
+    /// <summary>同一来源改名后，当前异常与待发通知立即采用新名称，历史仍保留原始名称和时间。</summary>
+    [Fact]
+    public void RenamedSourceAndTargetKeepTheSameIncident()
+    {
+        var source = new TraySource { TargetId = "t", TargetName = "旧目标", State = TrayLinkState.Failed };
+        var device = new TrayDevice { Id = "a", Name = "旧设备", State = TrayDeviceState.Running, Sources = [source] };
+        Assert.Empty(Tick(0, device));
+        Assert.Empty(Tick(2, device));
+        var renamed = device with { Name = "设备", Sources = [source with { TargetName = "转发" }] };
+        var current = Assert.Single(Tick(4, renamed));
+        Assert.Equal(("设备", "转发", Start), (current.Name, current.TargetName, current.Time));
+        Assert.Same(current, Assert.Single(_tracker.Active));
+        var original = Assert.Single(_tracker.Faults.Snapshot("a", "t")).Notice!;
+        Assert.Equal(("旧设备", "旧目标", Start), (original.Name, original.TargetName, original.Time));
+
+        var online = renamed with { Sources = [renamed.Sources[0] with { State = TrayLinkState.Online }] };
+        Assert.Empty(Tick(5, online));
+        Assert.Empty(Tick(7, online));
+        var recovery = Assert.Single(Tick(9, online));
+        Assert.True(recovery.Recovered);
+        Assert.Equal(TimeSpan.FromSeconds(5), recovery.Duration);
+        Assert.Empty(_tracker.Active);
+    }
+
     /// <summary>发出前再次检查偏好；同批次的异常优先于恢复。</summary>
     [Fact]
     public void Preferences_AreCheckedAtBothEndsOfBatch()

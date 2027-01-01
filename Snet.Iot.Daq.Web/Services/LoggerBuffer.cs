@@ -41,7 +41,7 @@ public class LoggerBuffer
             if (_lines.Count > MaxLines)
                 _lines.Dequeue();
         }
-        Changed?.Invoke();
+        Changed.Publish();
     }
 
     /// <summary>获取按写入顺序排列的日志行快照。</summary>
@@ -66,7 +66,7 @@ public class LoggerBuffer
     {
         lock (_lock)
             _lines.Clear();
-        Changed?.Invoke();
+        Changed.Publish();
     }
     #endregion
 }

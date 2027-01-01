@@ -1687,6 +1687,9 @@
   <data name="配置修改成功" xml:space="preserve">
     <value>配置修改成功</value>
   </data>
+  <data name="配置已移除，但参数文件清理失败" xml:space="preserve">
+    <value>配置已移除，但参数文件清理失败</value>
+  </data>
   <data name="配置已移除" xml:space="preserve">
     <value>配置已移除</value>
   </data>
@@ -2454,5 +2457,8 @@
   </data>
   <data name="服务已重新启动，请重新确认停止操作。" xml:space="preserve">
     <value>服务已重新启动，请重新确认停止操作。</value>
+  </data>
+  <data name="插件配置已更改，请重新验证" xml:space="preserve">
+    <value>插件配置已更改，请重新验证</value>
   </data>
 </root>

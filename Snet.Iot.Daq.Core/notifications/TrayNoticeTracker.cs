@@ -164,13 +164,18 @@ public sealed class TrayNoticeTracker
         if (!failed.HasValue || failed.Value == active)
         {
             _changes.Remove(key);
-            // 由插件异常转入重连等阶段时只更新当前原因，保留首次时间和历史原文。
-            if (failed is true && fault is not null && fault.TitleKey != faultKey)
+            // 设备重命名及异常阶段切换只更新当前告警与待发提示。保留首次时间及历史记录原文，
+            // 等待首次数据时不凭空切换原因，也不把未收到新样本当成恢复。
+            if (fault != null)
             {
-                var current = fault with { TitleKey = faultKey };
-                _active[key] = current;
-                if (_pending.TryGetValue(key, out var pending))
-                    _pending[key] = (current, pending.Entered);
+                string title = failed is true ? faultKey : fault.TitleKey;
+                if (fault.TitleKey != title || fault.Name != name || fault.TargetName != targetName)
+                {
+                    var current = fault with { TitleKey = title, Name = Shorten(name, 192)!, TargetName = Shorten(targetName, 192) };
+                    _active[key] = current;
+                    if (_pending.TryGetValue(key, out var pending))
+                        _pending[key] = (current, pending.Entered);
+                }
             }
             return;
         }

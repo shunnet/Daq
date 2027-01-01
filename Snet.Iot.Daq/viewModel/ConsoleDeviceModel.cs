@@ -7,14 +7,15 @@ using Snet.Iot.Daq.Core.@interface;
 using Snet.Iot.Daq.Core.monitoring;
 using Snet.Iot.Daq.Core.mvvm;
 using Snet.Iot.Daq.data;
+using Snet.Iot.Daq.handler;
 using Snet.Log;
 using Snet.Model.data;
 using Snet.Model.@enum;
+using Snet.Model.@event;
 using Snet.Model.@interface;
 using Snet.Opc.ua.service;
 using Snet.Utility;
 using System.Collections.Concurrent;
-using System.IO;
 using System.Threading.Channels;
 
 namespace Snet.Iot.Daq.viewModel
@@ -74,11 +75,8 @@ namespace Snet.Iot.Daq.viewModel
         /// </summary>
         private ConcurrentDictionary<string, MqHandler> mqHandlers = new();
 
-        /// <summary>
-        /// 字节处理模型缓存<br/>
-        /// 值保存参数来源与解析结果，来源变化(配置更新/组包移除)时自动重新解析或清除
-        /// </summary>
-        private ConcurrentDictionary<string, (object Source, List<BytesModel> Models)> bytesModels = new();
+        /// <summary>每轮采集独占解包参数缓存，停止消费后释放。</summary>
+        private readonly BytesModelCache bytesModels = new();
 
         /// <summary>
         /// 字节模型解析失败的地址集合<br/>
@@ -141,6 +139,9 @@ namespace Snet.Iot.Daq.viewModel
             return accepted;
         }
 
+        /// <summary>配置切换时一并更换图谱，托盘据此识别同一设备的路径或转发关系改变。</summary>
+        internal CommunicationGraph CurrentGraph => _graph;
+
         /// <summary>图谱的初始选中键，配置重命名后仍能定位原设备。</summary>
         internal string GraphId => _graph.Id;
 
@@ -198,7 +199,20 @@ namespace Snet.Iot.Daq.viewModel
         /// <summary>
         /// 是否正在运行采集
         /// </summary>
-        public bool IsRun = false;
+        public bool IsRun
+        {
+            get => _isRun;
+            private set
+            {
+                if (_isRun == value) return;
+                _isRun = value;
+                collect?.NotifyCanExecuteChanged();
+                stop?.NotifyCanExecuteChanged();
+            }
+        }
+
+        /// <summary>与后台图谱读取共用的运行标记，写入方持有设备操作门。</summary>
+        private volatile bool _isRun;
 
         /// <summary>
         /// 采集配置
@@ -209,15 +223,15 @@ namespace Snet.Iot.Daq.viewModel
             set => SetProperty(() => DaqData, value);
         }
 
-        /// <summary>
-        /// 采集插件路径
-        /// </summary>
-        public string DaqPluginPath { get; set; } = string.Empty;
+        /// <summary>按插件类名定位实际绑定的采集或转发包，避免相对安装路径与加载器绝对路径比较失败。</summary>
+        /// <param name="type">本次安装或卸载的插件类别。</param>
+        /// <param name="names">目标包中的接口实现名称集合。</param>
+        internal bool UsesPlugin(PluginType type, IReadOnlySet<string> names) => type == PluginType.Daq
+            ? names.Contains(DeviceType)
+            : _mqPluginNames.Overlaps(names);
 
-        /// <summary>
-        /// 消息插件路径
-        /// </summary>
-        public List<string> MqPluginPath { get; set; } = [];
+        /// <summary>配置变更时重建传输插件名集合，升级时无需重新遍历所有地址及转发绑定。</summary>
+        private readonly HashSet<string> _mqPluginNames = new(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>
         /// 地址数量
@@ -323,19 +337,21 @@ namespace Snet.Iot.Daq.viewModel
         /// </summary>
         public string CollectStatus
         {
-            get => collectStatus;
-            set => SetProperty(ref collectStatus, value);
+            get => App.Translate(_statusKey);
         }
-        private string collectStatus = App.Translate("未知");
+
+        /// <summary>保存资源键，切换回中文时无需根据英文显示值反查词表。</summary>
+        private volatile string _statusKey = "未采集";
 
         /// <summary>
-        /// 更新时间
+        /// 最近一批采集数据的到达时间，未收到数据时留空，不能以插件配置的保存时间代替。
         /// </summary>
-        public DateTime UpdateTime
+        public DateTime? UpdateTime
         {
-            get => GetProperty(() => UpdateTime);
-            set => SetProperty(() => UpdateTime, value);
+            get => _updateTime;
+            private set => SetProperty(ref _updateTime, value);
         }
+        private DateTime? _updateTime;
 
         /// <summary>
         /// LED 颜色
@@ -349,130 +365,98 @@ namespace Snet.Iot.Daq.viewModel
         #endregion
 
         #region 事件
-        /// <summary>
-        /// 信息事件
-        /// </summary>
-        private async Task DqaHandler_OnInfoEventAsync(object? sender, EventInfoResult e)
+        /// <summary>保存本次订阅的实际委托。退订时精确解绑，已经离开事件队列的旧委托仍由通道身份过滤。</summary>
+        private EventHandlerAsync<EventInfoResult>? _infoEvent;
+        /// <summary>回调捕获本次订阅的通道与令牌，旧设备的数据绝不能写入新订阅。</summary>
+        private EventHandlerAsync<EventDataResult>? _dataEvent;
+
+        /// <summary>采集信息只写入本次订阅的状态。先在短临界区核对来源，再独立等待日志回调。</summary>
+        private async Task OnInfoAsync(Channel<EventDataResult> channel, object? sender, EventInfoResult e)
         {
-            if (disposed || sender is string id && id != DaqData.Guid) return;
-            _graph.RecordInfo(e);
-            await RefreshCollectionStatusAsync();
-            await ResultMsgAsync(DaqData, new ResultModel(e.Status, e.Message) { Time = e.Time });
+            PluginConfigModel plugin;
+            Func<PluginConfigModel, BaseModel, Task>? report;
+            lock (_snapshotGate)
+            {
+                if (disposed || channel != DataSyncChannel || sender is string id && id != DaqData.Guid) return;
+                _graph.RecordInfo(e);
+                plugin = DaqData;
+                report = ResultAsync;
+            }
+            await RefreshCollectionStatusAsync(channel.Reader);
+            if (report is not null) await report(plugin, new ResultModel(e.Status, e.Message) { Time = e.Time });
         }
 
-        /// <summary>
-        /// 数据事件
-        /// </summary>
-        private async Task DqaHandler_OnDataEventAsync(object? sender, EventDataResult e)
+        /// <summary>在旧订阅停止后丢弃迟到的数据。通道已捕获原令牌，关闭期间不再读取已释放的取消源。</summary>
+        private async Task OnDataAsync(Channel<EventDataResult> channel, CancellationToken token, object? sender, EventDataResult e)
         {
-            var channel = DataSyncChannel;
-            var source = TokenSource;
-            if (channel is null || source is null || sender is string id && id != DaqData.Guid) return;
-            if (e.Status) _graph.RecordBatch();
+            lock (_snapshotGate)
+            {
+                if (disposed || channel != DataSyncChannel || sender is string id && id != DaqData.Guid) return;
+                if (e.Status) _graph.RecordBatch();
+            }
 
-            try { await channel.Writer.WriteAsync(e, source.Token); }
-            catch (ObjectDisposedException) when (!ReferenceEquals(source, TokenSource)) { /* 停止已释放这次事件所属的取消源。 */ }
-            catch (OperationCanceledException) { /* 停止时取消入队，驱动事件正常结束。 */ }
-            catch (ChannelClosedException) { /* 停止时通道完成，不将其报告为驱动故障。 */ }
+            try { await channel.Writer.WriteAsync(e, token); }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { /* 停止时取消入队。 */ }
+            catch (ChannelClosedException) { /* 先前取得的事件与通道关闭并发，停止时直接丢弃。 */ }
         }
 
         #endregion
 
         #region 命令
 
-        /// <summary>
-        /// webapi 启动
-        /// </summary>
-        public IAsyncRelayCommand WASatrt => waStart ??= new AsyncRelayCommand(WASatrtAsync);
+        /// <summary>启用当前采集设备的 WebApi，保持原有 XAML 命令名称。</summary>
+        public IAsyncRelayCommand WASatrt => waStart ??= new AsyncRelayCommand(() => RunDeviceOperationAsync(WASatrtCoreAsync));
         private IAsyncRelayCommand? waStart;
-        /// <summary>与采集启停共用操作门，避免 WebApi 操作访问正在释放的驱动。</summary>
-        private Task WASatrtAsync() => RunDeviceOperationAsync(WASatrtCoreAsync);
 
-        /// <summary>操作门内执行 WebApi WASatrt，处理器不存在时不创建新连接。</summary>
-        private async Task WASatrtCoreAsync()
+        /// <summary>只在 WebApi 未启动时建立监听；失败仅影响 WebApi，不能终止已正常订阅的采集。</summary>
+        private Task WASatrtCoreAsync() => RunWebApiAsync(async (handler, plugin) =>
         {
-            if (daqHandler == null)
-            {
-                return;
-            }
-            if (DaqData.WebApi == null)
-            {
-                if (ShowAsync != null) await ShowAsync(DeviceHierarchyToolTip + ", " + App.Translate("未设置WebApi参数"));
-                return;
-            }
+            var status = await handler.WAStatusAsync(plugin.Guid);
+            return status.Status ? status : await handler.WAOnAsync(plugin.Guid, plugin.WebApi!);
+        }, "WebApi启动成功", "WebApi启动失败");
 
-            if ((await daqHandler.WAStatusAsync(DaqData.Guid)).GetDetails(out string? message))
-            {
-                if (ShowAsync != null) await ShowAsync(DeviceHierarchyToolTip + ", " + message);
-                return;
-            }
-
-            OperateResult result = await daqHandler.WAOnAsync(DaqData.Guid, DaqData.WebApi);
-            //写入结果回调
-            if (ShowAsync != null) await ShowAsync(DeviceHierarchyToolTip + ", " + (result.Status ? App.Translate("WebApi启动成功") : App.Translate("WebApi启动失败") + "," + result.Message));
-        }
-
-        /// <summary>
-        /// webapi 停止
-        /// </summary>
-        public IAsyncRelayCommand WAStop => waStop ??= new AsyncRelayCommand(WAStopAsync);
+        /// <summary>直接关闭原有监听，避免离线设备为预检 WebApi 状态而被重新连接。</summary>
+        public IAsyncRelayCommand WAStop => waStop ??= new AsyncRelayCommand(() => RunDeviceOperationAsync(WAStopCoreAsync));
         private IAsyncRelayCommand? waStop;
-        /// <summary>与采集启停共用操作门，避免 WebApi 操作访问正在释放的驱动。</summary>
-        private Task WAStopAsync() => RunDeviceOperationAsync(WAStopCoreAsync);
 
-        /// <summary>操作门内执行 WebApi WAStop，处理器不存在时不创建新连接。</summary>
-        private async Task WAStopCoreAsync()
-        {
-            if (daqHandler == null)
-            {
-                return;
-            }
-            if (DaqData.WebApi == null)
-            {
-                if (ShowAsync != null) await ShowAsync(DeviceHierarchyToolTip + ", " + App.Translate("未设置WebApi参数"));
-                return;
-            }
+        /// <summary>手动停止与设备释放共用同一操作，仅访问已存在的驱动。</summary>
+        private Task WAStopCoreAsync() => RunWebApiAsync((handler, plugin) => handler.WAOffAsync(plugin.Guid),
+            "WebApi停止成功", "WebApi停止失败");
 
-            if (!(await daqHandler.WAStatusAsync(DaqData.Guid)).GetDetails(out string? message))
-            {
-                if (ShowAsync != null) await ShowAsync(DeviceHierarchyToolTip + ", " + message);
-                return;
-            }
-
-            OperateResult result = await daqHandler.WAOffAsync(DaqData.Guid);
-            //写入结果回调
-            if (ShowAsync != null) await ShowAsync(DeviceHierarchyToolTip + ", " + (result.Status ? App.Translate("WebApi停止成功") : App.Translate("WebApi停止失败") + "," + result.Message));
-        }
-
-        /// <summary>
-        /// webapi 示例请求
-        /// </summary>
-        public IAsyncRelayCommand WARequestExample => waRequestExample ??= new AsyncRelayCommand(WARequestExampleAsync);
+        /// <summary>读取示例时与启停使用相同的设备操作门，插件不可用时向控制台反馈。</summary>
+        public IAsyncRelayCommand WARequestExample => waRequestExample ??= new AsyncRelayCommand(() =>
+            RunDeviceOperationAsync(() => RunWebApiAsync((handler, plugin) => handler.WARequestExampleAsync(plugin.Guid),
+                null, "请求示例")));
         private IAsyncRelayCommand? waRequestExample;
-        /// <summary>与采集启停共用操作门，避免 WebApi 操作访问正在释放的驱动。</summary>
-        private Task WARequestExampleAsync() => RunDeviceOperationAsync(WARequestExampleCoreAsync);
 
-        /// <summary>操作门内执行 WebApi WARequestExample，处理器不存在时不创建新连接。</summary>
-        private async Task WARequestExampleCoreAsync()
+        /// <summary>统一检查设备与参数并隔离 WebApi 的失败，不让异步命令抛出未处理异常。</summary>
+        /// <param name="operation">已取得设备操作门后执行的驱动操作。</param>
+        /// <param name="success">操作成功对应的资源键，空值表示直接展示示例。</param>
+        /// <param name="failure">操作失败时使用的资源键。</param>
+        private async Task RunWebApiAsync(Func<DqaHandler, PluginConfigModel, Task<OperateResult>> operation, string? success, string failure)
         {
-            if (daqHandler == null)
+            string message;
+            if (daqHandler is not { } handler)
+                message = string.Format(App.Translate("[{0}] 采集未启动，无法操作 WebApi"), DeviceHierarchyToolTip);
+            else if (DaqData.WebApi is null)
+                message = string.Format(App.Translate("[{0}] 未设置 WebApi 参数"), DeviceHierarchyToolTip);
+            else
             {
-                return;
+                OperateResult result;
+                try { result = await operation(handler, DaqData); }
+                catch (Exception ex) { result = OperateResult.CreateFailureResult(ex.Message); }
+                string text = result.Status
+                    ? success is null ? result.ResultData?.ToString() ?? result.Message ?? App.Translate("无数据") : App.Translate(success)
+                    : $"{App.Translate(failure)}: {result.Message}";
+                message = $"{DeviceHierarchyToolTip}, {text}";
             }
-            if (DaqData.WebApi == null)
-            {
-                if (ShowAsync != null) await ShowAsync(DeviceHierarchyToolTip + ", " + App.Translate("未设置WebApi参数"));
-                return;
-            }
-            OperateResult result = await daqHandler.WARequestExampleAsync(DaqData.Guid);
-            //写入结果回调
-            if (ShowAsync != null) await ShowAsync($"{DeviceHierarchyToolTip}\r\n" + (result.ResultData?.ToString() ?? result.Message ?? string.Empty));
+            if (ShowAsync != null) await ShowAsync(message);
         }
 
         /// <summary>
         /// 采集
         /// </summary>
-        public IAsyncRelayCommand Collect => collect ??= new AsyncRelayCommand(CollectAsync);
+        public IAsyncRelayCommand Collect => collect ??= new AsyncRelayCommand(CollectAsync, () => !IsRun);
         private IAsyncRelayCommand? collect;
         /// <summary>启动与停止、配置替换共用操作门，避免不同命令并发创建处理器和消费者。</summary>
         private Task CollectAsync() => RunDeviceOperationAsync(CollectCoreAsync);
@@ -482,6 +466,14 @@ namespace Snet.Iot.Daq.viewModel
         {
             if (IsRun)
                 return;
+
+            // 没有地址时不创建驱动，不误报未配置转发；仅采集而不转发是有效配置。
+            if (AddressDatas.IsEmpty)
+            {
+                SetCollectionStatus("启动失败");
+                await ResultMsgAsync(DaqData, OperateResult.CreateFailureResult(App.Translate("设备下没有可采集的地址")));
+                return;
+            }
 
             OperateResult result;
             try
@@ -493,11 +485,13 @@ namespace Snet.Iot.Daq.viewModel
                 // 同时允许超过队列容量的同步上报在消费者腾出空间后继续。
                 TokenSource = new CancellationTokenSource();
                 var token = TokenSource.Token;
-                DataSyncChannel = Channel.CreateBounded<EventDataResult>(channel);
-                var reader = DataSyncChannel.Reader;
-                _dataConsumerTask = Task.Run(() => DataSyncChannelDataEventAsync(reader, token));
-                daqHandler.OnDataEventAsync += DqaHandler_OnDataEventAsync;
-                daqHandler.OnInfoEventAsync += DqaHandler_OnInfoEventAsync;
+                var subscription = Channel.CreateBounded<EventDataResult>(channel);
+                lock (_snapshotGate) DataSyncChannel = subscription;
+                _dataConsumerTask = Task.Run(() => DataSyncChannelDataEventAsync(subscription.Reader, token));
+                _dataEvent = (sender, e) => OnDataAsync(subscription, token, sender, e);
+                _infoEvent = (sender, e) => OnInfoAsync(subscription, sender, e);
+                daqHandler.OnDataEventAsync += _dataEvent;
+                daqHandler.OnInfoEventAsync += _infoEvent;
 
                 result = await daqHandler.SubscribeAsync(DaqData.Guid, AddressDatas.Keys.ToList(), DaqData.AutoPack);
                 if (result.Status)
@@ -507,7 +501,7 @@ namespace Snet.Iot.Daq.viewModel
                         runtime.Start();
                         IsRun = true;
                     }
-                    DeviceStatusFlashing = true;
+                    DeviceStatusFlashing = _statusKey != "未采集";
                     await RefreshCollectionStatusAsync();
                     if (ShowAsync != null) await ShowAsync(DeviceHierarchyToolTip + ", " + App.Translate("启动采集"));
 
@@ -525,17 +519,17 @@ namespace Snet.Iot.Daq.viewModel
             }
 
             if (!result.Status)
+            {
                 await StopCoreAsync();
-
+                SetCollectionStatus("启动失败");
+            }
             await ResultMsgAsync(DaqData, result);
-            if (!result.Status && AddressDatas is { IsEmpty: true })
-                await ResultMsgAsync(DaqData, OperateResult.CreateFailureResult(App.Translate("请检查“项目详情”中传输设备是否正确设置给每个地址")));
         }
 
         /// <summary>
         /// 停止
         /// </summary>
-        public IAsyncRelayCommand Stop => stop ??= new AsyncRelayCommand(StopAsync);
+        public IAsyncRelayCommand Stop => stop ??= new AsyncRelayCommand(StopAsync, () => IsRun);
         private IAsyncRelayCommand? stop;
         /// <summary>等待其他设备操作完成后停止，不因处理器已为空而漏清理消费者。</summary>
         private Task StopAsync() => RunDeviceOperationAsync(StopCoreAsync);
@@ -550,10 +544,19 @@ namespace Snet.Iot.Daq.viewModel
                 catch (Exception ex) { await LogHelper.ErrorAsync($"设备停止清理异常：{ex.Message}"); }
             }
             // 先阻止新注册和数据入队，等旧消费者退出后再撤销 UA，避免停止期间重新注册。
-            lock (_snapshotGate) IsRun = false;
-            daqHandler?.OnDataEventAsync -= DqaHandler_OnDataEventAsync;
-            daqHandler?.OnInfoEventAsync -= DqaHandler_OnInfoEventAsync;
-            DataSyncChannel?.Writer.TryComplete();
+            Channel<EventDataResult>? previous;
+            bool wasRunning = IsRun;
+            lock (_snapshotGate)
+            {
+                IsRun = false;
+                previous = DataSyncChannel;
+                DataSyncChannel = null;
+            }
+            if (_dataEvent != null) daqHandler?.OnDataEventAsync -= _dataEvent;
+            if (_infoEvent != null) daqHandler?.OnInfoEventAsync -= _infoEvent;
+            _dataEvent = null;
+            _infoEvent = null;
+            previous?.Writer.TryComplete();
             TokenSource?.Cancel();
             await ReleaseAsync(() => _dataConsumerTask ?? Task.CompletedTask);
             _dataConsumerTask = null;
@@ -563,7 +566,7 @@ namespace Snet.Iot.Daq.viewModel
             TokenSource = null;
             stoppedSource?.Dispose();
 
-            if (DaqData?.WebApi != null)
+            if (wasRunning && DaqData?.WebApi != null)
             {
                 await ReleaseAsync(WAStopCoreAsync);
             }
@@ -581,19 +584,13 @@ namespace Snet.Iot.Daq.viewModel
                 await ReleaseAsync(() => item.Value.DisposeAsync().AsTask());
             }
             mqHandlers.Clear();
+            bytesModels.Clear();
             _graph?.Reset();
 
-            CollectStatus = App.Translate("停止");
+            SetCollectionStatus("未采集");
             DeviceStatusFlashing = false;
-            DeviceStatusChangLiang = false;
             runtime.Stop();
-            _lastResultStatus = null;
-
-            // 队列已关闭且消费者已退出，释放引用即可回收未处理批次。
-            DataSyncChannel = null;
-
-            if (ShowAsync != null) await ShowAsync(DeviceHierarchyToolTip + ", " + App.Translate("停止采集"));
-
+            if (wasRunning && ShowAsync != null) await ShowAsync(DeviceHierarchyToolTip + ", " + App.Translate("停止采集"));
         }
 
         /// <summary>
@@ -613,28 +610,36 @@ namespace Snet.Iot.Daq.viewModel
             if (ShowAsync != null) await ShowAsync(DeviceHierarchyToolTip + ", " + App.Translate("重试"));
         }
 
-        /// <summary>
-        /// 软启动采集
-        /// </summary>
-        public IAsyncRelayCommand OnSoftCollect => onSoftCollect ??= new AsyncRelayCommand(OnSoftCollectAsync);
+        /// <summary>仅允许为尚未设置随软件启动采集的设备添加该选项。</summary>
+        public IAsyncRelayCommand OnSoftCollect => onSoftCollect ??= new AsyncRelayCommand(
+            () => RunDeviceOperationAsync(() => SaveSoftStartAsync(true)), () => Project?.IsSoftStart == false);
         private IAsyncRelayCommand? onSoftCollect;
-        private async Task OnSoftCollectAsync()
+
+        /// <summary>已经开启软启时允许取消，不改变当前采集状态。</summary>
+        public IAsyncRelayCommand OffSoftCollect => offSoftCollect ??= new AsyncRelayCommand(
+            () => RunDeviceOperationAsync(() => SaveSoftStartAsync(false)), () => Project?.IsSoftStart == true);
+        private IAsyncRelayCommand? offSoftCollect;
+
+        /// <summary>软启属于设备配置，直接持久化而不改变项目树的选中项。旧卡片不允许写回刚导入的同名设备。</summary>
+        /// <param name="enabled">软件下次启动时是否自动采集。</param>
+        private async Task SaveSoftStartAsync(bool enabled)
         {
-            Project.IsSoftStart = true;
-            await Project.SetAsync(GlobalConfigModel.ProjectDict);
-            if (ShowAsync != null) await ShowAsync(DeviceHierarchyToolTip + ", " + App.Translate("添加软启采集成功"));
+            var projects = GlobalConfigModel.ProjectDict;
+            if (Project.IsSoftStart == enabled || !ReferenceEquals(projects.FindByDaqGuid(DaqData), Project)) return;
+            Project.IsSoftStart = enabled;
+            bool saved = await ProjectHandler.SaveConfigAsync(projects, GlobalConfigModel.UI_ProjectConfigPath);
+            if (!saved) Project.IsSoftStart = !enabled;
+            RefreshSoftStart();
+            if (ShowAsync != null)
+                await ShowAsync(DeviceHierarchyToolTip + ", " + App.Translate(!saved ? "项目配置写入失败，请检查磁盘和文件占用情况" :
+                    enabled ? "添加软启采集成功" : "取消软启采集成功"));
         }
 
-        /// <summary>
-        /// 取消软启动采集
-        /// </summary>
-        public IAsyncRelayCommand OffSoftCollect => offSoftCollect ??= new AsyncRelayCommand(OffSoftCollectAsync);
-        private IAsyncRelayCommand? offSoftCollect;
-        private async Task OffSoftCollectAsync()
+        /// <summary>配置导入可能替换整个节点，软启改变时无需重建运行中的驱动。</summary>
+        private void RefreshSoftStart()
         {
-            Project.IsSoftStart = false;
-            await Project.SetAsync(GlobalConfigModel.ProjectDict);
-            if (ShowAsync != null) await ShowAsync(DeviceHierarchyToolTip + ", " + App.Translate("取消软启采集成功"));
+            onSoftCollect?.NotifyCanExecuteChanged();
+            offSoftCollect?.NotifyCanExecuteChanged();
         }
         #endregion
 
@@ -700,9 +705,13 @@ namespace Snet.Iot.Daq.viewModel
             var plugin = DaqData;
             var daq = handler.GetOpenedDaq(plugin.Guid);
             if (daq is null) return;
-            await _uaTask.WaitAsync(UaStopTimeout);
-            var result = await UaForwarding.UnregisterAsync(service, plugin.Guid, daq).WaitAsync(UaStopTimeout);
-            if (result is { Status: true } && ShowAsync is not null) await ShowAsync(DeviceHierarchyToolTip + ", " + result.Message);
+            try { await _uaTask.WaitAsync(UaStopTimeout); }
+            finally
+            {
+                // 超时只结束本地等待，登记操作可能仍在执行；即使等候失败也要通知共享层撤销旧实例。
+                var result = await UaForwarding.UnregisterAsync(service, plugin.Guid, daq).WaitAsync(UaStopTimeout);
+                if (result is { Status: true } && ShowAsync is not null) await ShowAsync(DeviceHierarchyToolTip + ", " + result.Message);
+            }
         }
 
         /// <summary>逐批消费本次订阅的数据。单批回调出错时继续读下一批，避免有界队列写满后永久阻塞驱动。</summary>
@@ -719,10 +728,13 @@ namespace Snet.Iot.Daq.viewModel
 
                     try
                     {
+                        // 成功与失败批次均显示实际事件时间，同一秒内的高频批次合并为一次通知。
+                        if (e.Time.Ticks / TimeSpan.TicksPerSecond != UpdateTime?.Ticks / TimeSpan.TicksPerSecond)
+                            UpdateTime = e.Time;
                         if (!e.Status)
                         {
                             _graph.RecordFailure();
-                            await RefreshCollectionStatusAsync();
+                            await RefreshCollectionStatusAsync(reader);
                             await ResultMsgAsync(DaqData, e);
                             continue;
                         }
@@ -738,13 +750,18 @@ namespace Snet.Iot.Daq.viewModel
                                 break;
                             case List<ConcurrentDictionary<string, AddressValue>> list:
                                 foreach (var d in list)
+                                {
+                                    if (token.IsCancellationRequested) return;
                                     await ProcessKeysAsync(d, token);
+                                }
                                 break;
                             default:
+                                _graph.RecordFailure();
+                                await RefreshCollectionStatusAsync(reader);
                                 await LogHelper.ErrorAsync($"[ DataSyncChannelDataEventAsync ] 未知数据形态：{e.Message}");
-                                break;
+                                continue;
                         }
-                        await RefreshCollectionStatusAsync();
+                        await RefreshCollectionStatusAsync(reader);
                     }
                     catch (Exception ex) when (!token.IsCancellationRequested)
                     {
@@ -788,10 +805,10 @@ namespace Snet.Iot.Daq.viewModel
                         continue;
 
                     // 字节处理模型：缓存命中且参数来源未变才复用；组包移除(参数为空)时清除缓存
-                    List<BytesModel>? bm = GetBytesModels(addressValue);
+                    var bm = bytesModels.Resolve(addressValue);
 
                     // 参数存在但解析失败：该地址配置了字节解析但无法获得模型，提示后丢弃，避免每周期刷屏
-                    if (bm == null && addressValue.AddressExtendParam != null)
+                    if (bm is not { Count: > 0 } && addressValue.AddressExtendParam != null)
                     {
                         _graph.RecordPoint(kv.Key, false);
                         if (_failedBytesModels.TryAdd(addressValue.AddressName, 0) && ShowAsync is not null)
@@ -813,57 +830,11 @@ namespace Snet.Iot.Daq.viewModel
                 {
                     if (token.IsCancellationRequested)
                         break;
-                    await ResultMsgAsync(DaqData, EventInfoResult.CreateFailureResult($"[ DataSyncChannelDataEventAsync ] 地址 {kv.Key} 处理异常：" + ex.Message));
+                    await ResultMsgAsync(DaqData, EventInfoResult.CreateFailureResult(
+                        string.Format(App.Translate("地址 {0} 处理异常: {1}"), kv.Key, ex.Message)));
                 }
             }
         }
-
-        /// <summary>
-        /// 获取地址的字节处理模型<br/>
-        /// 组包配置存在时：缓存命中且参数来源未变直接复用，来源变化(配置更新)时重新解析<br/>
-        /// 组包配置移除时：立即清除缓存（配置为权威信号）；过渡期数据仍带参数则照常解析不丢<br/>
-        /// 数据不携带扩展参数(不可组包地址/未按组包订阅地址)：无缓存或缓存不被使用，直接直通，不做任何缓存操作
-        /// </summary>
-        private List<BytesModel>? GetBytesModels(AddressValue addressValue)
-        {
-            object? param = addressValue.AddressExtendParam;
-
-            // 组包配置已移除：清除缓存（配置为权威信号，不依赖数据是否仍携带参数）
-            if (DaqData?.AutoPack == null)
-            {
-                bytesModels.TryRemove(addressValue.AddressName, out _);
-                // 数据仍带参数：驱动尚未重新订阅，参数来自数据本身，照常解析过渡期数据（不再重建缓存）
-                return param == null ? null : ParseBytesModels(param);
-            }
-
-            // 数据不携带扩展参数：这类地址本无缓存，或值非字节数组不会被解包使用，直接直通
-            if (param == null)
-                return null;
-
-            // 缓存命中且参数来源未变，直接复用，避免每个采集周期重复反序列化与文件读取
-            if (bytesModels.TryGetValue(addressValue.AddressName, out var cached) && cached.Source == param)
-                return cached.Models;
-
-            List<BytesModel>? models = ParseBytesModels(param);
-            if (models != null)
-                bytesModels[addressValue.AddressName] = (param, models);
-            return models;
-        }
-
-        /// <summary>
-        /// 解析扩展参数为字节处理模型<br/>
-        /// 支持组包模型集合、JSON 字符串、JSON 文件路径三种来源（手动设置与组包格式一致）
-        /// </summary>
-        private static List<BytesModel>? ParseBytesModels(object? param) => param switch
-        {
-            // 组包直接传入模型集合
-            List<BytesModel> list => list,
-            // 手动设置的扩展参数 json 字符串组包
-            string str when str.IsJson() => str.ToJsonEntity<List<BytesModel>>(),
-            // 扩展参数为 json 文件路径时读取解析
-            string filePath when File.Exists(filePath) => FileHandler.FileToString(filePath).ToJsonEntity<List<BytesModel>>(),
-            _ => null
-        };
 
         /// <summary>
         /// 字节转换并转发到 MQ（UA 由注入的 IDaq 独立采集，不再经本类转发）
@@ -872,26 +843,39 @@ namespace Snet.Iot.Daq.viewModel
         {
             if (addressValue.ResultValue?.GetSource<byte[]>() is not { } bytes)
             {
-                _graph.RecordSample(addressValue.AddressName, bm, false);
+                _graph.RecordUnpacked(addressValue, bm, null);
                 await ResultMsgAsync(DaqData, EventInfoResult.CreateFailureResult($"{DeviceHierarchyToolTip}, {addressValue.AddressName} - {App.Translate("扩展参数不正确")}"));
                 return;
             }
-            bytesHandler ??= await BytesHandler.InstanceAsync(DeviceName);
-            OperateResult result = await bytesHandler.TransformAsync(bytes, addressValue.Time, bm, isStringReverseByteWord: DaqData.AutoPack?.IsStringReverseByteWord ?? false);
-            if (!result.GetDetails(out ConcurrentDictionary<string, AddressValue>? res) || res is null)
+            OperateResult result;
+            try
             {
-                _graph.RecordSample(addressValue.AddressName, bm, false);
-                await ResultMsgAsync(DaqData, EventInfoResult.CreateFailureResult($"{DeviceHierarchyToolTip}, {addressValue.AddressName} - 解包失败：" + result.Message));
-                return;
+                bytesHandler ??= await BytesHandler.InstanceAsync(DeviceName);
+                result = await bytesHandler.TransformAsync(bytes, addressValue.Time, bm, isStringReverseByteWord: DaqData.AutoPack?.IsStringReverseByteWord ?? false);
+            }
+            catch
+            {
+                _graph.RecordUnpacked(addressValue, bm, null);
+                throw;
+            }
+            var res = _graph.RecordUnpacked(addressValue, bm, result);
+            if (!result.Status || res is null)
+            {
+                await ResultMsgAsync(DaqData, EventInfoResult.CreateFailureResult($"{DeviceHierarchyToolTip}, {addressValue.AddressName} - " +
+                    string.Format(App.Translate("解包失败：{0}"), result.Message)));
+                if (res is null) return;
             }
 
             foreach (var item in res)
             {
-                _graph.RecordPoint(item.Key, item.Value.Quality == QualityType.Normal);
-                // 以原始地址名重新查索引与 MQ 配置，避免整批数据共用批次首地址的配置
-                _addressIndex.TryGetValue(item.Key, out var sourceModel);
-                _mqPluginMap.TryGetValue(item.Key, out var sourcePlugins);
-                sourceModel ??= addressModel;
+                if (item.Value?.Quality != QualityType.Normal) continue;
+                // 手动解包的子点名称可能碰巧是另一条独立地址，只能沿用父地址的主题、SN 和转发目标。
+                // 自动组包的子点则必须能定位原配置，不能回退到批次首地址而误投消息。
+                var sourceModel = addressModel;
+                var sourcePlugins = pluginConfigs;
+                if (addressValue.AddressExtendParam is List<BytesModel> &&
+                    (!_addressIndex.TryGetValue(item.Key, out sourceModel) || !_mqPluginMap.TryGetValue(item.Key, out sourcePlugins)))
+                    continue;
 
                 AddressModel newModel = new()
                 {
@@ -907,7 +891,7 @@ namespace Snet.Iot.Daq.viewModel
                 };
                 if (token.IsCancellationRequested)
                     return;
-                await MqTransmissionAsync(newModel, item.Value, sourcePlugins ?? pluginConfigs, token);
+                await MqTransmissionAsync(newModel, item.Value, sourcePlugins, token);
             }
         }
 
@@ -948,19 +932,10 @@ namespace Snet.Iot.Daq.viewModel
             foreach (var group in AddressDatas.Where(kv => !string.IsNullOrEmpty(kv.Key.Address)).GroupBy(kv => kv.Key.Address))
                 _mqPluginMap[group.Key] = group.SelectMany(x => x.Value).ToList();
 
-            //循环MQ插件路径（清空操作移出循环，避免只保留最后一组插件的路径）
-            MqPluginPath.Clear();
-            foreach (var item in _mqPluginMap)
-            {
-                foreach (var model in item.Value)
-                {
-                    string path = PluginHandlerCore.PluginOperate.GetPluginPath(model.Name);
-                    if (!MqPluginPath.Contains(path))
-                    {
-                        MqPluginPath.Add(path);
-                    }
-                }
-            }
+            _mqPluginNames.Clear();
+            foreach (var plugins in _mqPluginMap.Values)
+                foreach (var plugin in plugins)
+                    _mqPluginNames.Add(plugin.Name);
         }
 
 
@@ -1004,20 +979,32 @@ namespace Snet.Iot.Daq.viewModel
             var changed = signature != settingsSignature || forwardingBlocked != _forwardingBlocked;
             var restart = IsRun && changed;
             // 配置确实改变时先等待旧消费者退出，无关刷新不会打断正在运行的设备。
-            if (changed && (IsRun || daqHandler is not null)) await StopCoreAsync();
-            DaqPluginPath = PluginHandlerCore.PluginOperate.GetPluginPath(model.DaqDetails.Name);
+            if (changed && (IsRun || daqHandler is not null))
+            {
+                await StopCoreAsync();
+                // 停止期间界面可能再次编辑同一节点。按最终配置重算，避免旧地址配上新插件或新项目名。
+                newAddresses = model.Details.ToAddressMqDictionary();
+                signature = DeviceSettings.CreateSignature(model, newAddresses);
+                forwardingPath = model.GetHierarchyNames();
+                mqSnPrefix = MqHandler.CreateDeviceSnPrefix(forwardingPath);
+                forwardingBlocked = duplicatePaths.Contains(mqSnPrefix);
+            }
             ResultAsync = resultAsync;
             ShowAsync = showAsync;
+            bool softStartChanged = Project?.IsSoftStart != model.IsSoftStart;
             Project = model;
+            if (softStartChanged) RefreshSoftStart();
             DeviceName = model.Name;
             DeviceType = model.DaqDetails.Name;
             DeviceVersion = version;
-            UpdateTime = model.DaqDetails.Time;
             DeviceHierarchyToolTip = model.GetHierarchyPath();
             DeviceHierarchy = DeviceHierarchyToolTip.TruncateByBytes(36);
             AddressCount = ProjectHandlerCore.CountAddressNodes(model.Details);
             if (changed)
             {
+                UpdateTime = null;
+                SetCollectionStatus("未采集");
+                bytesModels.Clear();
                 var graph = new CommunicationGraph(model.Name, model.DaqDetails, newAddresses, forwardingBlocked);
                 lock (_snapshotGate)
                 {
@@ -1040,25 +1027,41 @@ namespace Snet.Iot.Daq.viewModel
             }
         }
 
-        /// <summary>缓存资源键，只有状态变化才触发翻译和绑定通知。</summary>
-        private string? _lastResultStatus;
-
-        /// <summary>同步插件事件及整批点位质量，避免同批好坏点交替时状态灯闪烁。</summary>
-        private async ValueTask RefreshCollectionStatusAsync()
+        /// <summary>同一快照内读取采集质量及恢复时长，旧订阅退场后不允许反向覆盖已发布的状态。</summary>
+        /// <param name="reader">当前回调所属的通道；为空表示启动流程在设备操作门内主动读取。</param>
+        private async ValueTask RefreshCollectionStatusAsync(ChannelReader<EventDataResult>? reader = null)
         {
-            var status = _graph.ObserveStatus(out var recovery);
-            if (_lastResultStatus == status && recovery is null) return;
-            _lastResultStatus = status;
-            LedColor = status switch
+            TimeSpan? recovery;
+            Func<string, Task>? show;
+            string hierarchy;
+            lock (_snapshotGate)
             {
-                "正常" => System.Windows.Media.Colors.Green,
+                if (reader != null && reader != DataSyncChannel?.Reader) return;
+                var status = _graph.ObserveStatus(out recovery);
+                SetCollectionStatus(status);
+                if (recovery is null) return;
+                show = ShowAsync;
+                hierarchy = DeviceHierarchyToolTip;
+            }
+            if (show != null)
+                await show(CommunicationGraph.RecoveryMessage(hierarchy, App.Translate("已恢复，耗时"), recovery.Value));
+        }
+
+        /// <summary>在状态变化时才通知界面。停止和等待首批数据均熄灯，启动失败保留红色指示直到重试。</summary>
+        /// <param name="key">共享图谱的采集状态资源键，或启动阶段的失败提示。</param>
+        private void SetCollectionStatus(string key)
+        {
+            if (_statusKey == key) return;
+            _statusKey = key;
+            LedColor = key switch
+            {
+                "正常" or "未采集" => System.Windows.Media.Colors.Green,
                 "告警" => System.Windows.Media.Colors.Orange,
                 _ => System.Windows.Media.Colors.Red
             };
-            DeviceStatusChangLiang = status != "未采集";
-            CollectStatus = App.Translate(status);
-            if (recovery is TimeSpan elapsed && ShowAsync is not null)
-                await ShowAsync(CommunicationGraph.RecoveryMessage(DeviceHierarchyToolTip, App.Translate("已恢复，耗时"), elapsed));
+            DeviceStatusChangLiang = key != "未采集";
+            DeviceStatusFlashing = IsRun && DeviceStatusChangLiang;
+            OnPropertyChanged(nameof(CollectStatus));
         }
 
         /// <summary>仅转交日志，避免 MQ 发送成功或服务注册结果覆盖采集状态。</summary>
@@ -1177,8 +1180,7 @@ namespace Snet.Iot.Daq.viewModel
         #region 状态
         private Task LanguageHandler_OnLanguageEventAsync(object? sender, EventLanguageResult e)
         {
-            string text = CollectStatus;
-            CollectStatus = App.Translate(text);
+            if (!disposed) OnPropertyChanged(nameof(CollectStatus));
             return Task.CompletedTask;
         }
 

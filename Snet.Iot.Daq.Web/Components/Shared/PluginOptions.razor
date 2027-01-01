@@ -1,0 +1,166 @@
+@inherits LocalizedComponentBase
+@using Snet.Iot.Daq.Core.data
+@using Snet.Model.data
+@inject AppStateService AppState
+@inject ToastService Toast
+
+@if (_item is not null && _pack)
+{
+    <ModalDialog Title="@T("组包设置")" TitleIcon="bi-boxes" OnClose="Close">
+        <ChildContent>
+            <div class="form-field">
+                <label>@T("单次批量读取的最大字节数")</label>
+                <input type="number" min="1" @bind="_autoPackMaxByteLength" />
+            </div>
+            <div class="form-field">
+                <label>@T("数据字节序格式")</label>
+                <select @bind="_autoPackFormat">
+                    @foreach (var fmt in Enum.GetNames(typeof(DataFormat)))
+                    {
+                        <option value="@fmt">@fmt</option>
+                    }
+                </select>
+            </div>
+            <div class="form-field">
+                <label>@T("String解包是否按字反转字节")</label>
+                <input type="checkbox" @bind="_isStringReverseByteWord" />
+            </div>
+        </ChildContent>
+        <Footer>
+            @if (_originalPack is not null)
+            {
+                <button class="btn btn-danger" disabled="@_saving" @onclick="() => SubmitAsync(true)"><i class="bi bi-trash"></i>@T("移除组包")</button>
+            }
+            <span class="spacer"></span>
+            <button class="btn" @onclick="Close"><i class="bi bi-x-lg"></i>@T("取消")</button>
+            <button class="btn btn-primary" disabled="@_saving" @onclick="() => SubmitAsync(false)"><i class="bi bi-check-lg"></i>@T("保存")</button>
+        </Footer>
+    </ModalDialog>
+}
+
+@if (_item is not null && !_pack)
+{
+    <ModalDialog Title="@T("WebApi 设置")" TitleIcon="bi-globe" OnClose="Close">
+        <ChildContent>
+            <div class="form-field">
+                <label>@T("Ip 地址")</label>
+                <input @bind="_webApiIp" />
+            </div>
+            <div class="form-field">
+                <label>@T("端口")</label>
+                <input type="number" min="1" max="65535" @bind="_webApiPort" />
+            </div>
+            <div class="form-field">
+                <label>@T("跨域")</label>
+                <input type="checkbox" @bind="_webApiCrossDomain" />
+            </div>
+        </ChildContent>
+        <Footer>
+            @if (_originalApi is not null)
+            {
+                <button class="btn btn-danger" disabled="@_saving" @onclick="() => SubmitAsync(true)"><i class="bi bi-trash"></i>@T("移除 WebApi")</button>
+            }
+            <span class="spacer"></span>
+            <button class="btn" @onclick="Close"><i class="bi bi-x-lg"></i>@T("取消")</button>
+            <button class="btn btn-primary" disabled="@_saving" @onclick="() => SubmitAsync(false)"><i class="bi bi-check-lg"></i>@T("保存")</button>
+        </Footer>
+    </ModalDialog>
+}
+
+@code {
+    /// <summary>两处入口共享同一份编辑副本。打开时保留实际选项引用用于版本校验，互不相关的选项可以并行编辑。</summary>
+    private PluginConfigModel? _item;
+    private bool _pack;
+    private bool _saving;
+    private AddressAutoPackModel? _originalPack;
+    private WAModel? _originalApi;
+    private int _autoPackMaxByteLength;
+    private string _autoPackFormat = "";
+    private bool _isStringReverseByteWord;
+    private string _webApiIp = "";
+    private int _webApiPort;
+    private bool _webApiCrossDomain;
+
+    /// <summary>项目树与插件列表传入同一全局配置，编辑期间只修改本组件字段。</summary>
+    /// <param name="item">打开时所选的采集插件配置。</param>
+    /// <param name="pack">为真时编辑组包，否则编辑 WebApi。</param>
+    public void Open(PluginConfigModel item, bool pack)
+    {
+        if (_saving) return;
+        _item = item;
+        _pack = pack;
+        _originalPack = item.AutoPack;
+        _originalApi = item.WebApi;
+        _autoPackMaxByteLength = _originalPack?.MaxByteLength ?? 200;
+        _autoPackFormat = (_originalPack?.Format ?? DataFormat.ABCD).ToString();
+        _isStringReverseByteWord = _originalPack?.IsStringReverseByteWord ?? false;
+        _webApiIp = _originalApi?.IpAddress ?? "";
+        _webApiPort = _originalApi?.Port ?? 80;
+        _webApiCrossDomain = _originalApi?.CrossDomain ?? false;
+        StateHasChanged();
+    }
+
+    /// <summary>等待持久化期间禁止关闭，避免操作结果回到另一个配置的编辑器。</summary>
+    private void Close()
+    {
+        if (_saving) return;
+        _item = null;
+        _originalPack = null;
+        _originalApi = null;
+    }
+
+    /// <summary>将确认时的参数冻结为新对象，校验失败保留表单；过期提交不覆盖其他电路已保存的值。</summary>
+    /// <param name="remove">只移除打开时所见的设置，不影响另一类选项。</param>
+    private async Task SubmitAsync(bool remove)
+    {
+        if (_saving || _item is not { } item) return;
+        if (!remove && !_pack && string.IsNullOrWhiteSpace(_webApiIp))
+        {
+            Toast.Warning(T("Ip 地址不能为空"));
+            return;
+        }
+        if (!Enum.TryParse<DataFormat>(_autoPackFormat, out var format)
+            || !remove && (_pack ? _autoPackMaxByteLength <= 0 : _webApiPort is < 1 or > 65535))
+        {
+            Toast.Warning(T("参数校验失败"));
+            return;
+        }
+
+        var nextPack = remove || !_pack ? null : new AddressAutoPackModel
+        {
+            MaxByteLength = _autoPackMaxByteLength,
+            Format = format,
+            IsStringReverseByteWord = _isStringReverseByteWord
+        };
+        var nextApi = remove || _pack ? null : new WAModel(_webApiIp.Trim(), _webApiPort, _webApiCrossDomain);
+        _saving = true;
+        string? error;
+        try
+        {
+            error = await AppState.SavePluginOptionsAsync(item, current =>
+            {
+                if (_pack)
+                {
+                    if (!ReferenceEquals(current.AutoPack, _originalPack)) return false;
+                    current.AutoPack = nextPack;
+                }
+                else
+                {
+                    if (!ReferenceEquals(current.WebApi, _originalApi)) return false;
+                    current.WebApi = nextApi;
+                }
+                return true;
+            });
+        }
+        finally { _saving = false; }
+
+        if (error is not null)
+        {
+            Toast.Error(T(error));
+            return;
+        }
+        Toast.Success(_pack ? (remove ? T("组包已移除") : T("组包设置已保存"))
+                            : (remove ? T("WebApi 已移除") : T("WebApi 设置已保存")));
+        Close();
+    }
+}
