@@ -1629,10 +1629,8 @@ const rateBars = `<g class="rate-bars" aria-hidden="true">
 </g>`;
 const compactRate = `<g transform="translate(-24 15)">${rateBars}</g><text class="rate-reading" x="7" y="22" font-size="15" fill="var(--dim)"><tspan class="rate-number"></tspan><tspan></tspan></text>`;
 
-// 设备只有一条链路时展示大图，分支较多时复用同一机架图元和紧凑的状态标签。
-function machine(device, x, y, index, source, large, single, t) {
-    const clickable = source && !single;
-    const role = clickable ? `role="button" tabindex="0" data-device="${index}" aria-label="${escape(device.name)}"` : '';
+// 每种机架只生成一次内容模板。命中区域、键盘焦点和可访问名称留在外层，不随滚动销毁。
+function machineBody(source, large, t) {
     const model = source ? '#plc' : '#rack';
     const hardware = `<use href="${model}"/>${source ? collectorEffects : forwarderEffects}`;
     const symbol = `<path class="status-symbol" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>`;
@@ -1643,7 +1641,7 @@ function machine(device, x, y, index, source, large, single, t) {
             <span class="status-label"></span>
         </span>
     </div>`;
-    const body = large
+    return large
         ? `<g class="hardware" transform="translate(0 7)">${hardware}</g>
             <foreignObject x="-158" y="88" width="316" height="61">
                 <div xmlns="http://www.w3.org/1999/xhtml" class="machine-info">
@@ -1655,12 +1653,18 @@ function machine(device, x, y, index, source, large, single, t) {
             </g>
             <foreignObject x="-24" y="-29" width="155" height="28">${heading}</foreignObject>
             ${source ? compactCollection : compactRate}`;
+}
+
+// 保留所有设备的原始索引。仅当进入可见区时才为大拓扑实例化机架、状态和动态读数。
+function machine(device, x, y, index, source, large, single, body) {
+    const clickable = source && !single;
+    const role = clickable ? `role="button" tabindex="0" data-device="${index}" aria-label="${escape(device.name)}"` : '';
     const w = large ? 166 : 138, h = large ? 152 : 41;
     return `<g class="${source ? 'source' : 'destination'}${clickable ? ' node' : ''}" transform="translate(${x} ${y})"
-        text-anchor="${large ? 'middle' : 'start'}" ${role}>
+        text-anchor="${large ? 'middle' : 'start'}" data-index="${index}" ${role}>
         <title>${escape(device.name)} · ${escape(device.plugin)}</title>
         <rect class="hit" x="${-w}" y="${-h}" width="${2*w}" height="${2*h}" rx="12" fill="transparent"/>
-        ${body}</g>`;
+        <g class="machine-body">${body}</g></g>`;
 }
 
 // 轨道、光尾和脉冲共用一条路径，弯曲分支也能贴合轨道。每个图谱的标识仅在自身 Shadow DOM 内使用。
@@ -1698,17 +1702,18 @@ function channel(from, to, x, y, end, last, pair) {
 }
 
 // 按绑定标识定位目标，连线与流光共用路径，不依赖设备名称或列表顺序。
-function buildMap(box, sources, targets, single, t) {
+function buildMap(box, sources, targets, single, t, viewport) {
     if (!sources.length) {
         box.innerHTML = `<div class="empty">${t.noDevices}</div>`;
         return;
     }
     const {width, height, large, pair, sourceX, targetX, sourceY, targetY} = topologyLayout(sources.length, targets.length);
+    const sourceBody = machineBody(true, large, t), targetBody = machineBody(false, pair, t);
     const indices = new Map(targets.map((target, i) => [target.id, i]));
     const mid = width / 2, center = height / 2;
     let nodes = '', links = '';
     sources.forEach((device, i) => {
-        nodes += machine(device, sourceX, sourceY(i), i, true, large, single, t);
+        nodes += machine(device, sourceX, sourceY(i), i, true, large, single, viewport ? '' : sourceBody);
         device.targets.forEach((edge, j) => {
             const x = sourceX + (large ? 130 : 140);
             const end = targetX - (pair ? 130 : 140);
@@ -1717,7 +1722,7 @@ function buildMap(box, sources, targets, single, t) {
             links += channel(i, j, x, y, end, last, pair);
         });
     });
-    nodes += targets.map((device, i) => machine(device, targetX, targetY(i), i, false, pair, single, t)).join('');
+    nodes += targets.map((device, i) => machine(device, targetX, targetY(i), i, false, pair, single, viewport ? '' : targetBody)).join('');
     if (!targets.length)
         nodes += `<text x="${targetX}" y="${center}" text-anchor="middle" fill="var(--dim)" font-size="20">${t.empty}</text>`;
     // 一对一链路集中展示转发指标，多目标时速率仍跟随各自的机架。
@@ -1739,6 +1744,57 @@ function buildMap(box, sources, targets, single, t) {
     box.innerHTML = `<svg viewBox="0 0 ${width} ${height}" style="height:${height === 338 ? '100%' : 'auto'}">${defs}${links}${nodes}</svg>`;
     box.scrollTop = single ? Math.max(0, (box.scrollHeight - box.clientHeight) / 2) : 0;
     box.scrollLeft = Math.max(0, (box.scrollWidth - box.clientWidth) / 2);
+    viewport?.observe(sourceBody, targetBody);
+}
+
+// 按拓扑滚动容器裁剪，提前加载上下各一段内容。观察整条曲线，保留两端均在屏外但穿过视口的分支。
+// 对每个窗口只持有当前拓扑和最新一帧，切换设备、切换语言或关闭时解除旧节点的观察。
+function createMapViewport(box, t) {
+    const sources = new Set(), targets = new Set(), edges = new Set();
+    const visible = { sources, targets, edges };
+    let sourceBody, targetBody, frame;
+    const observer = new IntersectionObserver(entries => {
+        if (!frame) return;
+        for (const {target, isIntersecting} of entries) {
+            if (target.classList.contains('edge')) {
+                if (isIntersecting) edges.add(target);
+                else {
+                    edges.delete(target);
+                    target.classList.remove('live');
+                }
+                continue;
+            }
+            const source = target.classList.contains('source');
+            const items = source ? sources : targets;
+            const body = target.querySelector('.machine-body');
+            if (isIntersecting) {
+                if (items.has(target)) continue;
+                body.innerHTML = source ? sourceBody : targetBody;
+                items.add(target);
+            } else if (items.delete(target)) {
+                body.replaceChildren();
+                // 状态图标已移除，下一次进入视口必须从最新帧重填，不能复用旧的状态标记。
+                delete target.dataset.state;
+            }
+        }
+        // 概览遮挡期间仍接收滚出事件，避免缩放后旧机架留在集合中。恢复拓扑时再读取最新指标。
+        if (!box.inert) refreshMap(box, frame.sources, frame.targets, t, visible);
+    }, { root: box, rootMargin: '100px 0px' });
+    return {
+        observe(source, target) {
+            sourceBody = source;
+            targetBody = target;
+            box.querySelectorAll('.source,.destination,.edge').forEach(node => observer.observe(node));
+        },
+        update(sources, targets) {
+            frame = { sources, targets };
+            refreshMap(box, sources, targets, t, visible);
+        },
+        dispose() {
+            frame = null;
+            observer.disconnect();
+        }
+    };
 }
 
 // 仅在数值或单位变化时重新测量，采样缺失时保留占位符并隐藏单位。
@@ -1800,7 +1856,7 @@ function refreshCoverage(panel, source) {
 }
 
 // 仅更新测量值和边状态，避免重启动画和丢失当前焦点。
-function refreshMap(box, sources, targets, t) {
+function refreshMap(box, sources, targets, t, visible) {
     const panel = box.querySelector('.transfer-info');
     if (panel) refreshTransfer(panel, sources[0], sources[0].targets[0]);
     const measurements = [];
@@ -1826,15 +1882,16 @@ function refreshMap(box, sources, targets, t) {
         setText(g.querySelector('.status-label'), device.status);
         setText(g.querySelector('title'), [device.name, device.plugin, device.status, value].filter(Boolean).join(' · '));
     }
-    box.querySelectorAll('.source').forEach((g, i) => {
-        const d = sources[i];
+    (visible?.sources ?? box.querySelectorAll('.source')).forEach(g => {
+        const d = sources[g.dataset.index];
         updateNode(g, d, t.points + ' ' + num(d.points) + ' · ' + hz(d.frequency));
     });
-    box.querySelectorAll('.destination').forEach((g, i) => {
-        updateNode(g, targets[i], rate(targets[i].rate));
+    (visible?.targets ?? box.querySelectorAll('.destination')).forEach(g => {
+        const d = targets[g.dataset.index];
+        updateNode(g, d, rate(d.rate));
     });
     const animations = [];
-    box.querySelectorAll('.edge').forEach((g) => {
+    (visible?.edges ?? box.querySelectorAll('.edge')).forEach(g => {
         const source = sources[g.dataset.from];
         const edge = source.targets[g.dataset.to];
         g.classList.toggle('live', edge.live);
@@ -1982,7 +2039,7 @@ function createView(surface, t, toggle, close, retained) {
     };
     const trends = createTrends(root, t);
     let { snapshot, selected, lastTime } = retained ?? {};
-    let layoutKey;
+    let layoutKey, viewport;
     const observer = new ResizeObserver(() => {
         const w = surface.clientWidth,
             h = surface.clientHeight;
@@ -2017,13 +2074,20 @@ function createView(surface, t, toggle, close, retained) {
         // 概览覆盖拓扑时暂停不可见的 SVG 动画和测量，返回时补建期间发生变化的拓扑。
         mapDirty ||= rebuild;
         if (!box.inert && mapDirty) {
-            buildMap(box, sources, ends, !!device, t);
+            viewport?.dispose();
+            // 小拓扑同步绘制，避免为少量设备引入额外一帧等待。旧版嵌入式浏览器保留完整渲染路径。
+            viewport = Math.max(sources.length, ends.length) > 12 && typeof IntersectionObserver === 'function'
+                ? createMapViewport(box, t) : null;
+            buildMap(box, sources, ends, !!device, t, viewport);
             mapDirty = false;
         }
         // 单目标的仪表随连线显示；无转发或多目标时在标题栏展示一次。
         coverage.hidden = !device || ends.length === 1;
         if (!coverage.hidden) refreshCoverage(coverage, device);
-        if (!box.inert) refreshMap(box, sources, ends, t);
+        if (!box.inert) {
+            if (viewport) viewport.update(sources, ends);
+            else refreshMap(box, sources, ends, t);
+        }
         refreshTable(get('collectorTable'), devices, collectorColumns, device, t, resetTable);
         refreshTable(get('targetTable'), targets, forwarderColumns, device, t, resetTable);
     }
@@ -2210,6 +2274,7 @@ function createView(surface, t, toggle, close, retained) {
         capture: () => ({ snapshot, selected, lastTime, history, traces, preferences: timeline.preferences() }),
         dispose() {
             root.removeEventListener('click', onDeviceClick);
+            viewport?.dispose();
             trends.dispose();
             timeline.dispose();
             ranking.dispose();

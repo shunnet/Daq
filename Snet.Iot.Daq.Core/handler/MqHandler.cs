@@ -9,6 +9,7 @@ using Snet.Model.@interface;
 using Snet.Utility;
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 
 namespace Snet.Iot.Daq.Core.handler
 {
@@ -132,7 +133,9 @@ namespace Snet.Iot.Daq.Core.handler
         /// <param name="guid">设备唯一标识符</param>
         /// <param name="token">设备订阅停止时一并取消可中断的连接操作，独立调用保持原行为。</param>
         /// <returns>MQ 实例和操作结果的元组</returns>
-        private async Task<(IMq operate, OperateResult result)> OpenAsync(string guid, CancellationToken token = default)
+        /// <remarks>该私有返回值由调用方就地等待一次。同步状态检查不分配 Task，异步连接由框架回收状态机。</remarks>
+        [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+        private async ValueTask<(IMq operate, OperateResult result)> OpenAsync(string guid, CancellationToken token = default)
         {
             await _openGate.WaitAsync(token);
             try
@@ -153,18 +156,8 @@ namespace Snet.Iot.Daq.Core.handler
                 }
 
                 // 首次检查时插件可能已连接。保持同一实例的事件注册，避免重连间隙丢消息或重复绑定。
-                if (!_dataHandlers.ContainsKey(guid))
-                {
-                    EventHandlerAsync<EventDataResult> data = (_, e) => OnDataEventHandlerAsync(guid, e);
-                    operate.OnDataEventAsync += data;
-                    _dataHandlers[guid] = data;
-                }
-                if (!_infoHandlers.ContainsKey(guid))
-                {
-                    EventHandlerAsync<EventInfoResult> info = (_, e) => OnInfoEventHandlerAsync(guid, e);
-                    operate.OnInfoEventAsync += info;
-                    _infoHandlers[guid] = info;
-                }
+                if (!_dataHandlers.ContainsKey(guid) || !_infoHandlers.ContainsKey(guid))
+                    RegisterEvents(guid, operate);
 
                 token.ThrowIfCancellationRequested();
                 OperateResult result = await operate.GetStatusAsync(token);
@@ -172,6 +165,26 @@ namespace Snet.Iot.Daq.Core.handler
                 return (operate, result);
             }
             finally { _openGate.Release(); }
+        }
+
+        /// <summary>把捕获 Guid 的事件委托限制在首次绑定路径，避免每次状态查询都为捕获参数分配闭包。
+        /// 仅在持有连接门时调用。若上次部分注册失败，补齐缺少的委托即可。</summary>
+        /// <param name="guid">当前目标标识，用于向宿主报告真实来源。</param>
+        /// <param name="operate">本目标正在复用的插件连接。</param>
+        private void RegisterEvents(string guid, IMq operate)
+        {
+            if (!_dataHandlers.ContainsKey(guid))
+            {
+                EventHandlerAsync<EventDataResult> data = (_, e) => OnDataEventHandlerAsync(guid, e);
+                operate.OnDataEventAsync += data;
+                _dataHandlers[guid] = data;
+            }
+            if (!_infoHandlers.ContainsKey(guid))
+            {
+                EventHandlerAsync<EventInfoResult> info = (_, e) => OnInfoEventHandlerAsync(guid, e);
+                operate.OnInfoEventAsync += info;
+                _infoHandlers[guid] = info;
+            }
         }
 
         /// <summary>该设备本次连接成功提交给插件的消息总数，供图谱按观察间隔计算实际速率。</summary>
@@ -204,7 +217,7 @@ namespace Snet.Iot.Daq.Core.handler
         /// <param name="deviceSnPrefix">设备的完整路径前缀；为空时保留采样原有 SN。</param>
         /// <returns>操作结果，包含生产成功/失败状态</returns>
         public Task<OperateResult> ProduceAsync(string guid, IAddressModel address, AddressValue value, string? deviceSnPrefix = null)
-            => ProduceCoreAsync(guid, address, value, deviceSnPrefix, null, default);
+            => ProduceCoreAsync(guid, address, value, deviceSnPrefix, null, default).AsTask();
 
         /// <summary>
         /// 在单个驱动批次内按绑定顺序逐目标发送，同一点位只序列化一次。各插件的连接、计数及失败回调独立，
@@ -260,7 +273,9 @@ namespace Snet.Iot.Daq.Core.handler
         }
 
         /// <summary>兼容原有单目标接口。共用报文已在循环前生成，单目标调用仍在成功建立连接后序列化。</summary>
-        private async Task<OperateResult> ProduceCoreAsync(string guid, IAddressModel address, AddressValue value,
+        /// <remarks>直接转交每个插件返回的原始结果，不缓存、替换或复写结果对象。公开方法仍返回可重复等待的 Task。</remarks>
+        [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+        private async ValueTask<OperateResult> ProduceCoreAsync(string guid, IAddressModel address, AddressValue value,
             string? deviceSnPrefix, string? payload, CancellationToken token, EncodingType encoding = default)
         {
             var started = Stopwatch.GetTimestamp();
@@ -323,24 +338,73 @@ namespace Snet.Iot.Daq.Core.handler
         /// <returns>精简或完整格式的 JSON 消息。</returns>
         internal static string SerializeValue(IAddressModel address, AddressValue value, string? deviceSnPrefix)
         {
-            string sn = string.IsNullOrEmpty(deviceSnPrefix) ? value.SN : deviceSnPrefix + address.Guid;
-            if (address.SimplifyValue)
+            string sn = string.IsNullOrEmpty(deviceSnPrefix) ? value.SN :
+                address is AddressModelCore point ? point.ForwardingSn(deviceSnPrefix) : deviceSnPrefix + address.Guid;
+            if (address.SimplifyValue) return SerializeSimplified(value, sn);
+            if (string.IsNullOrEmpty(deviceSnPrefix)) return value.ToJson(true);
+
+            // AddressValue 的构造函数会生成临时随机 SN 和时间，实际发送时两者都会被覆盖。
+            // 借出前清空槽位，动态结果的 JSON 转换器即使在同一线程重入，也只能使用另一份模型。
+            var snapshot = _fullPayload ?? new AddressValue();
+            _fullPayload = null;
+            try
             {
-                var payload = value.GetSimplify();
+                snapshot.Quality = value.Quality;
+                snapshot.ResultValue = value.ResultValue;
+                snapshot.OriginalValue = value.OriginalValue;
+                snapshot.Message = value.Message;
+                snapshot.Time = value.Time;
+                snapshot.SET(value);
+                snapshot.SN = sn;
+                return snapshot.ToJson(true);
+            }
+            finally
+            {
+                // 不把地址参数、值、原始字节及插件自定义对象留在线程池中，序列化异常也必须归还空模型。
+                snapshot.SET(EmptyAddress);
+                snapshot.ResultValue = snapshot.OriginalValue = snapshot.Message = null;
+                _fullPayload = snapshot;
+            }
+        }
+
+        /// <summary>按 SDK 的 SET 契约清空所有继承自地址的引用。只作为复制源，不参与报文生成或发送。</summary>
+        private static readonly AddressDetails EmptyAddress = new() { SN = string.Empty, AddressName = string.Empty };
+
+        /// <summary>每个线程最多保留一个空的完整消息模型。仅在同步序列化期间借用，绝不跨 await 使用。</summary>
+        [ThreadStatic]
+        private static AddressValue? _fullPayload;
+
+        /// <summary>每个线程最多保留一个空的精简消息模型，所有动态内容在返回字符串之前已写入。</summary>
+        [ThreadStatic]
+        private static AddressValueSimplify? _simplifiedPayload;
+
+        /// <summary>使用与 AddressValue.GetSimplify 相同的模型及字段规则，复用模型但不缓存采样结果。
+        /// VAL 是原值的紧凑 JSON 字符串，空值保留 null，时间为原始 Ticks。外层继续由 Snet 的缩进序列化器处理。</summary>
+        /// <param name="value">当前采样，支持原有动态对象、数组、字符串和特殊浮点数。</param>
+        /// <param name="sn">本次设备路径和逻辑地址生成的标识，或原始采样 SN。</param>
+        /// <returns>可由所有目标安全共享的独立消息字符串。</returns>
+        private static string SerializeSimplified(AddressValue value, string sn)
+        {
+            var payload = _simplifiedPayload ?? new AddressValueSimplify();
+            _simplifiedPayload = null;
+            try
+            {
                 payload.SN = sn;
+                payload.Add = value.AddressName;
+                payload.L = value.Length;
+                payload.ENC = value.EncodingType;
+                payload.Q = value.Quality;
+                payload.VAL = value.ResultValue?.ToJson();
+                payload.Msg = value.Message;
+                payload.Ts = value.Time.Ticks;
+                payload.DT = value.AddressDataType;
                 return payload.ToJson(true);
             }
-            if (string.IsNullOrEmpty(deviceSnPrefix)) return value.ToJson(true);
-            var snapshot = new AddressValue
+            finally
             {
-                Quality = value.Quality,
-                ResultValue = value.ResultValue,
-                OriginalValue = value.OriginalValue,
-                Message = value.Message,
-                Time = value.Time
-            }.SET(value);
-            snapshot.SN = sn;
-            return snapshot.ToJson(true);
+                payload.SN = payload.Add = payload.VAL = payload.Msg = null;
+                _simplifiedPayload = payload;
+            }
         }
 
         /// <summary>

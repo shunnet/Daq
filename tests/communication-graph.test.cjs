@@ -153,6 +153,72 @@ test('多台采集设备共用一台转发机架，名称作为文本显示', ()
     assert.match(box.innerHTML, /&lt;b&gt;opc/);
 });
 
+// 模拟滚动回调，不依赖实际像素、动画时序或浏览器。节点外壳供 Tab 导航，离屏时只释放内层机架。
+test('大拓扑按视口实例化机架，跨屏路径独立更新，销毁后忽略排队中的回调', () => {
+    let deliver, disconnected = 0;
+    const observed = new Set();
+    class Observer {
+        constructor(callback, options) {
+            assert.equal(options.root, box);
+            deliver = callback;
+        }
+        observe(node) { observed.add(node); }
+        disconnect() { disconnected++; observed.clear(); }
+    }
+    const body = { innerHTML: '', replaceChildren() { this.innerHTML = ''; } };
+    const node = {
+        dataset: { index: '17' }, classList: { contains: name => name === 'source' },
+        querySelector: () => body
+    };
+    const edge = { classList: new Set(['edge', 'live']) };
+    edge.classList.contains = name => edge.classList.has(name);
+    edge.classList.remove = name => edge.classList.delete(name);
+    const box = { querySelectorAll: () => [node, edge], clientWidth: 1050, scrollWidth: 1050 };
+    const views = [];
+    // 捕获交给绘制函数的集合，不用模拟 SVG 文本测量与路径长度。
+    const create = vm.runInNewContext(source.replace(/^export /gm, '') +
+        '\nrefreshMap = render; createMapViewport', {
+        IntersectionObserver: Observer,
+        render: (_, devices, targets, labels, visible) => views.push([
+            devices[17].name, visible.sources.size, visible.edges.size
+        ])
+    });
+    const viewport = create(box, t);
+    const devices = Array.from({ length: 100 }, (_, i) => device(String(i), 1));
+    const targets = devices[0].targets;
+    buildMap(box, devices, targets, false, t, viewport);
+    assert.equal(observed.size, 2);
+    assert.equal(box.innerHTML.match(/role="button"/g).length, 100);
+    assert.doesNotMatch(box.innerHTML, /class="hardware"/);
+    viewport.update(devices, targets);
+    deliver([{ target: edge, isIntersecting: true }]);
+    assert.deepEqual(views.at(-1), ['同名设备', 0, 1]);
+    deliver([{ target: node, isIntersecting: true }]);
+    assert.match(body.innerHTML, /href="#plc"/);
+    node.dataset.state = '0';
+    deliver([{ target: node, isIntersecting: false }]);
+    assert.equal(body.innerHTML, '');
+    assert.equal(node.dataset.state, undefined);
+    const next = devices.slice();
+    next[17] = { ...next[17], name: '最新设备' };
+    viewport.update(next, targets);
+    deliver([{ target: node, isIntersecting: true }, { target: edge, isIntersecting: false }]);
+    assert.deepEqual(views.at(-1), ['最新设备', 1, 0]);
+    assert.equal(edge.classList.has('live'), false);
+    const calls = views.length;
+    box.inert = true;
+    deliver([{ target: node, isIntersecting: false }]);
+    assert.equal(body.innerHTML, '');
+    assert.equal(views.length, calls);
+    box.inert = false;
+    viewport.dispose();
+    deliver([{ target: node, isIntersecting: true }]);
+    assert.equal(body.innerHTML, '');
+    assert.equal(views.length, calls);
+    assert.equal(disconnected, 1);
+    assert.equal(observed.size, 0);
+});
+
 test('重连仅停用对应分支，独立统计插件异常和单个坏点，恢复后再按点位判定', () => {
     const { tick, history } = session();
     Object.assign(t, { reconnecting: '重连中', pluginError: '插件异常', running: '运行中' });

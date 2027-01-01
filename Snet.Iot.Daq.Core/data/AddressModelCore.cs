@@ -48,6 +48,30 @@ namespace Snet.Iot.Daq.Core.data
         [Browsable(false)]
         public string Guid { get; set; } = System.Guid.NewGuid().ToString();
 
+        /// <summary>最近一次用于 MQ 的完整 SN。只保存一个不可变字符串，不持有设备、采样或连接。</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        [Newtonsoft.Json.JsonIgnore]
+        private string? _forwardingSn;
+
+        /// <summary>
+        /// 运行时以点位快照为单位复用路径和 Guid 的拼接结果。调试或共享地址可能同时用于不同设备，
+        /// 必须按本次路径和标识完整核对，返回本次读取或创建的局部值，不能回读可能已被其他线程替换的缓存。
+        /// </summary>
+        /// <param name="prefix">转义并带层级分隔符的完整设备路径。</param>
+        /// <returns>与直接拼接设备路径及当前地址标识完全一致的 SN。</returns>
+        internal string ForwardingSn(string prefix)
+        {
+            var id = Guid ?? string.Empty;
+            var cached = Volatile.Read(ref _forwardingSn);
+            if (cached is not null && cached.Length == prefix.Length + id.Length &&
+                cached.StartsWith(prefix, StringComparison.Ordinal) && cached.EndsWith(id, StringComparison.Ordinal))
+                return cached;
+
+            var sn = prefix + id;
+            Volatile.Write(ref _forwardingSn, sn);
+            return sn;
+        }
+
         /// <inheritdoc/>
         [Description("别名")]
         [Indexed(Unique = true)]
