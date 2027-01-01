@@ -23,8 +23,8 @@ namespace Snet.Iot.Daq.Core.data
             [Indexed(Unique = true)]
             public string Address
             {
-                get => GetProperty(() => Address);
-                set => SetProperty(() => Address, value);
+                get => GetBoundValue<string>();
+                set => SetBoundValue(value);
             }
 
             /// <summary>
@@ -34,8 +34,8 @@ namespace Snet.Iot.Daq.Core.data
             [JsonConverter(typeof(JsonStringEnumConverter))]
             public DataType Type
             {
-                get => GetProperty(() => Type);
-                set => SetProperty(() => Type, value);
+                get => GetBoundValue<DataType>();
+                set => SetBoundValue(value);
             }
 
             /// <summary>

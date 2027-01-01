@@ -77,8 +77,8 @@ namespace Snet.Iot.Daq.Core.data
         /// </summary>
         public int Index
         {
-            get => GetProperty(() => Index);
-            set => SetProperty(() => Index, value);
+            get => GetBoundValue<int>();
+            set => SetBoundValue(value);
         }
 
         /// <summary>
@@ -114,7 +114,7 @@ namespace Snet.Iot.Daq.Core.data
         /// </summary>
         public string SN
         {
-            get => GetProperty(() => SN);
+            get => GetBoundValue<string>();
             set => SetProperty(() => SN, value, () => OnPropertyChanged(nameof(DisplaySn)));
         }
 
@@ -123,8 +123,8 @@ namespace Snet.Iot.Daq.Core.data
         /// </summary>
         public PluginType Type
         {
-            get => GetProperty(() => Type);
-            set => SetProperty(() => Type, value);
+            get => GetBoundValue<PluginType>();
+            set => SetBoundValue(value);
         }
 
 
@@ -133,8 +133,8 @@ namespace Snet.Iot.Daq.Core.data
         /// </summary>
         public string Name
         {
-            get => GetProperty(() => Name);
-            set => SetProperty(() => Name, value);
+            get => GetBoundValue<string>();
+            set => SetBoundValue(value);
         }
 
         /// <summary>

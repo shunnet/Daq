@@ -2,6 +2,7 @@
 using System.Collections.Concurrent;
 using System.Linq.Expressions;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 
 namespace Snet.Iot.Daq.Core.mvvm
 {
@@ -15,13 +16,14 @@ namespace Snet.Iot.Daq.Core.mvvm
         #region 字典属性包
 
         /// <summary>
-        /// 实例拥有的并发属性值字典，构造时初始化，支持空值。<br/>
+        /// 每个模型各有一个属性包。写入已由实例锁串行化，无需按 CPU 核数再为每个点位创建多组锁。<br/>
+        /// 初始容量覆盖常用地址字段，较大模型由并发字典自动扩容，读取仍无需获取写锁。<br/>
         /// 必须 JsonIgnore：序列化选项 IncludeFields=true 会序列化私有字段，<br/>
         /// 属性包内含 Parent 等对象引用（属性级 JsonIgnore 对字典内值无效），会导致循环引用序列化递归爆炸
         /// </summary>
         [System.Text.Json.Serialization.JsonIgnore]
         [Newtonsoft.Json.JsonIgnore]
-        private readonly ConcurrentDictionary<string, object?> _propertyBag = new();
+        private readonly ConcurrentDictionary<string, object?> _propertyBag = new(concurrencyLevel: 1, capacity: 11, StringComparer.Ordinal);
 
         /// <summary>
         /// 用于保护属性包读写操作的同步锁对象，避免在 lock 中使用 PropertyBag 自身（防止外部引用干扰）
@@ -182,6 +184,26 @@ namespace Snet.Iot.Daq.Core.mvvm
         {
             return GetPropertyCore<T>(GetPropertyName(expression));
         }
+
+        /// <summary>
+        /// 高频属性在自身 getter 内直接读取。编译器提供与原表达式相同的属性名，避免批量处理时反复创建表达式树。
+        /// 保留原表达式入口和属性包，原有 setter、变更回调及序列化均沿用同一个键。
+        /// </summary>
+        /// <typeparam name="T">属性声明的类型。</typeparam>
+        /// <param name="propertyName">由编译器填入当前属性名。</param>
+        /// <returns>尚未赋值时与原入口一样返回该类型的默认值。</returns>
+        protected T GetBoundValue<T>([CallerMemberName] string propertyName = "") => GetPropertyCore<T>(propertyName);
+
+        /// <summary>
+        /// 批量建立运行快照时按调用属性名写入，复用既有访问检查、相等判定、同步和通知。
+        /// 需要额外回调的属性继续使用原有 SetProperty 重载。
+        /// </summary>
+        /// <typeparam name="T">属性声明的类型。</typeparam>
+        /// <param name="value">要写入的属性值。</param>
+        /// <param name="propertyName">由编译器填入当前属性名，与读取使用同一键。</param>
+        /// <returns>值发生变化并发出通知时返回 true。</returns>
+        protected bool SetBoundValue<T>(T value, [CallerMemberName] string propertyName = "")
+            => SetPropertyCore(propertyName, value, out _);
 
         /// <summary>
         /// 设置属性值，仅触发属性更改通知（无回调）。

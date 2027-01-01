@@ -17,17 +17,29 @@ public class DeviceRuntimeManager : IAsyncDisposable
     private readonly LocalizationService _localization = new();
     private readonly object _syncLock = new();
     private Task _pendingSync = Task.CompletedTask;
+    /// <summary>当前排队同步共用的停采信号。全停后下一轮使用新令牌，不影响后续启动。</summary>
+    private CancellationTokenSource _syncStopping = new();
     private readonly AppStateService _appState;
     /// <summary>上次通知所见的 UA 服务引用，用实例变化区分重启与普通配置、忙碌状态刷新。</summary>
     private Snet.Opc.ua.service.OpcUaServiceOperate? _observedUaService;
-    /// <summary>终止标志与共享释放任务只在同步锁内访问。</summary>
-    private bool _disposed;
+    /// <summary>同步锁内进入终态，采样回调无需取得配置同步锁即可停止刷新。</summary>
+    private volatile bool _disposed;
     private Task? _disposeTask;
 
     /// <summary>设备集合发生新增或移除时触发。</summary>
     public event Action? RuntimesChanged;
     /// <summary>单个设备运行状态变化时触发。</summary>
     public event Action<DeviceRuntime>? RuntimeStateChanged;
+
+    /// <summary>仅保护设备成员快照及显示状态，不跨越设备调用、异步等待或页面通知。</summary>
+    private readonly Lock _displayLock = new();
+    /// <summary>并发字典的 Values 每次都会复制所有成员。成员不变时，各电路复用同一份只读集合。</summary>
+    private ICollection<DeviceRuntime>? _runtimeSnapshot;
+    /// <summary>只比较实时显示的四项。名称、版本、地址数及软启标志仍由配置同步完成事件统一更新。</summary>
+    private readonly Dictionary<DeviceRuntime, (bool Running, string Status, string Updated, int Seconds)> _displayStates = [];
+
+    /// <summary>所有控制台页面共享一次状态比较。设备墙只关心是否需要刷新，不为每台设备重复读取采样结果。</summary>
+    internal event Action? ConsoleStateChanged;
 
     /// <summary>创建设备运行时管理器并订阅全局配置变化。</summary>
     /// <param name="logger">应用内日志缓冲区。</param>
@@ -43,10 +55,48 @@ public class DeviceRuntimeManager : IAsyncDisposable
     }
 
     /// <summary>获取当前设备运行时的线程安全快照视图。</summary>
-    public IEnumerable<DeviceRuntime> Runtimes => _runtimes.Values;
+    public IEnumerable<DeviceRuntime> Runtimes
+    {
+        get { lock (_displayLock) return _runtimeSnapshot ??= _runtimes.Values; }
+    }
     /// <summary>获取当前设备运行时数量。</summary>
     public int Count => _runtimes.Count;
 
+    #endregion
+
+    #region 控制台刷新
+    /// <summary>保留原有逐设备通知。高频采样可能重复推送相同的秒数和状态，此时无需唤醒页面。</summary>
+    /// <param name="runtime">产生通知的采集实例，已移除的实例不能重建显示记录。</param>
+    private void OnRuntimeStateChanged(DeviceRuntime runtime)
+    {
+        RuntimeStateChanged.Publish(runtime);
+        if (!_disposed && UpdateDisplayState(runtime)) ConsoleStateChanged.Publish();
+    }
+
+    /// <summary>复用宿主的一秒采样。即使驱动静默，运行时长仍随实际计时器推进，同一批设备只通知一次。</summary>
+    internal void SampleDevices()
+    {
+        if (_disposed || ConsoleStateChanged is null) return;
+        bool changed = false;
+        foreach (var runtime in Runtimes)
+            if (runtime.IsRun) changed |= UpdateDisplayState(runtime);
+        if (changed && !_disposed) ConsoleStateChanged.Publish();
+    }
+
+    /// <summary>串行比较采样和设备回调所见的值，防止迟到通知覆盖新状态。锁内只读显示值，不调用页面或驱动。</summary>
+    /// <param name="runtime">配置同步登记的设备实例。</param>
+    /// <returns>该设备的显示内容与上次不同且仍属于当前控制台时返回真。</returns>
+    private bool UpdateDisplayState(DeviceRuntime runtime)
+    {
+        lock (_displayLock)
+        {
+            if (!_displayStates.TryGetValue(runtime, out var previous)) return false;
+            var current = (runtime.IsRun, runtime.CollectStatus, runtime.UpdateTime, runtime.CollectTimeSeconds);
+            if (previous == current) return false;
+            _displayStates[runtime] = current;
+            return true;
+        }
+    }
     #endregion
 
     #region 同步与生命周期
@@ -69,14 +119,15 @@ public class DeviceRuntimeManager : IAsyncDisposable
         lock (_syncLock)
         {
             if (_disposed) return Task.CompletedTask;
-            return _pendingSync = SynchronizeAfterAsync(_pendingSync, appState);
+            return _pendingSync = SynchronizeAfterAsync(_pendingSync, appState, _syncStopping.Token);
         }
     }
 
     /// <summary>等待前一次同步完成后应用最新项目快照，确保配置重载和释放按顺序执行。</summary>
     private async Task SynchronizeAfterAsync(
         Task previous,
-        AppStateService appState)
+        AppStateService appState,
+        CancellationToken stopping)
     {
         // 不在创建任务的短同步锁内执行设备初始化或外部回调。
         // 独立于调用页面的渲染上下文。上一轮失败已由其调用方处理，不阻断后续修复配置。
@@ -102,26 +153,37 @@ public class DeviceRuntimeManager : IAsyncDisposable
             if (!_runtimes.TryGetValue(device.DaqDetails.Guid, out var runtime))
             {
                 runtime = new DeviceRuntime(device, () => appState.UaService, _logger.PushDevice,
-                    rt => RuntimeStateChanged.Publish(rt), _localization, appState.ProjectTreeLock);
-                _runtimes[device.DaqDetails.Guid] = runtime;
+                    OnRuntimeStateChanged, _localization, appState.ProjectTreeLock);
+                lock (_displayLock)
+                {
+                    _displayStates.Add(runtime, (runtime.IsRun, runtime.CollectStatus, runtime.UpdateTime, runtime.CollectTimeSeconds));
+                    _runtimes[device.DaqDetails.Guid] = runtime;
+                    _runtimeSnapshot = null;
+                }
             }
             versions ??= LoadPluginVersions();
-            await ApplySettingsAsync(runtime, device, duplicatePaths, versions).ConfigureAwait(false);
+            await ApplySettingsAsync(runtime, device, duplicatePaths, versions, stopping).ConfigureAwait(false);
         }
 
         foreach (var guid in _runtimes.Keys.Where(guid => !valid.Contains(guid)))
         {
-            if (_runtimes.TryRemove(guid, out var runtime))
-                await runtime.DisposeAsync().ConfigureAwait(false);
+            DeviceRuntime? runtime;
+            lock (_displayLock)
+            {
+                if (!_runtimes.TryRemove(guid, out runtime)) continue;
+                _displayStates.Remove(runtime);
+                _runtimeSnapshot = null;
+            }
+            await runtime.DisposeAsync().ConfigureAwait(false);
         }
         RuntimesChanged.Publish();
     }
 
     /// <summary>应用设备配置及全局路径冲突状态；单设备失败时继续同步其他设备。</summary>
     private async Task ApplySettingsAsync(DeviceRuntime runtime, IProjectTreeViewModel device,
-        IReadOnlySet<string> duplicatePaths, IReadOnlyDictionary<string, string> versions)
+        IReadOnlySet<string> duplicatePaths, IReadOnlyDictionary<string, string> versions, CancellationToken stopping)
     {
-        try { await runtime.ApplySettingsAsync(device, duplicatePaths, versions).ConfigureAwait(false); }
+        try { await runtime.RefreshSettingsAsync(device, duplicatePaths, versions, stopping).ConfigureAwait(false); }
         catch (Exception ex) { _logger.Push($"[Error] 设备配置更新失败 {runtime.DeviceName}: {ex.Message}"); }
     }
 
@@ -168,9 +230,23 @@ public class DeviceRuntimeManager : IAsyncDisposable
     public async Task StopAllAsync()
     {
         Task pendingSync;
+        CancellationTokenSource? stopping = null;
         lock (_syncLock)
+        {
             pendingSync = _pendingSync;
-        await pendingSync.ConfigureAwait(false);
+            if (!_disposed && !pendingSync.IsCompleted)
+            {
+                stopping = _syncStopping;
+                _syncStopping = new();
+            }
+        }
+        // 只取消已经入队的热切换等待。插件释放仍由原设备操作门串行执行。
+        try
+        {
+            if (stopping is not null) await stopping.CancelAsync().ConfigureAwait(false);
+            await pendingSync.ConfigureAwait(false);
+        }
+        finally { stopping?.Dispose(); }
 
         foreach (var rt in _runtimes.Values)
             await rt.StopAsync().ConfigureAwait(false);
@@ -207,14 +283,24 @@ public class DeviceRuntimeManager : IAsyncDisposable
     private async Task DisposeCoreAsync(Task pending)
     {
         await Task.Yield();
-        try { await pending.ConfigureAwait(false); }
+        try
+        {
+            await _syncStopping.CancelAsync().ConfigureAwait(false);
+            await pending.ConfigureAwait(false);
+        }
         catch (Exception ex) { _logger.Push($"[Error] 设备同步停止失败: {ex.Message}"); }
+        finally { _syncStopping.Dispose(); }
         foreach (var runtime in _runtimes.Values)
         {
             try { await runtime.DisposeAsync().ConfigureAwait(false); }
             catch (Exception ex) { _logger.Push($"[Error] 设备释放失败 {runtime.DeviceName}: {ex.Message}"); }
         }
-        _runtimes.Clear();
+        lock (_displayLock)
+        {
+            _runtimes.Clear();
+            _displayStates.Clear();
+            _runtimeSnapshot = null;
+        }
         RuntimesChanged.Publish();
     }
 

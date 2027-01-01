@@ -39,8 +39,8 @@ namespace Snet.Iot.Daq.Core.data
         [System.Text.Json.Serialization.JsonIgnore]
         public int Index
         {
-            get => GetProperty(() => Index);
-            set => SetProperty(() => Index, value);
+            get => GetBoundValue<int>();
+            set => SetBoundValue(value);
         }
 
         /// <inheritdoc/>
@@ -53,32 +53,32 @@ namespace Snet.Iot.Daq.Core.data
         [Indexed(Unique = true)]
         public string AnotherName
         {
-            get => GetProperty(() => AnotherName);
-            set => SetProperty(() => AnotherName, value);
+            get => GetBoundValue<string>();
+            set => SetBoundValue(value);
         }
 
         /// <inheritdoc/>
         [Description("描述")]
         public string Describe
         {
-            get => GetProperty(() => Describe);
-            set => SetProperty(() => Describe, value);
+            get => GetBoundValue<string>();
+            set => SetBoundValue(value);
         }
 
         /// <inheritdoc/>
         [Description("数据传输主题")]
         public string Topic
         {
-            get => GetProperty(() => Topic);
-            set => SetProperty(() => Topic, value);
+            get => GetBoundValue<string>();
+            set => SetBoundValue(value);
         }
 
         /// <inheritdoc/>
         [Description("数据传输精简值")]
         public bool SimplifyValue
         {
-            get => GetProperty(() => SimplifyValue);
-            set => SetProperty(() => SimplifyValue, value);
+            get => GetBoundValue<bool>();
+            set => SetBoundValue(value);
         }
 
         /// <summary>
@@ -89,8 +89,8 @@ namespace Snet.Iot.Daq.Core.data
         [Description("扩展参数")]
         public virtual string? ExpandParam
         {
-            get => GetProperty(() => ExpandParam);
-            set => SetProperty(() => ExpandParam, value);
+            get => GetBoundValue<string?>();
+            set => SetBoundValue(value);
         }
 
         /// <inheritdoc/>

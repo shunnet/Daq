@@ -12,7 +12,7 @@ using System.Text.Json;
 namespace Snet.Iot.Daq.Core.graph;
 
 /// <summary>
-/// 单台设备的通信图谱。配置变更时整体替换，采集线程只记录计数，打开图谱时才生成展示数据。
+/// 单台设备的通信图谱。采集配置变更时整体替换，纯转发调整只更换目标，采集线程只记录计数，打开图谱时才生成展示数据。
 /// 仅读取现有订阅和转发结果，不额外连接设备或查询 Broker。
 /// </summary>
 public sealed class CommunicationGraph
@@ -25,11 +25,25 @@ public sealed class CommunicationGraph
     /// <summary>运行时用于识别采集设备的配置标识；同名设备不按显示名合并。</summary>
     public string Id { get; }
 
+    /// <summary>进程内为新建图谱和每次转发调整分配唯一版本，设备同名或复用配置时也能识别结构变化。</summary>
+    private static long _nextStructure;
+
+    /// <summary>图谱版本和目标数组在同一个临界区内发布，启停与计数变化不影响结构版本。</summary>
+    private long _structure = Interlocked.Increment(ref _nextStructure);
+
+    /// <summary>捕获一帧共享的拓扑，旧目标数组始终只读，不随后续配置变更而改变。</summary>
+    /// <returns>当前版本和该版本有序的转发分支。</returns>
+    internal (long Version, (string Guid, string Name, string Plugin)[] Targets) CaptureStructure()
+    {
+        lock (_infoLock) return (_structure, _targets);
+    }
+
     private readonly string _name;
     private readonly string _plugin;
     private readonly bool _blocked;
     private readonly double _configuredHz;
-    private readonly (string Guid, string Name, string Plugin)[] _targets;
+    /// <summary>按显示顺序去重的转发分支，配置变更时整体替换，不保存插件参数。</summary>
+    private (string Guid, string Name, string Plugin)[] _targets;
 
     // 地址表仅由本设备的单个消费循环更新。界面只读取计数，不与采集线程争用集合锁。
     private readonly FrozenDictionary<string, int> _pointIndexes;
@@ -56,14 +70,51 @@ public sealed class CommunicationGraph
         _plugin = device.Name;
         _blocked = blocked;
         _configuredHz = ReadFrequency(device.Param);
-        _pointIndexes = addresses.Keys.Select(static point => point.Address)
-            .Where(static name => !string.IsNullOrWhiteSpace(name)).Distinct(StringComparer.Ordinal).Index()
-            .ToFrozenDictionary(static pair => pair.Item, static pair => pair.Index, StringComparer.Ordinal);
+        // 首次装载时一次扫描完成地址索引和目标去重，避免复制 Keys、Values 和重复读取地址属性。
+        var indexes = new Dictionary<string, int>(addresses.Count, StringComparer.Ordinal);
+        _targets = BuildTargets(addresses, indexes);
+        _pointIndexes = indexes.ToFrozenDictionary(StringComparer.Ordinal);
         _quality = new (long, long, bool, int)[_pointIndexes.Count];
+    }
 
-        _targets = addresses.Values.SelectMany(list => list)
-            .DistinctBy(target => target.Guid)
-            .OrderBy(target => target.Index).ThenBy(target => target.Guid, StringComparer.Ordinal)
+    /// <summary>只调整转发绑定时保留采集质量和计数。发送基线仍按处理器实例识别，同标识的新连接独立计数。</summary>
+    /// <param name="addresses">宿主在采集批次之间切换的绑定。采集地址发生变化时须重新创建图谱。</param>
+    public void UpdateTargets(ConcurrentDictionary<IAddressModel, List<PluginConfigModel>> addresses)
+    {
+        // 扫描绑定和生成显示名均在锁外进行，避免大设备阻塞状态通知和两个宿主的采样。
+        var targets = BuildTargets(addresses);
+        lock (_infoLock)
+        {
+            _targets = targets;
+            _structure = Interlocked.Increment(ref _nextStructure);
+        }
+    }
+
+    /// <summary>按配置标识去重，显示序号相同时按标识排序，两个宿主共享同一分支顺序。</summary>
+    /// <param name="addresses">运行时已冻结的地址与转发配置。</param>
+    /// <param name="indexes">仅首次构建时传入空字典，忽略空白和重复地址，保证质量数组下标连续。</param>
+    /// <returns>图谱和托盘共用的静态分支，省去每帧解析插件标识的开销。</returns>
+    private static (string Guid, string Name, string Plugin)[] BuildTargets(
+        ConcurrentDictionary<IAddressModel, List<PluginConfigModel>> addresses, Dictionary<string, int>? indexes = null)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var unique = new List<PluginConfigModel>();
+        List<PluginConfigModel>? previous = null;
+        foreach (var entry in addresses)
+        {
+            if (indexes is not null)
+            {
+                var address = entry.Key.Address;
+                if (!string.IsNullOrWhiteSpace(address)) indexes.TryAdd(address, indexes.Count);
+            }
+
+            // 连续点位可能共用同一份绑定列表，只需检查一次。不同实例仍按标识去重，避免为每个点复制列表。
+            if (ReferenceEquals(previous, entry.Value)) continue;
+            previous = entry.Value;
+            foreach (var target in entry.Value)
+                if (seen.Add(target.Guid)) unique.Add(target);
+        }
+        return unique.OrderBy(target => target.Index).ThenBy(target => target.Guid, StringComparer.Ordinal)
             .Select(target => (target.Guid, string.IsNullOrWhiteSpace(target.SN) ? target.Name : target.GetObjSn(), target.Name)).ToArray();
     }
 
@@ -339,18 +390,20 @@ public sealed class CommunicationGraph
         var valid = Math.Min(sampled, Volatile.Read(ref _valid));
         string? error;
         (string? Category, long Time) incident;
+        (string Guid, string Name, string Plugin)[] targets;
         ConditionalWeakTable<MqHandler, object>? sessions;
         lock (_infoLock)
         {
             error = running ? _pluginError : null;
             incident = running ? _lastError : default;
-            sessions = running && !_blocked && _targets.Length != 0 ? _sendSessions ??= new() : null;
+            targets = _targets;
+            sessions = running && !_blocked && targets.Length != 0 ? _sendSessions ??= new() : null;
         }
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        var sources = new TraySource[_targets.Length];
+        var sources = new TraySource[targets.Length];
         for (var i = 0; i < sources.Length; i++)
         {
-            var target = _targets[i];
+            var target = targets[i];
             MqHandler? handler = null;
             if (sessions is not null) connections.TryGetValue(target.Guid, out handler);
             // 上游异常期间保留累计量，但不沿用故障前的转发成功状态和在线时长。
@@ -388,6 +441,17 @@ public sealed class CommunicationGraph
     /// <param name="uptime">宿主已统计的采集时长，单位为秒。</param>
     /// <returns>供 Web 与 WebView2 共用的只读显示快照。首次采样前有效数为空。</returns>
     public object Snapshot(bool running, ConcurrentDictionary<string, MqHandler> connections, int uptime = 0)
+        => ReadFrame(running, connections, uptime, true, CaptureStructure().Targets);
+
+    /// <summary>静态字段仅完整帧读取，动态帧与全量接口共用同一次计数采样，顺序与配置快照一致。</summary>
+    /// <param name="running">帧建立时的运行状态。</param>
+    /// <param name="connections">只读取已有连接，未尝试转发的目标保持等待状态。</param>
+    /// <param name="uptime">本次运行秒数。</param>
+    /// <param name="full">设备、顺序或目标改变时附带全部静态字段。</param>
+    /// <param name="topology">随结构版本一并捕获的目标，禁止在生成帧期间重新读取可变字段。</param>
+    /// <returns>仅包含展示信息的完整设备或增量指标。</returns>
+    internal object ReadFrame(bool running, ConcurrentDictionary<string, MqHandler> connections, int uptime, bool full,
+        (string Guid, string Name, string Plugin)[] topology)
     {
         // 先读已采集数量，避免首批采集过程中把未上报的地址判作坏点。
         var sampled = running ? Volatile.Read(ref _sampled) : 0;
@@ -401,45 +465,41 @@ public sealed class CommunicationGraph
             error = running ? _pluginError : null;
             incidents = running ? _incidents : 0;
             lastIncident = running ? _lastIncident : 0;
-            sessions = running && !_blocked && _targets.Length != 0 ? _sendSessions ??= new() : null;
+            sessions = running && !_blocked && topology.Length != 0 ? _sendSessions ??= new() : null;
         }
         var hz = _configuredHz > 0 ? _configuredHz : Volatile.Read(ref _observedHz);
+        var targets = new object[topology.Length];
+        for (int i = 0; i < topology.Length; i++)
+        {
+            var target = topology[i];
+            MqHandler? handler = null;
+            if (sessions is not null) connections.TryGetValue(target.Guid, out handler);
+            var session = handler is null ? 0 : (long)SessionOf(sessions!, handler);
+            var lastSend = handler?.LastAttempt ?? 0;
+            var since = error is null ? handler?.OnlineSince ?? 0 : 0;
+            var delay = error is null ? handler?.LastDurationMs ?? 0 : 0;
+            var success = error is null ? handler?.LastSendSucceeded : null;
+            var sent = handler?.SentCount ?? 0;
+            targets[i] = full
+                ? new { id = target.Guid, name = target.Name, plugin = target.Plugin, session, updated = lastSend, since, delay, success, sent }
+                : new { session, updated = lastSend, since, delay, success, sent };
+        }
+        uptime = running ? uptime : 0;
+        var updated = running ? Interlocked.Read(ref _updated) : 0;
+        var bands = running ? new[] { Volatile.Read(ref _bands[0]), Volatile.Read(ref _bands[1]),
+            Volatile.Read(ref _bands[2]), Volatile.Read(ref _bands[3]) } : new int[4];
+        int? valid = sampled == 0 ? null : Math.Min(sampled, Volatile.Read(ref _valid));
+        var frequency = running ? Math.Round(hz, 3) : 0;
+        var pluginFailed = error is not null;
+        var reconnecting = error == "重连中";
+        if (!full) return new
+        {
+            uptime, updated, bands, sampled, valid, frequency, running, pluginFailed, reconnecting, incidents, lastIncident, targets
+        };
         return new
         {
-            id = Id,
-            name = _name,
-            uptime = running ? uptime : 0,
-            updated = running ? Interlocked.Read(ref _updated) : 0,
-            bands = running ? new[] { Volatile.Read(ref _bands[0]), Volatile.Read(ref _bands[1]),
-                Volatile.Read(ref _bands[2]), Volatile.Read(ref _bands[3]) } : new int[4],
-            plugin = _plugin,
-            points = _quality.Length,
-            sampled,
-            valid = sampled == 0 ? (int?)null : Math.Min(sampled, Volatile.Read(ref _valid)),
-            frequency = running ? Math.Round(hz, 3) : 0,
-            running,
-            pluginFailed = error is not null,
-            reconnecting = error == "重连中",
-            incidents,
-            lastIncident,
-            blocked = _blocked,
-            targets = _targets.Select(target =>
-            {
-                MqHandler? handler = null;
-                if (sessions is not null) connections.TryGetValue(target.Guid, out handler);
-                return new
-                {
-                    id = target.Guid,
-                    name = target.Name,
-                    session = handler is null ? 0 : (long)SessionOf(sessions!, handler),
-                    updated = handler?.LastAttempt ?? 0,
-                    since = error is null ? handler?.OnlineSince ?? 0 : 0,
-                    delay = error is null ? handler?.LastDurationMs ?? 0 : 0,
-                    plugin = target.Plugin,
-                    success = error is null ? handler?.LastSendSucceeded : null,
-                    sent = handler?.SentCount ?? 0
-                };
-            }).ToArray()
+            id = Id, name = _name, plugin = _plugin, points = _quality.Length, blocked = _blocked,
+            uptime, updated, bands, sampled, valid, frequency, running, pluginFailed, reconnecting, incidents, lastIncident, targets
         };
     }
 

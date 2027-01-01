@@ -49,8 +49,8 @@ namespace Snet.Iot.Daq.Core.data
         [Description("节点名称")]
         public string Name
         {
-            get => GetProperty(() => Name);
-            set => SetProperty(() => Name, value);
+            get => GetBoundValue<string>();
+            set => SetBoundValue(value);
         }
 
         /// <summary>
@@ -60,8 +60,8 @@ namespace Snet.Iot.Daq.Core.data
         [Description("项目节点类型")]
         public ProjectNodeType NodeType
         {
-            get => GetProperty(() => NodeType);
-            set => SetProperty(() => NodeType, value);
+            get => GetBoundValue<ProjectNodeType>();
+            set => SetBoundValue(value);
         }
 
         /// <summary>
@@ -122,8 +122,8 @@ namespace Snet.Iot.Daq.Core.data
         [Newtonsoft.Json.JsonIgnore]
         public IProjectTreeViewModel? Parent
         {
-            get => GetProperty(() => Parent);
-            set => SetProperty(() => Parent, value);
+            get => GetBoundValue<IProjectTreeViewModel?>();
+            set => SetBoundValue(value);
         }
 
         /// <summary>
@@ -160,8 +160,8 @@ namespace Snet.Iot.Daq.Core.data
         [Description("设备详情")]
         public virtual PluginConfigModel DaqDetails
         {
-            get => GetProperty(() => DaqDetails);
-            set => SetProperty(() => DaqDetails, value);
+            get => GetBoundValue<PluginConfigModel>();
+            set => SetBoundValue(value);
         }
 
 

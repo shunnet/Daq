@@ -472,7 +472,10 @@ public class DaqHostedService : BackgroundService
     /// <summary>复用已有的一秒采样节拍。即使所有浏览器都已关闭，故障和恢复时间仍由唯一宿主连续跟踪。</summary>
     private void OnServiceSample(MonitorSampler.MonitorSample sample)
     {
-        if (!IsStopping()) SampleServiceHealth(DateTimeOffset.Now);
+        if (IsStopping()) return;
+        SampleServiceHealth(DateTimeOffset.Now);
+        // 设备墙沿用同一节拍补齐静默设备的累计时间；没有在线控制台时跳过设备采样。
+        _runtimeManager.SampleDevices();
     }
 
     /// <summary>沿用托盘持续异常和恢复的确认窗口。主动停止传入 null，撤销故障而不生成恢复记录。</summary>

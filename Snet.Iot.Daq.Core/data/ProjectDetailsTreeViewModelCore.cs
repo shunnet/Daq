@@ -53,8 +53,8 @@ namespace Snet.Iot.Daq.Core.data
         [Description("节点名称")]
         public string Name
         {
-            get => GetProperty(() => Name);
-            set => SetProperty(() => Name, value);
+            get => GetBoundValue<string>();
+            set => SetBoundValue(value);
         }
 
         /// <summary>
@@ -64,8 +64,8 @@ namespace Snet.Iot.Daq.Core.data
         [Description("项目节点类型")]
         public ProjectDetailsNodeType NodeType
         {
-            get => GetProperty(() => NodeType);
-            set => SetProperty(() => NodeType, value);
+            get => GetBoundValue<ProjectDetailsNodeType>();
+            set => SetBoundValue(value);
         }
 
         /// <summary>
@@ -143,8 +143,8 @@ namespace Snet.Iot.Daq.Core.data
         [Description("地址详情")]
         public IAddressModel AddressDetails
         {
-            get => GetProperty(() => AddressDetails);
-            set => SetProperty(() => AddressDetails, value);
+            get => GetBoundValue<IAddressModel>();
+            set => SetBoundValue(value);
         }
 
         /// <summary>当前绑定的 MQ 配置。提交后由项目同步流程刷新引用及名称。</summary>
@@ -152,8 +152,8 @@ namespace Snet.Iot.Daq.Core.data
         [Description("设备详情")]
         public PluginConfigModel MqDetails
         {
-            get => GetProperty(() => MqDetails);
-            set => SetProperty(() => MqDetails, value);
+            get => GetBoundValue<PluginConfigModel>();
+            set => SetBoundValue(value);
         }
 
         /// <summary>

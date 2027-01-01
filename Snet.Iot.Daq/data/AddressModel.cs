@@ -23,8 +23,8 @@ namespace Snet.Iot.Daq.data
         [Height(200, 80, double.NaN)]
         public override string? ExpandParam
         {
-            get => GetProperty(() => ExpandParam);
-            set => SetProperty(() => ExpandParam, value);
+            get => base.ExpandParam;
+            set => base.ExpandParam = value;
         }
 
         /// <summary>在独立副本中编辑；校验并提交成功后才更新全局地址，失败或取消保持原记录。</summary>

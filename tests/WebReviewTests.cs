@@ -11,6 +11,7 @@ using Xunit;
 namespace Snet.Iot.Daq.Tests;
 
 /// <summary>Web 页面与后台同步回归，使用内存项目树，不启动驱动、网络服务或浏览器。</summary>
+[Collection(nameof(WebBuiltInServiceTests))]
 public sealed class WebReviewTests
 {
     /// <summary>访问 Razor 生成的页面注入属性及事件处理器，不为测试扩大页面的公开接口。</summary>
@@ -50,11 +51,8 @@ public sealed class WebReviewTests
 
     /// <summary>等到新的设备数量、地址快照和清理结果全部可见，刷新才可以报告完成。</summary>
     [Fact]
-    public async Task RefreshIncludesDeviceChangesAndRemovals()
+    public Task RefreshIncludesDeviceChangesAndRemovals() => WebStateFixture.WithStateAsync(async (state, logger) =>
     {
-        using var db = new DbGate();
-        var logger = new LoggerBuffer();
-        var state = new AppStateService(db, logger);
         await using var manager = new DeviceRuntimeManager(logger, state);
         var project = new ProjectTreeViewModelCore("测试");
         state.ProjectDict.Add(project);
@@ -72,7 +70,7 @@ public sealed class WebReviewTests
         project.Children.Clear();
         await manager.SyncFromProjectsAsync(state);
         Assert.Empty(manager.Runtimes);
-    }
+    });
 
     /// <summary>全选与反选仅作用于筛选后的可见页，保留其他页的独立勾选状态。</summary>
     [Fact]
@@ -99,12 +97,11 @@ public sealed class WebReviewTests
     [InlineData(50)]
     [InlineData(100)]
     [InlineData(200)]
-    public void DetailPageSizeTracksSelectionAndShrinkingList(int size)
+    public Task DetailPageSizeTracksSelectionAndShrinkingList(int size) => WebStateFixture.WithStateAsync((state, _) =>
     {
-        using var db = new DbGate();
         var page = new ProjectSettingsPage();
         var type = page.GetType();
-        type.GetProperty("AppState", Instance)!.SetValue(page, new AppStateService(db, new LoggerBuffer()));
+        type.GetProperty("AppState", Instance)!.SetValue(page, state);
         var index = type.GetField("_detailPage", Instance)!;
         var read = type.GetMethod("ReadDetailPage", Instance)!;
         var node = new ProjectTreeViewModelCore(new PluginConfigModel { Name = "fixture", SN = "opc" });
@@ -122,7 +119,8 @@ public sealed class WebReviewTests
         node.Details.RemoveAt(size);
         Assert.Equal(size, Assert.IsType<List<IProjectDetailsTreeViewModel>>(read.Invoke(page, args)).Count);
         Assert.Equal(1, index.GetValue(page));
-    }
+        return Task.CompletedTask;
+    });
 
     /// <summary>同键并发只输出一次，连续带变化参数的消息也不能使设备的去重表无限增长。</summary>
     [Fact]

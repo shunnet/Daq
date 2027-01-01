@@ -147,18 +147,14 @@
     {
         base.OnInitialized();
         RuntimeManager.RuntimesChanged += OnRuntimesChanged;
-        RuntimeManager.RuntimeStateChanged += OnRuntimeStateChanged;
-        AppState.EntityChanged += OnEntityChanged;
+        RuntimeManager.ConsoleStateChanged += ScheduleRender;
     }
 
-    /// <summary>感知更新：快照同步由 DeviceRuntimeManager 订阅 EntityChanged 完成（不依赖本电路在线），这里只负责重渲染</summary>
-    private void OnEntityChanged(AppStateService.ChangeKind kind) => InvokeAsync(StateHasChanged);
-
-    /// <summary>重新读取最新拓扑，选中的设备移除时共用视图自动返回总览。</summary>
-    private void OnRuntimesChanged() => InvokeAsync(StateHasChanged);
-
-    /// <summary>合并设备状态通知，日志由独立面板增量更新，不触发设备墙渲染。</summary>
-    private void OnRuntimeStateChanged(DeviceRuntime rt) => ScheduleRender();
+    /// <summary>仅在管理器完成整轮配置同步后读取新拓扑，避免配置刚提交时先重绘一次旧列表。</summary>
+    private void OnRuntimesChanged() => _ = InvokeAsync(() =>
+    {
+        if (!_disposed) StateHasChanged();
+    });
 
     private int _renderPending;
     private volatile bool _disposed;
@@ -311,8 +307,7 @@
         base.Dispose();
         MenuCoordinator.Unregister(CloseMenu);
         RuntimeManager.RuntimesChanged -= OnRuntimesChanged;
-        RuntimeManager.RuntimeStateChanged -= OnRuntimeStateChanged;
-        AppState.EntityChanged -= OnEntityChanged;
+        RuntimeManager.ConsoleStateChanged -= ScheduleRender;
         // 注销 document 上的外部点击监听：先让 JS 移除监听，再释放引用（避免残留回调打到已释放对象 → EndInvokeDotNet NRE）
         OutsideClickHelper.DisposeAfterUnregister(JS, _jsRef, _outsideClickOwner);
         _jsRef = null;

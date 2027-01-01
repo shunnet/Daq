@@ -1,3 +1,4 @@
+using static Snet.Iot.Daq.Tests.WebStateFixture;
 using Snet.Iot.Daq.Core.data;
 using Snet.Iot.Daq.Core.handler;
 using Snet.Iot.Daq.Core.@interface;
@@ -21,6 +22,73 @@ public sealed class WebSynchronizationTests
 {
     /// <summary>访问原有组件的非公开事件，避免为测试公开页面操作入口。</summary>
     private const BindingFlags Instance = BindingFlags.Instance | BindingFlags.NonPublic;
+
+    /// <summary>用宿主的真实采样入口模拟两个静默设备。复用成员快照，合并同一秒的刷新，保留公开状态事件。</summary>
+    [Fact]
+    public Task ConsoleSharesIdleAndRunningDeviceRefreshes() => WithStateAsync(async (state, log) =>
+    {
+        await using var manager = new DeviceRuntimeManager(log, state);
+        await using var sampler = new MonitorSampler();
+        using var host = new DaqHostedService(state, manager, sampler, log,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<DaqHostedService>.Instance);
+        var sample = typeof(DaqHostedService).GetMethod("OnServiceSample", Instance)!
+            .CreateDelegate<Action<MonitorSampler.MonitorSample>>(host);
+        var snapshot = new MonitorSampler.MonitorSample(0, 0, 0);
+        int renders = 0, notifications = 0;
+        var subscribe = typeof(DeviceRuntimeManager).GetEvent("ConsoleStateChanged", Instance)!
+            .GetAddMethod(true)!.CreateDelegate<Action<Action>>(manager);
+        subscribe(() => renders++);
+        manager.RuntimeStateChanged += _ => notifications++;
+
+        sample(snapshot);
+        Assert.Equal(0, renders);
+        var empty = manager.Runtimes;
+        state.ProjectDict.Add(new ProjectTreeViewModelCore(new PluginConfigModel { Name = "fixture", SN = "left" }));
+        state.ProjectDict.Add(new ProjectTreeViewModelCore(new PluginConfigModel { Name = "fixture", SN = "right" }));
+        await manager.SyncFromProjectsAsync(state);
+        var devices = manager.Runtimes;
+        Assert.Empty(empty);
+        Assert.Equal(2, devices.Count());
+        await manager.SyncFromProjectsAsync(state);
+        Assert.Same(devices, manager.Runtimes);
+        sample(snapshot);
+        Assert.Equal(0, renders);
+
+        // 空地址表走真实启动失败、重复失败和停止路径，不装载插件或连接设备。
+        var first = devices.First();
+        int before = notifications;
+        await first.CollectAsync();
+        await first.CollectAsync();
+        Assert.Equal(before + 2, notifications);
+        Assert.Equal(1, renders);
+        await first.StopAsync();
+        Assert.Equal(2, renders);
+
+        // 固定记录器的累计值，不依赖机器速度或真实等待。两台设备只触发一次刷新。
+        var running = typeof(DeviceRuntime).GetProperty(nameof(DeviceRuntime.IsRun))!;
+        var timer = typeof(DeviceRuntime).GetField("_runtime", Instance)!;
+        var elapsed = typeof(RuntimeSecondsRecorderHandler).GetField("_totalSeconds", Instance)!;
+        foreach (var runtime in devices)
+        {
+            running.SetValue(runtime, true);
+            elapsed.SetValue(timer.GetValue(runtime), 7d);
+        }
+        sample(snapshot);
+        sample(snapshot);
+        Assert.Equal(3, renders);
+        elapsed.SetValue(timer.GetValue(first), 8d);
+        sample(snapshot);
+        Assert.Equal(4, renders);
+        foreach (var runtime in devices) await runtime.StopAsync();
+        sample(snapshot);
+        Assert.Equal(6, renders);
+
+        state.ProjectDict.Clear();
+        await manager.SyncFromProjectsAsync(state);
+        Assert.Empty(manager.Runtimes);
+        sample(snapshot);
+        Assert.Equal(6, renders);
+    });
 
     /// <summary>一次批次处理异常不得结束整条消费任务。后续好点应恢复绿灯，记录恢复时长并继续消费。</summary>
     [Fact]
@@ -354,27 +422,4 @@ public sealed class WebSynchronizationTests
         Assert.Null(await verify(plugin, "new", false));
         Assert.True(plugin.Status);
     });
-
-    /// <summary>每个测试使用单独目录，终止时等待异步写入完成再恢复原有路径。</summary>
-    private static async Task WithStateAsync(Func<AppStateService, LoggerBuffer, Task> check)
-    {
-        var directory = Directory.CreateTempSubdirectory("snet-web-sync-");
-        var path = typeof(WebPaths).GetProperty(nameof(WebPaths.DataDir))!;
-        var previous = WebPaths.DataDir;
-        try
-        {
-            path.SetValue(null, directory.FullName);
-            Directory.CreateDirectory(WebPaths.UiConfigPath);
-            using var db = new DbGate();
-            var log = new LoggerBuffer();
-            var state = new AppStateService(db, log);
-            try { await check(state, log); }
-            finally { await state.FlushPendingChangesAsync(); }
-        }
-        finally
-        {
-            path.SetValue(null, previous);
-            directory.Delete(recursive: true);
-        }
-    }
 }

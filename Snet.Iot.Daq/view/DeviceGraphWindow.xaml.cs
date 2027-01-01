@@ -48,6 +48,8 @@ public partial class DeviceGraphWindow : FluentWindow
     private readonly ConsoleDeviceModel? _device;
     // 启动阶段限制等待时间，页面就绪后改为每秒刷新，不额外创建后台轮询任务。
     private readonly DispatcherTimer _refresh = new() { Interval = TimeSpan.FromSeconds(15) };
+    /// <summary>当前窗口独占的图谱版本，多个窗口分别维护自己的增量基线。</summary>
+    private readonly GraphSession _frames = new();
     private bool _closed;
     private bool _light;
 
@@ -98,7 +100,11 @@ public partial class DeviceGraphWindow : FluentWindow
         Title = App.Translate("设备通信图谱") + (_device is null ? "" : " · " + _device.DeviceName);
         CloseButton.ToolTip = App.Translate("关闭");
         if (Loading.Visibility == Visibility.Collapsed)
+        {
+            // 文档重新装入词条后需要一张完整帧，后续仍只推送指标。
+            _frames.Resync();
             Surface.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { labels = CommunicationGraph.Labels(App.Translate) }));
+        }
         else
             LoadingText.Text = !IsLoaded || _refresh.IsEnabled ? Title + "…" : App.Translate("图谱加载失败");
     }
@@ -212,7 +218,7 @@ public partial class DeviceGraphWindow : FluentWindow
         Snet.Log.LogHelper.Error($"{LoadingText.Text}：{reason}");
     }
 
-    /// <summary>仅接受图谱页面约定的就绪、切换窗口及关闭指令，禁止从页面调用任意宿主方法。</summary>
+    /// <summary>仅接受图谱页面约定的就绪、数据重同步、切换窗口及关闭指令，禁止从页面调用任意宿主方法。</summary>
     private void OnGraphMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
         if (_closed || !_refresh.IsEnabled || e.Source != "about:blank") return;
@@ -229,6 +235,10 @@ public partial class DeviceGraphWindow : FluentWindow
                 Surface.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { theme = ThemeName, labels = CommunicationGraph.Labels(App.Translate) }));
                 UpdateGraph(this, EventArgs.Empty);
                 _refresh.Start();
+                break;
+            case "resync":
+                // 先标记失效，下一次定时刷新重发拓扑，避免在 WebView2 消息回调中递归推送。
+                _frames.Resync();
                 break;
             case "toggle":
                 WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
@@ -247,7 +257,7 @@ public partial class DeviceGraphWindow : FluentWindow
         if (_closed) return;
         Surface.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new
         {
-            data = CommunicationGraph.Dashboard(_device?.GraphId, GlobalConfigModel.TrayDevices.Select(item => item.GraphSnapshot())),
+            data = _frames.Next(_device?.GraphId, GlobalConfigModel.TrayDevices.Select(item => item.GraphSource())),
             maximized = WindowState == WindowState.Maximized
         }));
     }

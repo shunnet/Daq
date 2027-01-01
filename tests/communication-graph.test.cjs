@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const source = fs.readFileSync(path.join(__dirname, '../Snet.Iot.Daq.Core/graph/communication.js'), 'utf8');
-const { sample, record, recordTimeline, traceSample, traceSelection, timelinePanel, trendData, trendCard, trendPlot, closestSample, metricCards, buildMap, refreshCoverage, topologyLayout, connections } = vm.runInNewContext(source.replace(/^export /gm, '') + '\n({ sample, record, recordTimeline, traceSample, traceSelection, timelinePanel, trendData, trendCard, trendPlot, closestSample, metricCards, buildMap, refreshCoverage, topologyLayout, connections })');
+const { createGraphFrames, translateGraphHistory, bindGraphDialog, sample, record, recordTimeline, traceSample, traceSelection, timelinePanel, trendData, trendCard, trendPlot, closestSample, metricCards, buildMap, refreshCoverage, topologyLayout, connections } = vm.runInNewContext(source.replace(/^export /gm, '') + '\n({ createGraphFrames, translateGraphHistory, bindGraphDialog, sample, record, recordTimeline, traceSample, traceSelection, timelinePanel, trendData, trendCard, trendPlot, closestSample, metricCards, buildMap, refreshCoverage, topologyLayout, connections })');
 const t = { plugin: '插件', quality: '采集质量', forwarding: '数据转发', warning: '告警', failed: '转发失败', slow: '转发延迟升高', swing: '吞吐波动', bad: '采集质量异常' };
 
 // 为每次调用创建独立快照，模拟宿主传入 JSON 后的对象生命周期。
@@ -511,4 +511,114 @@ test('路径冲突仅暂停对应来源，共用转发端仍按其余可用连�
     assert.equal(frame.targets[0].state, 0);
     assert.equal(frame.alarms.has('blocked:a'), true);
     assert.equal(tick({ ...blocked }, device('b', 25, false)).targets[0].state, 3);
+});
+
+// 全量帧和增量帧必须生成彼此独立的动态对象，避免 sample 覆盖上一帧发送计数和故障基线。
+test('增量帧复用拓扑，保留上一帧发送计数及故障基线', () => {
+    const receive = createGraphFrames();
+    const full = { version: 8, devices: [device('s', 10, false)] };
+    const original = receive(full);
+    const previous = sample(original.devices, new Map(), 1, 1000, t);
+    const delta = receive({ version: 8, updates: [{
+        running: true, valid: 1000, sampled: 1000, targets: [{ sent: 15, success: true, delay: 2 }]
+    }] });
+    assert.equal(delta.devices[0].name, '同名设备');
+    assert.equal(delta.devices[0].targets[0].name, 'MQTT');
+    const current = sample(delta.devices, new Map([['s', previous.devices[0]]]), 1, 2000, t);
+    assert.equal(current.targets[0].rate, 5);
+    assert.equal(previous.devices[0].targets[0].sent, 10);
+    assert.equal(current.recovered.has('failed:' + JSON.stringify(['s', 'mq'])), true);
+});
+
+test('拒绝缺少匹配结构的增量帧，收到完整结构后恢复', () => {
+    const receive = createGraphFrames();
+    const delta = { version: 1, updates: [{ targets: [{}] }] };
+    assert.equal(receive(delta), null);
+    assert.equal(receive({ devices: [device('s', 1)] }).devices.length, 1);
+    assert.equal(receive(delta), null);
+    receive({ version: 1, devices: [device('s', 2)] });
+    assert.equal(receive({ ...delta, version: 2 }), null);
+    assert.equal(receive({ version: 1, updates: [] }), null);
+    assert.equal(receive({ version: 1, updates: [{ targets: [] }] }), null);
+    receive({ version: 2, devices: [device('replacement', 3)] });
+    assert.equal(receive({ ...delta, version: 2 }).devices[0].id, 'replacement');
+});
+
+test('语言切换保持原有告警、不重复触发，恢复按首次发生时间计算', () => {
+    const { tick, history } = session();
+    const first = tick(device('s', 0, false));
+    const english = { ...t, failed: 'Failed', forwarding: 'Forwarding' };
+    translateGraphHistory(history, english);
+    assert.equal(history.alerts[0].message, 'Failed');
+    const next = sample([device('s', 0, false)], new Map([['s', first.devices[0]]]), 1, 2000, english);
+    record(history, next);
+    assert.equal(history.alerts.length, 1);
+    const recovered = sample([device('s', 1, true)], new Map([['s', next.devices[0]]]), 1, 3000, english);
+    record(history, recovered);
+    assert.equal(history.alerts[0].message, 'Forwarding');
+    assert.equal(history.alerts[0].elapsed, 2);
+});
+
+test('后台窗口持续采样，重连请求全量，原生关闭与组件卸载只清理一次', () => {
+    const dialog = Object.assign(new EventTarget(), { open: true });
+    const reconnect = new EventTarget(), calls = [];
+    const page = { hidden: false, getElementById: () => reconnect };
+    const callback = { invokeMethodAsync: async name => { calls.push(name); } };
+    let disposed = 0, updates = 0;
+    const view = bindGraphDialog(dialog, {
+        update() { updates++; return true; },
+        dispose() { disposed++; }
+    }, callback, page);
+    const connected = () => reconnect.dispatchEvent(Object.assign(
+        new Event('components-reconnect-state-changed'), { detail: { state: 'hide' } }));
+    assert.equal(view.update({}), true);
+    page.hidden = true;
+    assert.equal(view.update({}), true);
+    page.hidden = false;
+    assert.equal(view.isOpen(), true);
+    connected();
+    dialog.dispatchEvent(new Event('close'));
+    view.dispose();
+    connected();
+    assert.equal(view.update({}), false);
+    assert.equal(updates, 2);
+    assert.equal(disposed, 1);
+    assert.deepEqual(calls, ['ResyncAsync', 'CloseAsync']);
+});
+
+// 直接运行两端共用模块的 WebView2 入口。只模拟初始化所需的 DOM，不依赖 WebView2 或浏览器安装目录。
+test('桌面宿主重复发送词条只挂载一次 ShadowRoot，缺少基线时请求重同步', () => {
+    let send, attached = 0;
+    const messages = [], handlers = new Set();
+    const host = {
+        addEventListener(name, listener) { send = data => listener({ data }); },
+        postMessage(message) { messages.push(message); }
+    };
+    const node = () => ({
+        dataset: {}, classList: { toggle() {} }, append() {}, setAttribute() {},
+        querySelector: node, querySelectorAll: () => [], getElementById: node
+    });
+    const surface = {
+        dataset: {},
+        attachShadow() {
+            attached++;
+            return this.shadowRoot = { ...node(),
+                addEventListener: (_, handler) => handlers.add(handler),
+                removeEventListener: (_, handler) => handlers.delete(handler) };
+        }
+    };
+    class Observer { observe() {} disconnect() {} }
+    const openWindow = vm.runInNewContext(source.replace(/^export /gm, '') + '\nopenWindow', {
+        window: { chrome: { webview: host } },
+        document: { documentElement: node(), createElement: node, addEventListener() {} },
+        ResizeObserver: Observer, MutationObserver: Observer, cancelAnimationFrame() {}
+    });
+    openWindow(surface);
+    send({ labels: { ...t, title: '图谱' } });
+    const originalListeners = handlers.size;
+    send({ labels: { ...t, title: 'Dashboard' } });
+    send({ data: { version: 1, updates: [] } });
+    assert.equal(attached, 1);
+    assert.equal(handlers.size, originalListeners);
+    assert.deepEqual(messages, ['ready', 'resync']);
 });

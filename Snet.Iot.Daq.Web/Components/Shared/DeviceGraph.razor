@@ -24,6 +24,9 @@
     private readonly CancellationTokenSource _lifetime = new();
     private bool _disposed;
 
+    /// <summary>只保留本次弹窗的结构版本；同一设备可以被不同浏览器独立观察。</summary>
+    private readonly GraphSession _frames = new();
+
     /// <summary>父页面参数不变时 Blazor 可跳过子组件渲染，弹窗自行维护唯一的刷新循环。</summary>
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
@@ -46,14 +49,25 @@
 
             // 首帧立即建立计数基线，之后与 WPF 同步按秒采样。串行等待浏览器确认，慢连接不堆积快照。
             using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
-            while (!token.IsCancellationRequested)
+            bool suspended = false;
+            while (!token.IsCancellationRequested && _view is { } view)
             {
                 try
                 {
-                    await _view.InvokeVoidAsync("update", token, CommunicationGraph.Dashboard(InitialId,
-                        RuntimeManager.Runtimes.Select(device => device.GraphSnapshot())));
+                    // 正常运行每秒只发一次更新。浏览器断线或拒收后先探测对话框是否仍然打开，不再遍历设备和连接。
+                    if (suspended && !await view.InvokeAsync<bool>("isOpen", token))
+                    {
+                        // 在断线期间关闭时浏览器的关闭回调可能丢失，重连后结束本窗口的刷新循环。
+                        await CloseAsync();
+                        return;
+                    }
+                    if (token.IsCancellationRequested) return;
+                    var frame = _frames.Next(InitialId, RuntimeManager.Runtimes.Select(device => device.GraphSource()));
+                    suspended = !await view.InvokeAsync<bool>("update", token, frame);
                 }
-                catch (JSDisconnectedException) { /* 电路暂时断开，保留窗口，下一次采样继续尝试。 */ }
+                catch (JSDisconnectedException) { suspended = true; }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested) { suspended = true; }
+                if (suspended) _frames.Resync();
                 if (!await timer.WaitForNextTickAsync(token)) break;
             }
         }
@@ -69,9 +83,22 @@
         }
     }
 
+    /// <summary>电路重连后重新发送结构。保留当前窗口的历史、告警与设备选择。</summary>
+    [JSInvokable]
+    public Task ResyncAsync()
+    {
+        if (!_disposed) _frames.Resync();
+        return Task.CompletedTask;
+    }
+
     /// <summary>关闭只作用于当前浏览器电路中的图谱，不操作设备。</summary>
     [JSInvokable]
-    public Task CloseAsync() => _disposed ? Task.CompletedTask : OnClose.InvokeAsync();
+    public Task CloseAsync()
+    {
+        if (_disposed || _lifetime.IsCancellationRequested) return Task.CompletedTask;
+        _lifetime.Cancel();
+        return OnClose.InvokeAsync();
+    }
 
     /// <summary>导航离开或页面初始化期间被关闭时，先解除图谱监听，再释放 JS 对象引用。</summary>
     private async ValueTask ReleaseViewAsync()

@@ -846,15 +846,23 @@ namespace Snet.Iot.Daq.Core.handler
                 var node = item.Node;
                 if (!visited.Add(node)) continue;
                 var address = item.Address;
-                if (node.NodeType == ProjectDetailsNodeType.Address && node.AddressDetails is not null)
+                if (node.NodeType == ProjectDetailsNodeType.Address && node.AddressDetails is { } point)
                 {
-                    address = node.AddressDetails;
-                    dict.TryAdd(address, new List<PluginConfigModel>());
+                    address = point;
+                    dict.GetOrAdd(point, static _ => []);
                 }
-                if (node.NodeType == ProjectDetailsNodeType.Mq && address is not null && node.MqDetails is not null)
+                else if (node.NodeType == ProjectDetailsNodeType.Mq && address is not null && node.MqDetails is { } target)
                 {
-                    var list = dict.GetOrAdd(address, static _ => new List<PluginConfigModel>());
-                    if (!list.Any(plugin => plugin.Guid == node.MqDetails.Guid)) list.Add(node.MqDetails);
+                    // 父地址已在入栈前建好。按首次遇到的顺序保留目标，不为每个绑定创建捕获节点的委托。
+                    var list = dict[address];
+                    bool found = false;
+                    foreach (var existing in list)
+                    {
+                        if (existing.Guid != target.Guid) continue;
+                        found = true;
+                        break;
+                    }
+                    if (!found) list.Add(target);
                 }
                 if (node.Children is not null)
                     foreach (var child in node.Children) pending.Push((child, address));

@@ -53,9 +53,12 @@ public class DeviceRuntime : IAsyncDisposable
     private volatile CommunicationGraph _graph;
 
     /// <summary>按需取得当前设备的图谱快照，避免将驱动配置和采集值发送到界面。</summary>
-    internal object GraphSnapshot() => _graph.Snapshot(IsRun, _mqHandlers, CollectTimeSeconds);
+    internal GraphSource GraphSource() => new(_graph, IsRun, _mqHandlers, CollectTimeSeconds);
 
-    private string _settingsSignature = "";
+    /// <summary>与 WPF 共用的单设备配置同步器，项目树读锁只用于同步读取及提交内存快照。</summary>
+    private readonly DeviceSettingsSync _settings;
+    /// <summary>复用消息转发结果回调，避免高频采样持续创建相同委托。</summary>
+    private readonly Func<PluginConfigModel, string, OperateResult, CancellationToken, Task> _reportForward;
     private readonly Action<string, DateTime?> _pushLog;
     private readonly Action<DeviceRuntime> _pushState;
     private readonly Func<OpcUaServiceOperate?> _uaService;
@@ -139,11 +142,13 @@ public class DeviceRuntime : IAsyncDisposable
         Action<string, DateTime?> pushLog, Action<DeviceRuntime> pushState, LocalizationService localization, object projectTreeLock)
     {
         _projectTreeLock = projectTreeLock;
+        _reportForward = ReportForwardAsync;
         lock (_projectTreeLock)
         {
-            _daqConfig = deviceNode.DaqDetails!;
+            _daqConfig = DeviceSettings.Snapshot(deviceNode.DaqDetails!);
             _deviceNode = deviceNode;
-            _addressDatas = ProjectHandlerCore.ToAddressMqDictionary(deviceNode.Details ?? new());
+            _addressDatas = DeviceSettings.Snapshot(ProjectHandlerCore.ToAddressMqDictionary(deviceNode.Details ?? new()));
+            _settings = new DeviceSettingsSync(_collectGate, projectTreeLock, deviceNode, _addressDatas);
             _graph = new CommunicationGraph(deviceNode.Name, _daqConfig, _addressDatas, false);
             foreach (var address in _addressDatas.Keys)
                 _addressIndex[address.Address] = address;
@@ -172,48 +177,39 @@ public class DeviceRuntime : IAsyncDisposable
         return addresses.Values.Any(plugins => plugins.Any(plugin => names.Contains(plugin.Name)));
     }
 
-    /// <summary>
-    /// 在项目树锁内对同一份地址映射计算签名并应用变更。运行中发现变更时先退出，
-    /// 由调用方异步停止旧消费者后重新获取最新配置，避免锁内等待及无变更时重复构建索引。
-    /// </summary>
-    /// <param name="node">当前设备节点。</param>
-    /// <param name="blocked">设备路径是否冲突。</param>
-    /// <param name="versions">同一轮同步共用的采集插件版本索引。</param>
-    /// <param name="reportConflict">是否需要记录新发生的转发冲突。</param>
-    /// <returns>配置已应用时返回真，需要先停止采集时返回假。</returns>
-    private bool TryRefreshSettings(IProjectTreeViewModel node, bool blocked,
-        IReadOnlyDictionary<string, string> versions, out bool reportConflict)
+    /// <summary>提交已与项目树隔离的配置，转发更新仅刷新目标和地址索引，保留采集状态及样本时间。</summary>
+    /// <param name="node">本次同步对应的项目节点。</param>
+    /// <param name="change">配置对当前设备的实际影响。</param>
+    /// <param name="addresses">本次提交的全部点位和目标。</param>
+    /// <param name="blocked">是否因完整路径冲突暂停转发。</param>
+    /// <returns>批次结束后摘下的旧目标，退出项目树锁后再等待清理。</returns>
+    private List<MqHandler>? PublishSettings(IProjectTreeViewModel node, DeviceChangeKind change,
+        ConcurrentDictionary<IAddressModel, List<PluginConfigModel>> addresses, bool blocked)
     {
-        var addresses = ProjectHandlerCore.ToAddressMqDictionary(node.Details ?? new());
-        var signature = DeviceSettings.CreateSignature(node, addresses);
-        var changed = signature != _settingsSignature || blocked != _forwardingBlocked;
-        reportConflict = changed && blocked;
-        if (changed && IsRun) return false;
-
-        _daqConfig = node.DaqDetails!;
-        _deviceNode = node;
-        if (changed)
+        List<MqHandler>? retired = null;
+        var index = new ConcurrentDictionary<string, IAddressModel>(StringComparer.Ordinal);
+        foreach (var address in addresses.Keys)
+            index[address.Address] = address;
+        if (change == DeviceChangeKind.Acquisition)
         {
-            // 设置签名变化后旧点位的质量、故障和更新时间不再适用。普通刷新保留现有状态。
+            _daqConfig = DeviceSettings.Snapshot(node.DaqDetails);
             SetCollectionStatus("未采集");
             UpdateTime = "-";
             _lastUpdateSecond = -1;
             _graph = new CommunicationGraph(node.Name, _daqConfig, addresses, blocked);
-            _addressDatas = addresses;
-            var index = new ConcurrentDictionary<string, IAddressModel>(StringComparer.Ordinal);
-            foreach (var address in addresses.Keys)
-                index[address.Address] = address;
-            Volatile.Write(ref _addressIndex, index);
             _forwardingPath = node.GetHierarchyNames();
             _hierarchyPath = string.Join(" > ", _forwardingPath);
             _mqSnPrefix = MqHandler.CreateDeviceSnPrefix(_forwardingPath);
             _forwardingBlocked = blocked;
-            _settingsSignature = signature;
         }
-        DeviceName = node.Name;
-        DeviceVersion = versions.GetValueOrDefault(DeviceType, "-");
-        AddressCount = ProjectHandlerCore.CountAddressNodes(node.Details);
-        return true;
+        else
+        {
+            _graph.UpdateTargets(addresses);
+            retired = MqHandler.DetachRetired(_mqHandlers, addresses);
+        }
+        Volatile.Write(ref _addressDatas, addresses);
+        Volatile.Write(ref _addressIndex, index);
+        return retired;
     }
 
     /// <summary>配置变更与启停共用同一把门，旧任务退出后才替换索引和配置。</summary>
@@ -223,37 +219,48 @@ public class DeviceRuntime : IAsyncDisposable
         => ApplySettingsAsync(deviceNode, duplicatePaths, DeviceRuntimeManager.LoadPluginVersions());
 
     /// <summary>批量同步复用同一个插件版本索引，设备锁只保护采集生命周期和内存快照。</summary>
-    internal async Task ApplySettingsAsync(IProjectTreeViewModel deviceNode, IReadOnlySet<string> duplicatePaths,
-        IReadOnlyDictionary<string, string> versions)
+    internal Task ApplySettingsAsync(IProjectTreeViewModel deviceNode, IReadOnlySet<string> duplicatePaths,
+        IReadOnlyDictionary<string, string> versions) => RefreshSettingsAsync(deviceNode, duplicatePaths, versions, default);
+
+    /// <summary>批量同步时额外观察管理器停止信号，让在途转发可随宿主退出，避免退出和配置刷新相互等待。</summary>
+    internal async Task RefreshSettingsAsync(IProjectTreeViewModel deviceNode, IReadOnlySet<string> duplicatePaths,
+        IReadOnlyDictionary<string, string> versions, CancellationToken stopping)
     {
         await _collectGate.WaitAsync();
         try
         {
             if (_disposed) return;
-            var first = string.IsNullOrEmpty(_settingsSignature);
-            var restart = false;
-            bool reportConflict;
-            bool softStart;
-            while (true)
-            {
-                lock (_projectTreeLock)
+            var first = !_settings.Initialized;
+            var reportConflict = false;
+            var softStart = false;
+            List<MqHandler>? retired = null;
+            var restart = await _settings.ApplyAsync(deviceNode, duplicatePaths, () => _disposed, () => IsRun, StopInternalAsync,
+                (change, addresses, blocked) =>
                 {
-                    bool blocked = duplicatePaths.Contains(MqHandler.CreateDeviceSnPrefix(deviceNode.GetHierarchyNames()));
-                    if (TryRefreshSettings(deviceNode, blocked, versions, out reportConflict))
-                    {
-                        softStart = deviceNode.IsSoftStart;
-                        break;
-                    }
+                    if (change != DeviceChangeKind.None)
+                        retired = PublishSettings(deviceNode, change, addresses, blocked);
+                    reportConflict = change == DeviceChangeKind.Acquisition && blocked;
+                    softStart = deviceNode.IsSoftStart;
+                    _deviceNode = deviceNode;
+                    DeviceName = deviceNode.Name;
+                    DeviceVersion = versions.GetValueOrDefault(DeviceType, "-");
+                    AddressCount = ProjectHandlerCore.CountAddressNodes(deviceNode.Details);
+                }, stopping);
+            if (restart is null) return;
+            if (retired is not null)
+            {
+                foreach (var old in retired)
+                {
+                    try { await old.DisposeAsync(); }
+                    catch (Exception ex) { WriteLog($"[{DeviceName}] MQ 释放异常: {ex.GetType().Name}", false); }
                 }
-                await StopInternalAsync();
-                restart = true;
             }
             if (reportConflict)
                 WriteLog(string.Format(T("设备路径重复，已暂停此设备的 MQ 和 OPC UA 转发：{0}"), DeviceHierarchy), false);
-            if (restart || (first && softStart))
+            if (!stopping.IsCancellationRequested && (restart.Value || (first && softStart)))
             {
                 // 运行中更换配置相当于重启。普通同步及手动停采后再启动仍沿用累计时间。
-                if (restart) _runtime.Reset();
+                if (restart.Value) _runtime.Reset();
                 await CollectInternalAsync();
             }
             _pushState(this);
@@ -694,23 +701,29 @@ public class DeviceRuntime : IAsyncDisposable
                     TriggerUaForwarding();
 
                     // 支持字典与列表两种数据形态（列表为多批次解包结果），对齐 WPF DataSyncChannelDataEventAsync
-                    switch (e.ResultData)
+                    // 驱动一次回调可能返回多张表，全部处理完才允许切换转发配置。
+                    await _settings.BeginBatchAsync(token);
+                    try
                     {
-                        case ConcurrentDictionary<string, AddressValue> dict:
-                            await ProcessKeysAsync(dict, token);
-                            break;
-                        case List<ConcurrentDictionary<string, AddressValue>> list:
-                            foreach (var d in list)
-                            {
-                                if (token.IsCancellationRequested) return;
-                                await ProcessKeysAsync(d, token);
-                            }
-                            break;
-                        default:
-                            // 插件声明成功却未返回支持的数据形态，不能沿用上一批的正常质量。
-                            _graph.RecordFailure();
-                            break;
+                        switch (e.ResultData)
+                        {
+                            case ConcurrentDictionary<string, AddressValue> dict:
+                                await ProcessKeysAsync(dict, token);
+                                break;
+                            case List<ConcurrentDictionary<string, AddressValue>> list:
+                                foreach (var d in list)
+                                {
+                                    if (token.IsCancellationRequested) return;
+                                    await ProcessKeysAsync(d, token);
+                                }
+                                break;
+                            default:
+                                // 插件声明成功却未返回支持的数据形态，不能沿用上一批的正常质量。
+                                _graph.RecordFailure();
+                                break;
+                        }
                     }
+                    finally { _settings.EndBatch(); }
                     if (token.IsCancellationRequested) return;
                     // 状态变化立即推送；正常批次合并状态通知与定时刷新，避免同一批重复推送。
                     var now = DateTime.UtcNow;
@@ -837,7 +850,7 @@ public class DeviceRuntime : IAsyncDisposable
         foreach (var item in res)
         {
             if (token.IsCancellationRequested) return;
-            if (item.Value.Quality != QualityType.Normal) continue;
+            if (item.Value?.Quality != QualityType.Normal) continue;
             // 自动组包每个子项独立查找来源，缺失时跳过。手动解包始终沿用来源地址的身份和转发绑定，
             // 防止子项名称与另一个点位相同而写入错误主题。
             var sourceModel = addressModel;
@@ -845,19 +858,8 @@ public class DeviceRuntime : IAsyncDisposable
             if (packed && (!Volatile.Read(ref _addressIndex).TryGetValue(item.Key, out sourceModel)
                 || !_addressDatas.TryGetValue(sourceModel, out sourcePlugins))) continue;
 
-            AddressModelCore newModel = new()
-            {
-                Address = item.Key,
-                Describe = item.Value.AddressDescribe ?? string.Empty,
-                EncodingType = item.Value.EncodingType,
-                Guid = sourceModel.Guid,
-                SimplifyValue = sourceModel.SimplifyValue,
-                Length = item.Value.Length,
-                Time = item.Value.Time,
-                Topic = sourceModel.Topic,
-                Type = item.Value.AddressDataType,
-            };
-            await ForwardAsync(newModel, item.Value, sourcePlugins, token);
+            await MqHandler.ForwardAsync(_mqHandlers, sourcePlugins, sourceModel, item.Value, _mqSnPrefix,
+                _reportForward, token, item.Key);
         }
     }
 
@@ -865,22 +867,16 @@ public class DeviceRuntime : IAsyncDisposable
     /// 直采点和解包子项复用同一条转发路径。单次发送由插件负责完成，停采后不再启动下一条发送。
     /// 设备独占连接，按配置 Guid 缓存，其他设备的启停不影响当前通道。
     /// </summary>
-    private async ValueTask ForwardAsync(IAddressModel address, AddressValue value, List<PluginConfigModel> plugins,
-        CancellationToken token)
+    private ValueTask ForwardAsync(IAddressModel address, AddressValue value, List<PluginConfigModel> plugins,
+        CancellationToken token) => MqHandler.ForwardAsync(_mqHandlers, plugins, address, value, _mqSnPrefix, _reportForward, token);
+
+    /// <summary>转发结果只影响目标状态，沿用原有的按目标和地址节流的错误日志，停采后不再追加提示。</summary>
+    private Task ReportForwardAsync(PluginConfigModel plugin, string address, OperateResult result, CancellationToken token)
     {
-        foreach (var plugin in plugins)
-        {
-            if (token.IsCancellationRequested) return;
-            if (!_mqHandlers.TryGetValue(plugin.Guid, out var mq))
-            {
-                mq = MqHandler.CreateScoped(plugin);
-                _mqHandlers[plugin.Guid] = mq;
-            }
-            var result = await mq.ProduceAsync(plugin.Guid, address, value, _mqSnPrefix);
-            if (!result.Status && !token.IsCancellationRequested)
-                WriteThrottled(string.Format(T("MQ 转发失败 {0}: {1}"), address.Address, result.Message),
-                    $"mq:{plugin.Guid}:{address.Address}", false, result.Time, "Mq");
-        }
+        if (!result.Status && !token.IsCancellationRequested)
+            WriteThrottled(string.Format(T("MQ 转发失败 {0}: {1}"), address, result.Message),
+                $"mq:{plugin.Guid}:{address}", false, result.Time, "Mq");
+        return Task.CompletedTask;
     }
 
     #endregion

@@ -17,6 +17,39 @@ namespace Snet.Iot.Daq.Tests;
 /// <summary>沿真实 WPF 命令、订阅回调和图谱快照验证同步，不读取现有配置或建立现场设备连接。</summary>
 public sealed class WpfSynchronizationTests
 {
+    /// <summary>控制台统一触发刷新时读取真实累计值。暂停、恢复和释放只影响展示，不改写设备计时器。</summary>
+    [Fact]
+    public async Task CollectTimeFollowsTheSharedTickAndPollingLifetime()
+    {
+        await using var model = new ConsoleDeviceModel(_ => "fixture", () => null);
+        var timer = new RuntimeSecondsRecorderHandler();
+        var elapsed = typeof(RuntimeSecondsRecorderHandler).GetField("_totalSeconds", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        int changes = 0;
+        model.PropertyChanged += (_, args) => { if (args.PropertyName == nameof(model.CollectTime)) changes++; };
+        model.StopPolling();
+        model.StartPolling(timer);
+        elapsed.SetValue(timer, 7.9d);
+        model.RefreshCollectTime();
+        model.RefreshCollectTime();
+        Assert.Equal(7, model.CollectTime);
+        Assert.Equal(1, changes);
+
+        model.StopPolling();
+        elapsed.SetValue(timer, 24d);
+        model.RefreshCollectTime();
+        Assert.Equal(7, model.CollectTime);
+        model.StartPolling(timer);
+        model.RefreshCollectTime();
+        Assert.Equal(24, model.CollectTime);
+        Assert.Equal(2, changes);
+
+        await model.DisposeAsync();
+        elapsed.SetValue(timer, 30d);
+        model.RefreshCollectTime();
+        Assert.Equal(2, changes);
+        Assert.Throws<ObjectDisposedException>(() => model.StartPolling(timer));
+    }
+
     /// <summary>空文件、无绑定设备和空子节点应在弹出覆盖选项和写入数据库前被拒绝。</summary>
     [Theory]
     [InlineData("[]")]

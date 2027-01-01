@@ -4,9 +4,6 @@ using Snet.Iot.Daq.data;
 using Snet.Iot.Daq.tray;
 using Snet.Iot.Daq.viewModel;
 using Snet.Model.data;
-using Snet.Windows.Core.data;
-using Snet.Windows.Core.@enum;
-using SkinHandler = Snet.Windows.Core.handler.SkinHandler;
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
@@ -64,29 +61,15 @@ public partial class ConsoleServices : UserControl
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
         LanguageHandler.OnLanguageEvent += LanguageChanged;
-        SkinHandler.OnSkinEvent += SkinChanged;
-        ApplyTheme();
         Observe(DataContext as ConsoleModel);
         RefreshLanguage();
         if (Selected != null && IsVisible) _events.Start();
-    }
-
-    /// <summary>跟随宿主皮肤切换，避免深色背景下直接使用系统的深蓝强调色。</summary>
-    private void SkinChanged(object? sender, EventSkinResult e) => Dispatcher.InvokeAsync(ApplyTheme);
-
-    /// <summary>仅为本面板补充有足够对比度的协议色，其余颜色始终由宿主动态资源提供。</summary>
-    private void ApplyTheme()
-    {
-        bool light = SkinHandler.GetSkin() == SkinType.Light;
-        Resources["ServiceAccent"] = light ? Brushes.RoyalBlue : Brushes.LightSkyBlue;
-        Resources["UaAccent"] = light ? Brushes.DarkOrchid : Brushes.Plum;
     }
 
     /// <summary>离开页面或关闭窗口后释放语言订阅和服务引用。</summary>
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
         LanguageHandler.OnLanguageEvent -= LanguageChanged;
-        SkinHandler.OnSkinEvent -= SkinChanged;
         _events.Stop();
         // 皮肤切换会重建宿主模板，同一页在一次布局内经历卸载和重载，不能丢弃当前协议。
         Dispatcher.InvokeAsync(() =>
@@ -168,7 +151,10 @@ public partial class ConsoleServices : UserControl
         double right = compact ? 6 : english ? 92 : 72;
         QuickPanel.Margin = new Thickness(6, 6, Math.Min(right, Math.Max(6, width - panelWidth - 6)), 0);
         DetailsPane.Width = Math.Min(width, english ? 488 : 436);
-        MqttIcon.Visibility = UaIcon.Visibility = VisibleWhen(width >= (english ? 458 : 394));
+        // 英文失败状态和完整操作名比中文更长。窄窗改为上下排列，保留原字号与完整文案。
+        bool stacked = width < (english ? 356 : 290);
+        ServiceTabs.Columns = DetailActions.Columns = stacked ? 1 : 2;
+        MqttIcon.Visibility = UaIcon.Visibility = VisibleWhen(stacked || width >= (english ? 458 : 394));
     }
 
     /// <summary>所有服务均未运行时显示零，启动失败以独立的醒目标记取代数量。</summary>
@@ -180,10 +166,8 @@ public partial class ConsoleServices : UserControl
         int running = (mqtt == true ? 1 : 0) + (ua == true ? 1 : 0);
         Summary.Text = failures > 0 ? string.Format(Translate("{0} 项失败"), failures) : $"{running}/2";
         AlertIcon.Visibility = VisibleWhen(failures > 0);
-        SummaryBadge.SetResourceReference(Border.BackgroundProperty, failures > 0 ? "SystemFillColorCriticalBackgroundBrush" :
-            running == 2 ? "SystemFillColorSuccessBackgroundBrush" : "SubtleFillColorTertiaryBrush");
         SummaryBadge.SetResourceReference(TextBlock.ForegroundProperty, failures > 0 ? "SystemFillColorCriticalBrush" :
-            running == 2 ? "SystemFillColorSuccessBrush" : "TextFillColorPrimaryBrush");
+            running == 2 ? "SystemFillColorSuccessBrush" : "MaterialDesign.Brush.Foreground");
     }
 
     /// <summary>按服务入口切换快捷菜单，不复用上一次详情的选择。</summary>
@@ -202,7 +186,7 @@ public partial class ConsoleServices : UserControl
         Overlay.Visibility = QuickPanel.Visibility = Visibility.Visible;
         DetailsPane.Visibility = Visibility.Collapsed;
         Chevron.Symbol = Symbol.ChevronUp20;
-        ServiceToggle.SetResourceReference(BackgroundProperty, "SubtleFillColorTertiaryBrush");
+        ServiceToggle.SetResourceReference(BackgroundProperty, "ButtonMouseOverBackground");
         // 首次展开后行模板才进入可视树，延迟至布局完成再定位，快速切换详情时不抢焦点。
         Dispatcher.InvokeAsync(() =>
         {
@@ -238,11 +222,19 @@ public partial class ConsoleServices : UserControl
         (mqtt ? MqttTab : UaTab).Focus();
     }
 
-    /// <summary>选中协议使用主题强调色，保留当前状态文字和图标。</summary>
+    /// <summary>选中时使用控制台标题底色和导航强调线，取消后交还样式，避免旧主题的局部颜色残留。</summary>
     private static void SelectTab(Ui.Button tab, bool selected)
     {
-        tab.SetResourceReference(BackgroundProperty, selected ? "SystemFillColorAttentionBackgroundBrush" : "SubtleFillColorSecondaryBrush");
-        tab.SetResourceReference(BorderBrushProperty, selected ? "ServiceAccent" : "ControlStrokeColorDefaultBrush");
+        if (selected)
+        {
+            tab.SetResourceReference(BackgroundProperty, "MaterialDesign.Brush.Primary");
+            tab.SetResourceReference(BorderBrushProperty, "PaletteBlueBrush");
+        }
+        else
+        {
+            tab.ClearValue(BackgroundProperty);
+            tab.ClearValue(BorderBrushProperty);
+        }
     }
 
     /// <summary>对照当前运行结果更新提示，保存后不将配置端口误作正在监听的端口。</summary>

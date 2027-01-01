@@ -995,13 +995,14 @@ function createTrends(root, t) {
         };
     }
     // 第一次 Escape 只解除定位，第二次交由各宿主关闭窗口。
-    root.addEventListener('keydown', event => {
+    const onEscape = event => {
         if (event.key === 'Escape' && pinned != null) {
             event.preventDefault();
             event.stopPropagation();
             lock(null);
         }
-    });
+    };
+    root.addEventListener('keydown', onEscape);
 
     // 窗内最大化、还原及宿主缩放都会改变卡片比例，无须等待下一次采集。
     const resize = new ResizeObserver(draw);
@@ -1015,7 +1016,10 @@ function createTrends(root, t) {
             }
             draw();
         },
-        dispose: () => resize.disconnect()
+        dispose() {
+            resize.disconnect();
+            root.removeEventListener('keydown', onEscape);
+        }
     };
 }
 
@@ -1228,7 +1232,7 @@ function traceSelection(traces, source, query = '', issuesOnly = false, located 
 }
 
 // 三个视口仅保存可见行及其索引，直接引用同一份设备历史，切换视图不复制秒级数据。
-function createTimeline(get, traces, t, onCollapse) {
+function createTimeline(get, traces, t, onCollapse, preferences) {
     const summary = get('summary'), search = get('traceSearch'), detail = get('timeline');
     const filters = get('filters'), periods = get('ranges');
     const labels = [t.unobserved, t.offline, t.normalSource, t.normalTarget, t.warning, t.slow, t.swing, t.bad, t.failed, t.pluginError, t.reconnecting];
@@ -1298,7 +1302,8 @@ function createTimeline(get, traces, t, onCollapse) {
     const sides = [true, false].map(source => {
         const panel = get(source ? 'sourceTrace' : 'targetTrace');
         const button = panel.querySelector('.expand-trace');
-        const side = { source, view: createView(panel, false), query: '', filter: 0, minutes: tracePeriods[1], top: 0 };
+        const side = { source, view: createView(panel, false), query: '', filter: 0, minutes: tracePeriods[1], top: 0,
+            ...preferences?.get(source) };
         button.onclick = () => open(side, button);
         return side;
     });
@@ -1404,6 +1409,9 @@ function createTimeline(get, traces, t, onCollapse) {
             open({ source: key.startsWith('s:'), located: key, query: traces.get(key)?.device.name ?? t.noLonger,
                 filter: 0, minutes: tracePeriods[1], top: 0 }, button);
         },
+        // 词条重新载入时只带回两侧各自的查询条件，不保留旧视图或告警临时定位。
+        preferences: () => new Map(sides.map(({ source, query, filter, minutes, top }) =>
+            [source, { query, filter, minutes, top }])),
         dispose() {
             full.dispose();
             for (const side of sides) side.view.dispose();
@@ -1907,14 +1915,52 @@ function refreshTable(panel, items, columns, selected, t, rebuild) {
     if (fragment) body.append(fragment);
 }
 
-// 每次打开创建独立的选择与趋势状态，Shadow DOM 隔离宿主页面主题。
-function createView(surface, t, toggle, close) {
+// 帧接收器只保存静态字段。sample 会写入趋势、告警及速率，增量必须创建新行，不能改写上一帧基线。
+function createGraphFrames() {
+    let topology, version;
+    return frame => {
+        if (Array.isArray(frame?.devices)) {
+            // 兼容旧版宿主的无版本完整 Dashboard，但不能把它当作增量帧的结构基线。
+            version = frame.version;
+            topology = frame.devices.map(({id, name, plugin, points, blocked, targets}) => ({
+                id, name, plugin, points, blocked,
+                targets: targets.map(({id, name, plugin}) => ({ id, name, plugin }))
+            }));
+            return frame;
+        }
+        const updates = frame?.updates;
+        if (!topology || version == null || version !== frame?.version ||
+            !Array.isArray(updates) || updates.length !== topology.length) return null;
+        const devices = [];
+        for (let i = 0; i < updates.length; i++) {
+            const row = topology[i], metrics = updates[i];
+            if (!Array.isArray(metrics?.targets) || row.targets.length !== metrics.targets.length) return null;
+            devices.push({ ...row, ...metrics,
+                targets: row.targets.map((target, index) => ({ ...target, ...metrics.targets[index] }))
+            });
+        }
+        return { devices, incremental: true };
+    };
+}
+
+// 窗口切换语言时保留告警时间和原始对象引用，避免同一故障因翻译文本变化而重新触发。
+function translateGraphHistory(history, t) {
+    const messages = new Map();
+    for (const key of ['reconnecting', 'pluginError', 'paused', 'bad', 'failed', 'slow', 'swing', 'plugin', 'quality', 'rate', 'forwarding'])
+        messages.set(history.t[key], t[key]);
+    for (const event of new Set([...history.alerts, ...history.active.values()]))
+        event.message = messages.get(event.message) ?? event.message;
+    history.t = t;
+}
+
+// 每次打开创建独立的选择与趋势状态，Shadow DOM 隔离宿主页面主题。仅同一窗口切换语言时续用原有数据。
+function createView(surface, t, toggle, close, retained) {
     // Web 读取外层页面的主题，WebView2 读取 WPF 写入的同名属性。只切换样式，不重建图谱。
     const syncTheme = () => {
         surface.dataset.theme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
     };
     syncTheme();
-    const root = surface.attachShadow({ mode: 'open' });
+    const root = surface.shadowRoot ?? surface.attachShadow({ mode: 'open' });
     root.innerHTML = layout(t);
     // 桌面宿主提供离线资源，Web 复用站点已有的静态图标。
     root.querySelector('header .logo').src = surface.dataset.logo || '/images/nuget.png';
@@ -1925,16 +1971,18 @@ function createView(surface, t, toggle, close) {
         coverage = get('deviceCoverage');
     const english = /^[A-Za-z]/.test(t.title);
     screen.classList.toggle('english', english);
-    const history = { series: [], windows: new Map(), active: new Map(), alerts: [], t };
-    const traces = new Map();
-    const timeline = createTimeline(get, traces, t, updateSummary);
+    const history = retained?.history ?? { series: [], windows: new Map(), active: new Map(), alerts: [], t };
+    if (retained) translateGraphHistory(history, t);
+    const traces = retained?.traces ?? new Map();
+    const timeline = createTimeline(get, traces, t, updateSummary, retained?.preferences);
     const ranking = createRanking(get, t);
     get('alerts').onclick = event => {
         const record = event.target.closest('[data-trace]');
         if (record) timeline.locate(record);
     };
     const trends = createTrends(root, t);
-    let snapshot, selected, layoutKey, lastTime;
+    let { snapshot, selected, lastTime } = retained ?? {};
+    let layoutKey;
     const observer = new ResizeObserver(() => {
         const w = surface.clientWidth,
             h = surface.clientHeight;
@@ -2060,10 +2108,11 @@ function createView(surface, t, toggle, close) {
     get('overview').onclick = () => showSummary(get('summary').hidden, get('overview'));
     get('dismiss').onclick = () => showSummary(false);
     back.onclick = () => select(null);
-    root.addEventListener('click', (event) => {
+    const onDeviceClick = event => {
         const node = event.target.closest('[data-device]');
         if (node) select(snapshot.devices[node.dataset.device].id);
-    });
+    };
+    root.addEventListener('click', onDeviceClick);
     box.onkeydown = (event) => {
         if (event.target.matches('.node') && (event.key === 'Enter' || event.key === ' ')) {
             event.preventDefault();
@@ -2106,7 +2155,11 @@ function createView(surface, t, toggle, close) {
     }
 
     // 首帧消费入口标识。此后设备更名、顺序变化、最大化或定时刷新都不能覆盖用户选择。
-    function update({ devices, initialId }) {
+    const receive = createGraphFrames();
+    function update(frame) {
+        const data = receive(frame);
+        if (!data) return false;
+        const { devices, initialId, incremental } = data;
         const time = performance.now(),
             now = Date.now();
         if (!snapshot) selected = initialId;
@@ -2126,7 +2179,8 @@ function createView(surface, t, toggle, close) {
         record(history, snapshot);
         history.affected = recordTimeline(traces, snapshot);
         const { targets, average } = snapshot;
-        const key = JSON.stringify(
+        // 指标帧已经按版本和设备、目标数量校验，沿用原布局，避免每秒重建全设备结构字符串。
+        const key = incremental ? layoutKey : JSON.stringify(
             devices.map((d) => [d.id, d.name, d.plugin, d.targets.map((e) => [e.id, e.name, e.plugin])])
         );
         draw(key !== layoutKey, key !== layoutKey);
@@ -2147,11 +2201,15 @@ function createView(surface, t, toggle, close) {
         percentage('onlineRate', all.length ? (100 * online) / all.length : null);
         snapshot.online = online;
         if (!get('summary').hidden) updateSummary();
+        return true;
     }
     // Blazor 移除组件时也可能没有 close 事件，宿主可主动解除尺寸监听。
     return {
         update, updateWindow,
+        // 只传递数据基线，不保留 DOM、回调和旧视图实例。
+        capture: () => ({ snapshot, selected, lastTime, history, traces, preferences: timeline.preferences() }),
         dispose() {
+            root.removeEventListener('click', onDeviceClick);
             trends.dispose();
             timeline.dispose();
             ranking.dispose();
@@ -2170,33 +2228,58 @@ export function openDialog(dialog, surface, labels, callback) {
         () => view.updateWindow(dialog.classList.toggle('maximized')),
         () => dialog.close()
     );
-    dialog.addEventListener(
-        'close',
-        () => {
-            view.dispose();
-            callback.invokeMethodAsync('CloseAsync').catch(() => {});
-        },
-        { once: true }
-    );
+    return bindGraphDialog(dialog, view, callback, document);
+}
+
+// 宿主调用与原生关闭事件可能交错，先停止渲染再通知宿主，每个窗口只解除一次全局监听。
+function bindGraphDialog(dialog, view, callback, page) {
+    // 即使掉线很短、恰好没有未完成的互操作，也在连接恢复后主动申请完整结构。
+    const reconnect = page.getElementById('components-reconnect-modal');
+    const resync = event => {
+        if (dialog.open && event.detail?.state === 'hide')
+            callback.invokeMethodAsync('ResyncAsync').catch(() => {});
+    };
+    reconnect?.addEventListener('components-reconnect-state-changed', resync);
+    const { dispose, update } = view;
+    let closed = false;
+    // 对话框存续期间保持原采样节奏，切到后台也要记录趋势和告警。只有连接中断后需单独探测。
+    view.isOpen = () => !closed && dialog.open;
+    view.update = frame => view.isOpen() && update(frame);
+    const close = () => {
+        view.dispose();
+        callback.invokeMethodAsync('CloseAsync').catch(() => {});
+    };
+    view.dispose = () => {
+        if (closed) return;
+        closed = true;
+        reconnect?.removeEventListener('components-reconnect-state-changed', resync);
+        dialog.removeEventListener('close', close);
+        dispose();
+    };
+    dialog.addEventListener('close', close, { once: true });
     return view;
 }
 
-// 桌面窗口通过 WebView2 消息桥使用同一渲染器，页面只发出三种固定指令。
+// 桌面窗口通过 WebView2 消息桥使用同一渲染器，页面只发送约定的窗口指令和数据重同步请求。
 export function openWindow(surface) {
     const host = window.chrome.webview;
     let view;
     host.addEventListener('message', ({ data }) => {
         if (data.theme) document.documentElement.dataset.theme = data.theme;
         if (data.labels) {
+            // WPF 可能多次下发词条。新视图复用同一个 ShadowRoot，重建前先释放旧的全局监听。
+            const retained = view?.capture();
+            view?.dispose();
             view = createView(
                 surface,
                 data.labels,
                 () => host.postMessage('toggle'),
-                () => host.postMessage('close')
+                () => host.postMessage('close'),
+                retained
             );
         } else if (view) {
             if (typeof data.maximized === 'boolean') view.updateWindow(data.maximized);
-            if (data.data) view.update(data.data);
+            if (data.data && !view.update(data.data)) host.postMessage('resync');
         }
     });
     document.addEventListener('keydown', (event) => {

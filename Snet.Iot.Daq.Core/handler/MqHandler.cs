@@ -3,6 +3,7 @@ using Snet.Core.handler;
 using Snet.Iot.Daq.Core.data;
 using Snet.Iot.Daq.Core.@interface;
 using Snet.Model.data;
+using Snet.Model.@enum;
 using Snet.Model.@event;
 using Snet.Model.@interface;
 using Snet.Utility;
@@ -129,10 +130,11 @@ namespace Snet.Iot.Daq.Core.handler
         /// 3. 使用 per-guid 字典管理事件委托，确保多设备场景下事件正确注册和注销
         /// </summary>
         /// <param name="guid">设备唯一标识符</param>
+        /// <param name="token">设备订阅停止时一并取消可中断的连接操作，独立调用保持原行为。</param>
         /// <returns>MQ 实例和操作结果的元组</returns>
-        private async Task<(IMq operate, OperateResult result)> OpenAsync(string guid)
+        private async Task<(IMq operate, OperateResult result)> OpenAsync(string guid, CancellationToken token = default)
         {
-            await _openGate.WaitAsync();
+            await _openGate.WaitAsync(token);
             try
             {
                 ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
@@ -164,8 +166,9 @@ namespace Snet.Iot.Daq.Core.handler
                     _infoHandlers[guid] = info;
                 }
 
-                OperateResult result = await operate.GetStatusAsync();
-                if (!result.Status) result = await operate.OnAsync();
+                token.ThrowIfCancellationRequested();
+                OperateResult result = await operate.GetStatusAsync(token);
+                if (!result.Status) result = await operate.OnAsync(token);
                 return (operate, result);
             }
             finally { _openGate.Release(); }
@@ -188,7 +191,7 @@ namespace Snet.Iot.Daq.Core.handler
         /// <summary>连续发送成功的起始时间，失败时清零。仅依据插件返回值，不主动探测 Broker。</summary>
         internal long OnlineSince => Interlocked.Read(ref _onlineSince);
 
-        /// <summary>最近一次调用的端到端耗时（毫秒），包含按需连接、序列化和插件发送。</summary>
+        /// <summary>最近一次目标调用耗时（毫秒），包含按需连接和插件发送。多目标共用的序列化不重复计时。</summary>
         internal long LastDurationMs => Interlocked.Read(ref _lastDurationMs);
 
         /// <summary>
@@ -200,19 +203,89 @@ namespace Snet.Iot.Daq.Core.handler
         /// <param name="value">待发送的地址值数据</param>
         /// <param name="deviceSnPrefix">设备的完整路径前缀；为空时保留采样原有 SN。</param>
         /// <returns>操作结果，包含生产成功/失败状态</returns>
-        public async Task<OperateResult> ProduceAsync(string guid, IAddressModel address, AddressValue value, string? deviceSnPrefix = null)
+        public Task<OperateResult> ProduceAsync(string guid, IAddressModel address, AddressValue value, string? deviceSnPrefix = null)
+            => ProduceCoreAsync(guid, address, value, deviceSnPrefix, null, default);
+
+        /// <summary>
+        /// 在单个驱动批次内按绑定顺序逐目标发送，同一点位只序列化一次。各插件的连接、计数及失败回调独立，
+        /// 停采时等待当前插件退出，不再调用后续目标。报文仅属于当前采样，不跨点位或跨批次缓存。
+        /// </summary>
+        /// <param name="handlers">单设备独占的连接缓存，由本设备唯一消费者更新。</param>
+        /// <param name="plugins">当前逻辑点绑定的目标，已与编辑中的项目配置隔离。</param>
+        /// <param name="address">绑定的逻辑地址，决定主题、SN 和精简格式。</param>
+        /// <param name="value">采集值，保持原始 SN 不变。</param>
+        /// <param name="deviceSnPrefix">当前设备的完整路径前缀。</param>
+        /// <param name="report">宿主在每次发送完成后沿用原有的状态通知或失败日志。</param>
+        /// <param name="token">本批次所属订阅的停止令牌。</param>
+        /// <param name="unpackedAddress">解包时用于错误定位的子点名称。子点沿用采样编码，无须为每条消息另建绑定模型。</param>
+        public static async ValueTask ForwardAsync(ConcurrentDictionary<string, MqHandler> handlers,
+            List<PluginConfigModel> plugins, IAddressModel address, AddressValue value, string deviceSnPrefix,
+            Func<PluginConfigModel, string, OperateResult, CancellationToken, Task> report, CancellationToken token,
+            string? unpackedAddress = null)
+        {
+            if (plugins.Count == 0 || token.IsCancellationRequested) return;
+            var payload = SerializeValue(address, value, deviceSnPrefix);
+            var encoding = unpackedAddress is null ? address.EncodingType : value.EncodingType;
+            var name = unpackedAddress ?? address.Address;
+            foreach (var plugin in plugins)
+            {
+                if (token.IsCancellationRequested) return;
+                if (!handlers.TryGetValue(plugin.Guid, out var handler))
+                    handlers[plugin.Guid] = handler = CreateScoped(plugin);
+                var result = await handler.ProduceCoreAsync(plugin.Guid, address, value, deviceSnPrefix, payload, token, encoding);
+                await report(plugin, name, result, token);
+            }
+        }
+
+        /// <summary>批次退出后仅摘下已删除或参数变更的连接，仍被其他点位引用的相同目标保留计数。
+        /// 此处只做同步变更；宿主必须在释放配置读锁后再异步清理返回的旧处理器。</summary>
+        /// <param name="handlers">当前设备独占的连接缓存，调用时无进行中的发送。</param>
+        /// <param name="next">即将生效的完整绑定，包含未变化的其他点位。</param>
+        /// <returns>需要由调用方异步释放的失效处理器。</returns>
+        public static List<MqHandler> DetachRetired(ConcurrentDictionary<string, MqHandler> handlers,
+            ConcurrentDictionary<IAddressModel, List<PluginConfigModel>> next)
+        {
+            if (handlers.IsEmpty) return [];
+            var retained = new Dictionary<string, PluginConfigModel>(StringComparer.Ordinal);
+            foreach (var (_, list) in next)
+                foreach (var target in list) retained.TryAdd(target.Guid, target);
+            var retired = new List<MqHandler>();
+            foreach (var (id, handler) in handlers)
+            {
+                if (retained.TryGetValue(id, out var target)
+                    && DeviceSettings.SameTarget(handler.basics, target)) continue;
+                if (handlers.TryRemove(id, out var old)) retired.Add(old);
+            }
+            return retired;
+        }
+
+        /// <summary>兼容原有单目标接口。共用报文已在循环前生成，单目标调用仍在成功建立连接后序列化。</summary>
+        private async Task<OperateResult> ProduceCoreAsync(string guid, IAddressModel address, AddressValue value,
+            string? deviceSnPrefix, string? payload, CancellationToken token, EncodingType encoding = default)
         {
             var started = Stopwatch.GetTimestamp();
             var success = false;
             try
             {
-                var open = await OpenAsync(guid);
+                var open = await OpenAsync(guid, token);
                 if (!open.result.Status) return open.result;
-
-                var result = await ProduceValueAsync(open.operate, address, value, deviceSnPrefix);
+                token.ThrowIfCancellationRequested();
+                var result = payload is null
+                    ? await ProduceValueAsync(open.operate, address, value, deviceSnPrefix)
+                    : await open.operate.ProduceAsync(address.Topic, payload, encoding.GetEncoding(), token);
                 success = result.Status;
                 if (success) Interlocked.Increment(ref _sentCount);
                 return result;
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                // 设备主动停采时由当前消费者退出，不能作为插件故障继续上报。
+                throw;
+            }
+            catch (Exception ex) when (payload is not null)
+            {
+                // 仅隔离转发循环中的插件异常，避免中断同一采样的后续目标。公开单目标接口仍向调用方传递异常。
+                return OperateResult.CreateFailureResult(ex.GetType().Name);
             }
             finally
             {

@@ -38,6 +38,7 @@ namespace Snet.Iot.Daq.viewModel
         /// </summary>
         public ConsoleModel()
         {
+            _collectTimeTimer.Tick += RefreshCollectTimes;
             GlobalConfigModel.ActiveConsole = this;
             _initializationTask = InitializeObservedAsync();
         }
@@ -50,6 +51,8 @@ namespace Snet.Iot.Daq.viewModel
         private readonly SemaphoreSlim _serverGate = new(1, 1);
         /// <summary>控制台所属线程，服务命令和状态通知与 WPF 设备集合在同一线程执行。</summary>
         private readonly Dispatcher _dispatcher = Dispatcher.CurrentDispatcher;
+        /// <summary>全部设备共用一个界面时钟，独立于硬件传感器与托盘。空控制台不安排轮询。</summary>
+        private readonly DispatcherTimer _collectTimeTimer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
         private readonly object _disposalGate = new();
         private Task? _disposalTask;
         private int _stopping;
@@ -555,6 +558,18 @@ namespace Snet.Iot.Daq.viewModel
         /// <summary>串行同步设备集合；等待前后检查退出状态，避免多个刷新创建同一设备或在关闭后启动设备。</summary>
         public Task RefreshAsync() => OnDispatcherAsync(RefreshCoreAsync);
 
+        /// <summary>在集合所属线程读取各设备的累计秒数。界面繁忙时按实际记录器取值，不补排错过的刷新。</summary>
+        private void RefreshCollectTimes(object? sender, EventArgs e)
+        {
+            if (Volatile.Read(ref _stopping) != 0) return;
+            foreach (var device in Devices)
+            {
+                if (device.DataContext is not ConsoleDeviceModel model) continue;
+                try { model.RefreshCollectTime(); }
+                catch (Exception ex) { LogHelper.Error($"设备时长刷新失败: {ex.Message}"); }
+            }
+        }
+
         /// <summary>设备集合和托盘均归属界面线程，后台调用必须先切回调度器再读写集合。</summary>
         private async Task RefreshCoreAsync()
         {
@@ -567,7 +582,12 @@ namespace Snet.Iot.Daq.viewModel
                 await ShowAsync(devices.Count + " " + App.Translate("台设备已成功加载"));
                 await SyncDevicesAsync(devices, Devices);
             }
-            finally { _refreshGate.Release(); }
+            finally
+            {
+                // 初始化中途失败时也可能已经加入部分设备，退出期间则不得重新启动计时器。
+                _collectTimeTimer.IsEnabled = Volatile.Read(ref _stopping) == 0 && Devices.Count != 0;
+                _refreshGate.Release();
+            }
         }
 
         /// <summary>
@@ -583,7 +603,7 @@ namespace Snet.Iot.Daq.viewModel
                 return;
 
             // 刷新门已保证当前界面独占同步流程。按配置标识复用模型，避免重复查找和创建同一设备。
-            var deviceMap = new System.Collections.Concurrent.ConcurrentDictionary<string, ConsoleDeviceModel>(StringComparer.Ordinal);
+            var deviceMap = new Dictionary<string, ConsoleDeviceModel>(uiDevices.Count, StringComparer.Ordinal);
             var changes = new HashSet<ConsoleDeviceModel>();
             foreach (var device in uiDevices)
                 if (device.DataContext is ConsoleDeviceModel model)
@@ -614,8 +634,10 @@ namespace Snet.Iot.Daq.viewModel
                 if (deviceMap.TryGetValue(guid, out var existing))
                 {
                     var previous = existing.CurrentGraph;
-                    await existing.SettingsAsync(item, Report, Write, duplicatePaths, version);
-                    if (previous != existing.CurrentGraph) changes.Add(existing);
+                    // 仅调整转发目标时复用采集图，另核对转发签名以使托盘中的旧采样及时失效。
+                    var forwarding = existing.ForwardingSignature;
+                    await existing.SettingsAsync(item, Report, Write, duplicatePaths, version, globalToken.Token);
+                    if (previous != existing.CurrentGraph || forwarding != existing.ForwardingSignature) changes.Add(existing);
                     continue;
                 }
 
@@ -625,13 +647,13 @@ namespace Snet.Iot.Daq.viewModel
 
                 try
                 {
-                    await model.SettingsAsync(item, Report, Write, duplicatePaths, version);
+                    await model.SettingsAsync(item, Report, Write, duplicatePaths, version, globalToken.Token);
                     uiDevices.Add(device);
                     deviceMap.TryAdd(guid, model);
                 }
                 catch
                 {
-                    // 构造函数已经启动采样并订阅语言事件，初始化失败时也必须解除。
+                    // 构造函数已订阅语言事件，初始化失败时也必须解除。
                     await model.DisposeAsync();
                     throw;
                 }
@@ -792,6 +814,8 @@ namespace Snet.Iot.Daq.viewModel
         private async Task DisposeCoreAsync()
         {
             await Task.Yield();
+            _collectTimeTimer.Stop();
+            _collectTimeTimer.Tick -= RefreshCollectTimes;
             async Task ReleaseAsync(Func<Task> action)
             {
                 try { await action(); }
