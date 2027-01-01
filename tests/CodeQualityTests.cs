@@ -15,8 +15,11 @@ namespace Snet.Iot.Daq.Tests;
 /// <summary>仅验证现有功能修复，使用内存数据库及模拟消费者，不启动真实采集、网络服务或窗口。</summary>
 public sealed class CodeQualityTests : IDisposable
 {
-    /// <summary>本测试创建且独占的临时目录，测试结束后逐一清理。</summary>
-    private readonly List<string> _fixtureDirectories = new();
+    private const string FixturePrefix = "daq-review-tests-";
+
+    /// <summary>只登记当前用例通过系统临时目录 API 创建的目录，禁止扫描或删除其他用例的文件。</summary>
+    private readonly List<System.IO.DirectoryInfo> _fixtureDirectories = new();
+
     /// <summary>校验实际部署的中英文资源集；禁止回退到默认资源掩盖漏译，也不允许丢失格式参数。</summary>
     [Fact]
     public void LanguageResourcesShareKeysAndParameters()
@@ -45,7 +48,7 @@ public sealed class CodeQualityTests : IDisposable
     [Fact]
     public async Task PluginCleanupPreservesUnrelatedAndReplacedFiles()
     {
-        var path = NewArchiveFixture();
+        var path = NewFixtureDirectory();
         var output = System.IO.Directory.CreateDirectory(System.IO.Path.Combine(path, "Snet.Fixture")).FullName;
         var unrelated = System.IO.Directory.CreateDirectory(System.IO.Path.Combine(path, "Snet.Documents")).FullName;
         var document = System.IO.Path.Combine(unrelated, "notes.txt");
@@ -766,7 +769,7 @@ public sealed class CodeQualityTests : IDisposable
     [Fact]
     public async Task WebProjectCommitsPropagateToRuntimeAndPersistReboundAddresses()
     {
-        var root = NewArchiveFixture();
+        var root = NewFixtureDirectory();
         var property = typeof(WebPaths).GetProperty(nameof(WebPaths.DataDir))!;
         var previous = WebPaths.DataDir;
         property.SetValue(null, root);
@@ -864,7 +867,7 @@ public sealed class CodeQualityTests : IDisposable
     [Fact]
     public async Task QueuedPersistenceDoesNotOverwriteNewerProjectEdits()
     {
-        var path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "daq-review-tests", System.Guid.NewGuid().ToString("N"));
+        var path = NewFixtureDirectory();
         var property = typeof(WebPaths).GetProperty(nameof(WebPaths.DataDir))!;
         var original = WebPaths.DataDir;
         property.SetValue(null, path);
@@ -882,8 +885,12 @@ public sealed class CodeQualityTests : IDisposable
                 System.IO.Directory.CreateDirectory(WebPaths.UiConfigPath);
                 await System.IO.File.WriteAllTextAsync(WebPaths.ProjectConfigPath, "manual-newer-state", TestContext.Current.CancellationToken);
             }
-            finally { state.ConfigSaveGate.Release(); }
-            await state.FlushPendingChangesAsync();
+            finally
+            {
+                // 即使写入失败或测试被取消，也要先放行并等待后台任务，避免它写入恢复后的数据目录。
+                state.ConfigSaveGate.Release();
+                await state.FlushPendingChangesAsync();
+            }
             var json = await System.IO.File.ReadAllTextAsync(WebPaths.ProjectConfigPath, TestContext.Current.CancellationToken);
             Assert.Contains("first", json);
             Assert.Contains("second", json);
@@ -923,7 +930,7 @@ public sealed class CodeQualityTests : IDisposable
     [InlineData("..\\outside.txt")]
     public async Task PluginArchiveRejectsEscapingPaths(string entryName)
     {
-        var root = NewArchiveFixture();
+        var root = NewFixtureDirectory();
         var zipPath = System.IO.Path.Combine(root, "fixture.zip");
         CreateArchive(zipPath, entryName);
         var destination = System.IO.Path.Combine(root, "extract");
@@ -936,7 +943,7 @@ public sealed class CodeQualityTests : IDisposable
     [Fact]
     public async Task PluginArchiveExtractsNestedFilesAndHonorsCancellation()
     {
-        var root = NewArchiveFixture();
+        var root = NewFixtureDirectory();
         var zipPath = System.IO.Path.Combine(root, "fixture.zip");
         CreateArchive(zipPath, "sub/中文.txt");
         var destination = System.IO.Path.Combine(root, "extract");
@@ -954,7 +961,7 @@ public sealed class CodeQualityTests : IDisposable
     [InlineData(true)]
     public async Task PluginArchiveRejectsOversizedAndLinkEntries(bool link)
     {
-        var root = NewArchiveFixture();
+        var root = NewFixtureDirectory();
         var zipPath = System.IO.Path.Combine(root, "fixture.zip");
         CreateArchive(zipPath, "fixture.txt");
         var bytes = await System.IO.File.ReadAllBytesAsync(zipPath, TestContext.Current.CancellationToken);
@@ -967,13 +974,12 @@ public sealed class CodeQualityTests : IDisposable
         Assert.False(System.IO.Directory.Exists(destination));
     }
 
-    /// <summary>创建本测试独占的临时目录；其中只保存生成的 ZIP 与文本，不接触现有插件目录。</summary>
-    private string NewArchiveFixture()
+    /// <summary>为配置、数据库和压缩包测试创建独占目录并立即登记，避免断言失败后遗留文件或共享父目录。</summary>
+    private string NewFixtureDirectory()
     {
-        var root = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "daq-review-tests", System.Guid.NewGuid().ToString("N"));
-        System.IO.Directory.CreateDirectory(root);
-        _fixtureDirectories.Add(root);
-        return root;
+        var directory = System.IO.Directory.CreateTempSubdirectory(FixturePrefix);
+        _fixtureDirectories.Add(directory);
+        return directory.FullName;
     }
 
     /// <summary>写入包含一个小文本条目的真实压缩包，供路径、解压与中心目录元数据边界测试使用。</summary>
@@ -1067,7 +1073,7 @@ public sealed class CodeQualityTests : IDisposable
     [Fact]
     public async Task CoreDownloadsHonorCancellationAndTerminalDisposal()
     {
-        var handler = new PluginDownloadHandler(NewArchiveFixture());
+        var handler = new PluginDownloadHandler(NewFixtureDirectory());
         using var source = new CancellationTokenSource();
         source.Cancel();
         var jobs = Enumerable.Range(0, 12).Select(_ => handler.DownloadAsync("fixture-never-published", false, source.Token)).ToArray();
@@ -1106,7 +1112,7 @@ public sealed class CodeQualityTests : IDisposable
     public async Task OperateLogsBoundLinesAndPropagateCancellation()
     {
         var originalDirectory = WebPaths.DataDir;
-        typeof(WebPaths).GetProperty(nameof(WebPaths.DataDir))!.SetValue(null, NewArchiveFixture());
+        typeof(WebPaths).GetProperty(nameof(WebPaths.DataDir))!.SetValue(null, NewFixtureDirectory());
         try
         {
             var directory = System.IO.Path.Combine(WebPaths.DataDir, "logs", "2026-10-02", "operate", "fixture");
@@ -1191,7 +1197,7 @@ public sealed class CodeQualityTests : IDisposable
     [Fact]
     public async Task ZipCreationCommitsOnlyCompleteArchive()
     {
-        var root = NewArchiveFixture();
+        var root = NewFixtureDirectory();
         try
         {
             var directory = System.IO.Path.Combine(root, "source");
@@ -1240,7 +1246,7 @@ public sealed class CodeQualityTests : IDisposable
     [Fact]
     public async Task InvalidPackageCannotDeletePluginStorage()
     {
-        var root = NewArchiveFixture();
+        var root = NewFixtureDirectory();
         var marker = System.IO.Path.Combine(root, "installed-marker.txt");
         await System.IO.File.WriteAllTextAsync(marker, "existing-installed-plugin", TestContext.Current.CancellationToken);
         await using var handler = new PluginDownloadHandler(root);
@@ -1248,17 +1254,19 @@ public sealed class CodeQualityTests : IDisposable
         Assert.Equal("existing-installed-plugin", await System.IO.File.ReadAllTextAsync(marker, TestContext.Current.CancellationToken));
     }
 
-    /// <summary>仅删除本测试创建的 GUID 临时目录；所有异步工作已由测试等待完成。</summary>
+    /// <summary>在测试方法退出、数据库和文件句柄释放后清理独占目录。拒绝越界路径和重解析点。</summary>
     public void Dispose()
     {
-        var parent = System.IO.Path.GetFullPath(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "daq-review-tests"));
+        var parent = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(System.IO.Path.GetTempPath()));
         foreach (var directory in _fixtureDirectories)
         {
-            var resolved = System.IO.Path.GetFullPath(directory);
-            if (!string.Equals(System.IO.Path.GetDirectoryName(resolved), parent, StringComparison.OrdinalIgnoreCase)
-                || !System.Guid.TryParseExact(System.IO.Path.GetFileName(resolved), "N", out _))
+            directory.Refresh();
+            if (!directory.Exists) continue;
+            if (!string.Equals(directory.Parent?.FullName, parent, StringComparison.OrdinalIgnoreCase)
+                || !directory.Name.StartsWith(FixturePrefix, StringComparison.Ordinal)
+                || directory.Attributes.HasFlag(System.IO.FileAttributes.ReparsePoint))
                 throw new InvalidOperationException("测试目录越界，拒绝清理");
-            if (System.IO.Directory.Exists(resolved)) System.IO.Directory.Delete(resolved, true);
+            directory.Delete(recursive: true);
         }
     }
 
