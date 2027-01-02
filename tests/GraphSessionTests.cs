@@ -1,6 +1,8 @@
 using Snet.Iot.Daq.Core.data;
 using Snet.Iot.Daq.Core.graph;
 using Snet.Iot.Daq.Core.handler;
+using Snet.Iot.Daq.handler;
+using Snet.Model.data;
 using Snet.Model.@enum;
 using System.Collections.Concurrent;
 using System.Text.Json;
@@ -11,6 +13,205 @@ namespace Snet.Iot.Daq.Tests;
 /// <summary>按两个宿主共用的实际 JSON 边界核对拓扑、增量及断线恢复，不创建插件或网络连接。</summary>
 public sealed class GraphSessionTests
 {
+    /// <summary>两个窗口上次读数不同。复用同一次采样也必须分别产生差量，禁止复用其他人的选择、传输行或序号。</summary>
+    [Fact]
+    public void SharedSamplingKeepsWindowBaselinesAndResyncIndependent()
+    {
+        var host = new object();
+        using var first = new GraphSession(host);
+        using var second = new GraphSession(host);
+        var graph = Device("pump");
+        GraphSource[] sources = [new(graph, true, new(), 0)];
+        var original = JsonSerializer.SerializeToElement(first.NextDelta("first", sources));
+        graph.RecordPoint("D0", true);
+        var other = JsonSerializer.SerializeToElement(second.NextDelta("second", sources));
+        Assert.Equal("first", original.GetProperty("initialId").GetString());
+        Assert.Equal("second", other.GetProperty("initialId").GetString());
+
+        // 先完成相邻两次读取再序列化，避免把慢传输计入合并区间。
+        var left = first.NextDelta(null, sources);
+        var right = second.NextDelta(null, sources);
+        var changed = JsonSerializer.SerializeToElement(left);
+        var idle = JsonSerializer.SerializeToElement(right);
+        Assert.Equal(changed.GetProperty("sampledMs").GetDouble(), idle.GetProperty("sampledMs").GetDouble());
+        Assert.Equal("[[0,1036,1,1,1]]", changed.GetProperty("changes").GetRawText());
+        Assert.Equal("[]", idle.GetProperty("changes").GetRawText());
+
+        graph.RecordPoint("D0", false);
+        first.Resync();
+        var full = JsonSerializer.SerializeToElement(first.NextDelta(null, sources));
+        Assert.Equal(0, full.GetProperty("devices")[0].GetProperty("valid").GetInt32());
+        Assert.Equal(2, full.GetProperty("version").GetInt64());
+        Assert.Equal(1, JsonSerializer.SerializeToElement(second.NextDelta(null, sources)).GetProperty("version").GetInt64());
+        first.Dispose();
+        first.Dispose();
+        graph.RecordPoint("D0", true);
+        var single = JsonSerializer.SerializeToElement(second.NextDelta(null, sources));
+        Assert.Equal(4, single.GetProperty("sequence").GetInt64());
+        Assert.Single(single.GetProperty("changes").EnumerateArray());
+    }
+
+    /// <summary>即便设备实例相同，不同宿主和不同连接表也不得共享。启停、故障、恢复和质量重置立即让旧副本失效。</summary>
+    [Fact]
+    public void SharedSamplingChecksHostConnectionAndRuntimeIdentity()
+    {
+        var host = new object();
+        var otherHost = new object();
+        using var first = new GraphSession(host);
+        using var second = new GraphSession(host);
+        using var other = new GraphSession(otherHost);
+        using var observer = new GraphSession(otherHost);
+        var graph = Device("pump");
+        var connections = new ConcurrentDictionary<string, MqHandler>();
+        JsonElement Read(GraphSession session, bool running = true, int uptime = 1, bool isolated = false) =>
+            JsonSerializer.SerializeToElement(session.NextDelta(null, [new GraphSource(graph, running, isolated ? new() : connections, uptime)]));
+        foreach (var session in new[] { first, second, other, observer }) _ = Read(session);
+        _ = Read(first);
+        graph.RecordPoint("D0", true);
+        Assert.Single(Read(other).GetProperty("changes").EnumerateArray());
+        Assert.Single(Read(second, isolated: true).GetProperty("changes").EnumerateArray());
+        _ = Read(first);
+        graph.Reset();
+        Assert.Single(Read(second).GetProperty("changes").EnumerateArray());
+        _ = Read(first);
+        graph.RecordInfo(EventInfoResult.CreateFailureResult("重连中"));
+        Assert.Single(Read(second).GetProperty("changes").EnumerateArray());
+        _ = Read(first);
+        graph.RecordInfo(EventInfoResult.CreateSuccessResult("重连成功"));
+        Assert.Single(Read(second).GetProperty("changes").EnumerateArray());
+        _ = Read(first);
+        Assert.Single(Read(second, running: false).GetProperty("changes").EnumerateArray());
+        _ = Read(first);
+        Assert.Equal(15, Read(second, uptime: 15).GetProperty("changes")[0][2].GetInt32());
+    }
+
+    /// <summary>旧窗口在发布后离开，剩余窗口恢复单独读取。相同窗口连续取帧和超时后的其他窗口都不能读旧值。</summary>
+    [Fact]
+    public async Task SharedSampleExpiresAndCannotBeReusedByItsPublisher()
+    {
+        var host = new object();
+        using var first = new GraphSession(host);
+        using var second = new GraphSession(host);
+        var graph = Device("pump");
+        GraphSource[] sources = [new(graph, true, new(), 1)];
+        JsonElement Read(GraphSession session) => JsonSerializer.SerializeToElement(session.NextDelta(null, sources));
+        _ = Read(first);
+        _ = Read(second);
+        _ = Read(first);
+        graph.RecordPoint("D0", true);
+        Assert.Single(Read(first).GetProperty("changes").EnumerateArray());
+        graph.RecordPoint("D0", false);
+        await Task.Delay(150, TestContext.Current.CancellationToken);
+        Assert.Equal(0, Read(second).GetProperty("changes")[0][3].GetInt32());
+    }
+
+    /// <summary>两种传输协议的宿主采样时刻共用同一毫秒时间轴。重排与重同步均发全量，只有重同步中断连续速率。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void EveryFrameCarriesMonotonicSamplingTime(bool compact)
+    {
+        var session = new GraphSession();
+        GraphSource[] sources = [new(Device("a"), true, new(), 1), new(Device("b"), true, new(), 1)];
+        JsonElement Read() => JsonSerializer.SerializeToElement(compact ? session.NextDelta(null, sources) : session.Next(null, sources));
+        var first = Read();
+        var idle = Read();
+        Array.Reverse(sources);
+        var reordered = Read();
+        session.Resync();
+        var resumed = Read();
+        double last = -1;
+        foreach (var frame in new[] { first, idle, reordered, resumed })
+        {
+            var current = frame.GetProperty("sampledMs").GetDouble();
+            Assert.True(double.IsFinite(current) && current >= 0 && current >= last);
+            last = current;
+        }
+        Assert.True(last > first.GetProperty("sampledMs").GetDouble());
+        Assert.True(idle.TryGetProperty(compact ? "changes" : "updates", out _));
+        Assert.False(reordered.GetProperty("reset").GetBoolean());
+        Assert.True(resumed.GetProperty("reset").GetBoolean());
+    }
+
+    /// <summary>相同设备在不同窗口中独立比较。明确传输空值，序号随空变化帧递增，切换协议须重置拓扑。</summary>
+    [Fact]
+    public void CompactChangesAreSparseAndResyncPreservesSequence()
+    {
+        var session = new GraphSession();
+        var first = Device("first");
+        var changed = Device("second");
+        var sources = new GraphSource[] { new(first, true, new(), 1), new(changed, true, new(), 1) };
+        JsonElement Read() => JsonSerializer.SerializeToElement(session.NextDelta(changed.Id, sources));
+
+        var initial = Read();
+        Assert.Equal(changed.Id, initial.GetProperty("initialId").GetString());
+        Assert.Equal(1L, initial.GetProperty("sequence").GetInt64());
+        Assert.Equal(2, initial.GetProperty("devices").GetArrayLength());
+        Assert.DoesNotContain("private", initial.GetRawText());
+        Assert.Equal(0, Read().GetProperty("changes").GetArrayLength());
+        var other = new GraphSession();
+        _ = other.NextDelta(null, sources);
+        changed.RecordPoint("D0", true);
+        var captured = session.NextDelta(null, sources);
+        changed.Reset();
+        var cleared = Read();
+        // 三个位依次为已采样、有效数、最高质量档，只有第二台设备发生变化。
+        Assert.Equal("[[1,1036,1,1,1]]", JsonSerializer.SerializeToElement(captured).GetProperty("changes").GetRawText());
+        Assert.Equal("[[1,1036,0,null,0]]", cleared.GetProperty("changes").GetRawText());
+        Assert.Equal(4L, cleared.GetProperty("sequence").GetInt64());
+        Assert.Equal(0, JsonSerializer.SerializeToElement(other.NextDelta(null, sources)).GetProperty("changes").GetArrayLength());
+        session.Resync();
+        Assert.Equal(2L, Read().GetProperty("version").GetInt64());
+        Assert.Equal(5L, session.Sequence);
+        Array.Reverse(sources);
+        Assert.Equal(changed.Id, Read().GetProperty("devices")[0].GetProperty("id").GetString());
+        Assert.True(JsonSerializer.SerializeToElement(session.Next(null, sources)).TryGetProperty("devices", out _));
+        Assert.True(Read().TryGetProperty("devices", out _));
+    }
+
+    /// <summary>转发连接断开或重建只更新对应分支的会话序号，移除目标则重发完整拓扑。</summary>
+    [Fact]
+    public async Task CompactTargetChangesUseExistingBranchOrder()
+    {
+        var point = new AddressModelCore { Address = "D0" };
+        var first = new PluginConfigModel { Name = "MQ", Index = 1, Type = PluginType.Mq };
+        var second = new PluginConfigModel { Name = "MQ", Index = 2, Type = PluginType.Mq };
+        var graph = new CommunicationGraph("pump", new() { Name = "fixture" }, new() { [point] = [first, second] }, false);
+        await using var handler = MqHandler.CreateScoped(second);
+        var connections = new ConcurrentDictionary<string, MqHandler>();
+        var session = new GraphSession();
+        JsonElement Read() => JsonSerializer.SerializeToElement(session.NextDelta(null, [new GraphSource(graph, true, connections, 0)]));
+        Assert.Equal(2, Read().GetProperty("devices")[0].GetProperty("targets").GetArrayLength());
+        connections[second.Guid] = handler;
+        var update = Read().GetProperty("changes")[0];
+        Assert.Equal(5, update.GetArrayLength());
+        Assert.Equal(1, update[2].GetInt32());
+        Assert.True(update[4].GetInt64() > 0);
+        connections.Clear();
+        Assert.Equal("[[0,0,1,1,0]]", Read().GetProperty("changes").GetRawText());
+        graph.UpdateTargets(new() { [point] = [first] });
+        Assert.Equal(1, Read().GetProperty("devices")[0].GetProperty("targets").GetArrayLength());
+    }
+
+    /// <summary>浏览器迟到确认不得解锁新帧，超时期间允许探测但不允许继续排入整帧。</summary>
+    [Fact]
+    public void DesktopDeliveryWaitsForMatchingAcknowledgement()
+    {
+        var gate = new GraphDelivery();
+        gate.Sent(1, 200);
+        Assert.False(gate.ProbeDue(5199));
+        Assert.True(gate.ProbeDue(5200));
+        Assert.False(gate.ProbeDue(5201));
+        Assert.Equal(1L, gate.Pending);
+        gate.Acknowledge(1);
+        Assert.Equal(0L, gate.Pending);
+        gate.Sent(2, 6000);
+        gate.Acknowledge(1);
+        Assert.Equal(2L, gate.Pending);
+        gate.Acknowledge(2);
+        Assert.False(gate.ProbeDue(20000));
+    }
+
     /// <summary>首帧完整，之后仅传指标。采样变化和启停不会携带静态标识或插件参数。</summary>
     [Fact]
     public void UnchangedTopologyOnlySendsDynamicMetrics()

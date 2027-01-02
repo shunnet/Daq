@@ -2,6 +2,7 @@ using Microsoft.Web.WebView2.Core;
 using Snet.Core.handler;
 using Snet.Iot.Daq.Core.graph;
 using Snet.Iot.Daq.data;
+using Snet.Iot.Daq.handler;
 using Snet.Iot.Daq.tray;
 using Snet.Model.data;
 using Snet.Iot.Daq.viewModel;
@@ -50,6 +51,11 @@ public partial class DeviceGraphWindow : FluentWindow
     private readonly DispatcherTimer _refresh = new() { Interval = TimeSpan.FromSeconds(15) };
     /// <summary>当前窗口独占的图谱版本，多个窗口分别维护自己的增量基线。</summary>
     private readonly GraphSession _frames = new();
+    /// <summary>限制正在计算的帧和等待 WebView2 确认的帧总数不超过一张。</summary>
+    private readonly GraphDelivery _delivery = new();
+    private bool _preparing;
+    /// <summary>语言切换或页面请求重同步后，禁止把旧视图尚未发出的差量投递给新视图。</summary>
+    private int _generation;
     private bool _closed;
     private bool _light;
 
@@ -102,7 +108,7 @@ public partial class DeviceGraphWindow : FluentWindow
         if (Loading.Visibility == Visibility.Collapsed)
         {
             // 文档重新装入词条后需要一张完整帧，后续仍只推送指标。
-            _frames.Resync();
+            InvalidateFrame();
             Surface.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { labels = CommunicationGraph.Labels(App.Translate) }));
         }
         else
@@ -222,7 +228,8 @@ public partial class DeviceGraphWindow : FluentWindow
     private void OnGraphMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
         if (_closed || !_refresh.IsEnabled || e.Source != "about:blank") return;
-        switch (e.TryGetWebMessageAsString())
+        var message = e.TryGetWebMessageAsString();
+        switch (message)
         {
             case "ready" when Loading.Visibility == Visibility.Visible:
                 _refresh.Stop();
@@ -238,7 +245,12 @@ public partial class DeviceGraphWindow : FluentWindow
                 break;
             case "resync":
                 // 先标记失效，下一次定时刷新重发拓扑，避免在 WebView2 消息回调中递归推送。
-                _frames.Resync();
+                _delivery.Acknowledge(_delivery.Pending);
+                InvalidateFrame();
+                break;
+            case string ack when ack.StartsWith("ack:", StringComparison.Ordinal) &&
+                long.TryParse(ack.AsSpan(4), out var sequence):
+                _delivery.Acknowledge(sequence);
                 break;
             case "toggle":
                 WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
@@ -251,15 +263,53 @@ public partial class DeviceGraphWindow : FluentWindow
         }
     }
 
-    /// <summary>一秒推送一次指标，流光由浏览器自行绘制，采集线程不承担动画开销。</summary>
-    private void UpdateGraph(object? sender, EventArgs e)
+    /// <summary>失效通知不等待后台取帧，旧帧即使已经消费重同步标记，丢弃时仍会补发请求。</summary>
+    private void InvalidateFrame()
     {
-        if (_closed) return;
-        Surface.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new
+        _generation++;
+        _frames.Resync();
+    }
+
+    /// <summary>按秒取帧。设备列表属于界面线程，计数差量与 JSON 序列化在线程池完成，慢帧期间跳过额外时钟。</summary>
+    private async void UpdateGraph(object? sender, EventArgs e)
+    {
+        if (_closed || _preparing) return;
+        _preparing = true;
+        try
         {
-            data = _frames.Next(_device?.GraphId, GlobalConfigModel.TrayDevices.Select(item => item.GraphSource())),
-            maximized = WindowState == WindowState.Maximized
-        }));
+            if (_delivery.Pending != 0)
+            {
+                if (_delivery.ProbeDue(Environment.TickCount64))
+                {
+                    _frames.Resync();
+                    Surface.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { probe = _delivery.Pending }));
+                }
+                return;
+            }
+            var generation = _generation;
+            var initialId = _device?.GraphId;
+            var sources = GlobalConfigModel.TrayDevices.Select(item => item.GraphSource()).ToArray();
+            var maximized = WindowState == WindowState.Maximized;
+            var payload = await Task.Run(() => JsonSerializer.Serialize(new
+            {
+                data = _frames.NextDelta(initialId, sources), maximized
+            }));
+            if (_closed) return;
+            if (generation != _generation)
+            {
+                _frames.Resync();
+                return;
+            }
+            Surface.CoreWebView2.PostWebMessageAsJson(payload);
+            _delivery.Sent(_frames.Sequence, Environment.TickCount64);
+        }
+        catch (Exception ex)
+        {
+            // WebView2 关闭、序列化异常或运行时已重建时，不能沿用未投递的数值作为下一次差量的依据。
+            _frames.Resync();
+            if (!_closed) Snet.Log.LogHelper.Error($"{App.Translate("图谱加载失败")}：{ex.Message}");
+        }
+        finally { _preparing = false; }
     }
 
     /// <summary>释放计时器与浏览器，防止关闭后继续持有设备模型。</summary>

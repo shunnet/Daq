@@ -1,4 +1,4 @@
-﻿using CommunityToolkit.Mvvm.Input;
+using CommunityToolkit.Mvvm.Input;
 using Snet.Core.handler;
 using Snet.Iot.Daq.Core.data;
 using Snet.Iot.Daq.Core.graph;
@@ -39,6 +39,7 @@ namespace Snet.Iot.Daq.viewModel
             _resolveVersion = resolveVersion;
             _getUaService = getUaService;
             _settings = new DeviceSettingsSync(operationGate);
+            _queue = new(_settings);
             _reportForward = (plugin, _, result, _) => ResultMsgAsync(plugin, result);
             StartPolling(runtime);
             Snet.Core.handler.LanguageHandler.OnLanguageEventAsync += LanguageHandler_OnLanguageEventAsync;
@@ -51,11 +52,6 @@ namespace Snet.Iot.Daq.viewModel
         private readonly Func<string, string> _resolveVersion;
         /// <summary>动态查询服务端，避免复用停止前的 UA 服务实例。</summary>
         private readonly Func<OpcUaServiceOperate?> _getUaService;
-
-        /// <summary>
-        /// 字节处理
-        /// </summary>
-        private BytesHandler? bytesHandler;
 
         /// <summary>
         /// 外部回调需要显示的消息
@@ -76,15 +72,6 @@ namespace Snet.Iot.Daq.viewModel
         /// 消息处理
         /// </summary>
         private ConcurrentDictionary<string, MqHandler> mqHandlers = new();
-
-        /// <summary>每轮采集独占解包参数缓存，停止消费后释放。</summary>
-        private readonly BytesModelCache bytesModels = new();
-
-        /// <summary>
-        /// 字节模型解析失败的地址集合<br/>
-        /// 避免每个数据事件对同一地址重复提示
-        /// </summary>
-        private readonly ConcurrentDictionary<string, byte> _failedBytesModels = new();
 
         /// <summary>
         /// 运行时间记录
@@ -160,36 +147,14 @@ namespace Snet.Iot.Daq.viewModel
         /// <summary>设备模型生命周期内的取消源，释放时取消尚未完成的后台注册（不持有计时器，无需额外释放）。</summary>
         private readonly CancellationTokenSource _uaLifetime = new();
 
-        /// <summary>
-        /// 地址索引缓存（单线程路径，每次重建）
-        /// </summary>
-        private readonly ConcurrentDictionary<string, IAddressModel> _addressIndex = new();
+        /// <summary>按批次边界整体发布的地址、转发目标及插件名称索引。</summary>
+        private ForwardingIndex? _addressIndex;
 
-        /// <summary>
-        /// MQ 配置映射缓存（单线程路径，每次重建）
-        /// </summary>
-        private readonly ConcurrentDictionary<string, List<PluginConfigModel>> _mqPluginMap = new();
+        /// <summary>订阅独占的接纳额度与耗时窗口，旧驱动的回调不能写到新会话。</summary>
+        private AcquisitionQueue _queue;
 
-
-
-
-        /// <summary>
-        /// 数据通道容量上限<br/>
-        /// 原为 ushort.MaxValue(65535)，消费端变慢时每条事件携带整包地址数据，积压可达数百 MB。<br/>
-        /// 1024 已能满足正常采集吞吐，超出时由 Wait 模式提供背压。
-        /// </summary>
-        private const int ChannelCapacity = 1024;
-
-        /// <summary>
-        /// 通道配置，延迟创建
-        /// </summary>
-        private BoundedChannelOptions channel => p_Channel ??= new BoundedChannelOptions(ChannelCapacity)
-        {
-            FullMode = BoundedChannelFullMode.Wait,
-            SingleReader = false,
-            SingleWriter = false
-        };
-        private BoundedChannelOptions? p_Channel;
+        /// <summary>读取当前或最后一次订阅的阶段统计，供诊断时按需取样。</summary>
+        public AcquisitionMetrics Metrics => _queue.Metrics;
 
         /// <summary>
         /// 数据事件通道
@@ -234,10 +199,7 @@ namespace Snet.Iot.Daq.viewModel
         /// <param name="names">目标包中的接口实现名称集合。</param>
         internal bool UsesPlugin(PluginType type, IReadOnlySet<string> names) => type == PluginType.Daq
             ? names.Contains(DeviceType)
-            : _mqPluginNames.Overlaps(names);
-
-        /// <summary>配置变更时重建传输插件名集合，升级时无需重新遍历所有地址及转发绑定。</summary>
-        private readonly HashSet<string> _mqPluginNames = new(StringComparer.OrdinalIgnoreCase);
+            : Volatile.Read(ref _addressIndex)?.UsesPlugin(names) == true;
 
         /// <summary>
         /// 地址数量
@@ -395,13 +357,15 @@ namespace Snet.Iot.Daq.viewModel
         /// <summary>在旧订阅停止后丢弃迟到的数据。通道已捕获原令牌，关闭期间不再读取已释放的取消源。</summary>
         private async Task OnDataAsync(Channel<EventDataResult> channel, CancellationToken token, object? sender, EventDataResult e)
         {
+            AcquisitionQueue queue;
             lock (_snapshotGate)
             {
                 if (disposed || channel != DataSyncChannel || sender is string id && id != DaqData.Guid) return;
+                queue = _queue;
                 if (e.Status) _graph.RecordBatch();
             }
 
-            try { await channel.Writer.WriteAsync(e, token); }
+            try { await queue.WriteAsync(channel.Writer, e, token); }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { /* 停止时取消入队。 */ }
             catch (ChannelClosedException) { /* 先前取得的事件与通道关闭并发，停止时直接丢弃。 */ }
         }
@@ -482,24 +446,28 @@ namespace Snet.Iot.Daq.viewModel
             }
 
             OperateResult result;
+            TokenSource = _settings.BeginSubscription();
             try
             {
-                daqHandler ??= await DqaHandler.InstanceAsync(DaqData);
-                _failedBytesModels.Clear();
+                daqHandler ??= await DqaHandler.InstanceAsync(DaqData, TokenSource.Token);
 
                 // 部分驱动在订阅返回前就上报首批数据。先准备队列和消费者，保证首批不丢，
                 // 同时允许超过队列容量的同步上报在消费者腾出空间后继续。
-                TokenSource = new CancellationTokenSource();
                 var token = TokenSource.Token;
-                var subscription = Channel.CreateBounded<EventDataResult>(channel);
-                lock (_snapshotGate) DataSyncChannel = subscription;
+                var subscription = AcquisitionQueue.CreateChannel();
+                lock (_snapshotGate)
+                {
+                    _queue = new(_settings);
+                    DataSyncChannel = subscription;
+                }
                 _dataConsumerTask = Task.Run(() => DataSyncChannelDataEventAsync(subscription.Reader, token));
                 _dataEvent = (sender, e) => OnDataAsync(subscription, token, sender, e);
                 _infoEvent = (sender, e) => OnInfoAsync(subscription, sender, e);
                 daqHandler.OnDataEventAsync += _dataEvent;
                 daqHandler.OnInfoEventAsync += _infoEvent;
 
-                result = await daqHandler.SubscribeAsync(DaqData.Guid, AddressDatas.Keys.ToList(), DaqData.AutoPack);
+                result = await daqHandler.SubscribeAsync(DaqData.Guid, AddressDatas.Keys.ToList(), DaqData.AutoPack, token);
+                token.ThrowIfCancellationRequested();
                 if (result.Status)
                 {
                     lock (_snapshotGate)
@@ -518,11 +486,18 @@ namespace Snet.Iot.Daq.viewModel
                     TriggerUaForwarding();
                 }
             }
+            catch (OperationCanceledException) when (TokenSource.IsCancellationRequested)
+            {
+                await StopCoreAsync();
+                return;
+            }
             catch (Exception ex)
             {
                 // 插件直接抛出异常与返回失败走相同清理路径，避免重试时重复订阅。
                 result = OperateResult.CreateFailureResult(ex.Message);
             }
+
+            finally { _settings.EndSubscription(); }
 
             if (!result.Status)
             {
@@ -563,8 +538,9 @@ namespace Snet.Iot.Daq.viewModel
             _dataEvent = null;
             _infoEvent = null;
             previous?.Writer.TryComplete();
-            TokenSource?.Cancel();
+            DeviceSettingsSync.CancelSubscription(TokenSource);
             await ReleaseAsync(() => _dataConsumerTask ?? Task.CompletedTask);
+            AcquisitionQueue.CancelPending(previous?.Reader);
             _dataConsumerTask = null;
             await ReleaseAsync(UnregisterUaAsync);
             // 先撤下可见引用，再释放取消源；迟到事件不能取到已释放的 Token。
@@ -590,7 +566,6 @@ namespace Snet.Iot.Daq.viewModel
                 await ReleaseAsync(() => item.Value.DisposeAsync().AsTask());
             }
             mqHandlers.Clear();
-            bytesModels.Clear();
             _graph?.Reset();
 
             SetCollectionStatus("未采集");
@@ -725,13 +700,16 @@ namespace Snet.Iot.Daq.viewModel
         /// <param name="token">停止设备时取消等待及后续转发。</param>
         private async Task DataSyncChannelDataEventAsync(ChannelReader<EventDataResult> reader, CancellationToken token)
         {
+            var queue = _queue;
+            await using var pipeline = new ForwardingPipeline(_graph, mqHandlers, DeviceName, DeviceHierarchyToolTip,
+                _mqSnPrefix, DaqData.AutoPack?.IsStringReverseByteWord ?? false, _forwardingBlocked,
+                key => App.Translate(key), ReportPointAsync, _reportForward, token);
             try
             {
                 await foreach (var e in reader.ReadAllAsync(token))
                 {
-                    if (token.IsCancellationRequested)
-                        return;
-
+                    using var batch = await queue.StartAsync(e, token);
+                    if (token.IsCancellationRequested) return;
                     try
                     {
                         // 成功与失败批次均显示实际事件时间，同一秒内的高频批次合并为一次通知。
@@ -748,35 +726,16 @@ namespace Snet.Iot.Daq.viewModel
                         // 数据批次前做一次廉价检查：UA 服务换了新实例、或上次注册失败已过退避期时，在后台重新注入
                         TriggerUaForwarding();
 
-                        // 支持字典与列表两种数据形态（列表为多批次解包结果）
-                        // 驱动一次回调可能返回多张表，全部处理完才允许切换转发配置。
-                        await _settings.BeginBatchAsync(token);
-                        try
+                        if (!await pipeline.DispatchAsync(batch, Volatile.Read(ref _addressIndex)))
                         {
-                            switch (e.ResultData)
-                            {
-                                case ConcurrentDictionary<string, AddressValue> dict:
-                                    await ProcessKeysAsync(dict, token);
-                                    break;
-                                case List<ConcurrentDictionary<string, AddressValue>> list:
-                                    foreach (var d in list)
-                                    {
-                                        if (token.IsCancellationRequested) return;
-                                        await ProcessKeysAsync(d, token);
-                                    }
-                                    break;
-                                default:
-                                    _graph.RecordFailure();
-                                    await RefreshCollectionStatusAsync(reader);
-                                    await LogHelper.ErrorAsync($"[ DataSyncChannelDataEventAsync ] 未知数据形态：{e.Message}");
-                                    continue;
-                            }
+                            _graph.RecordFailure();
+                            await LogHelper.ErrorAsync($"[ DataSyncChannelDataEventAsync ] 未知数据形态：{e.Message}");
                         }
-                        finally { _settings.EndBatch(); }
                         await RefreshCollectionStatusAsync(reader);
                     }
                     catch (Exception ex) when (!token.IsCancellationRequested)
                     {
+                        batch.Fail();
                         // 结果回调本身也可能是异常来源，不能再经同一回调上报。
                         await LogHelper.ErrorAsync($"[ DataSyncChannelDataEventAsync ] {DeviceHierarchyToolTip}：{ex.Message}");
                     }
@@ -788,150 +747,11 @@ namespace Snet.Iot.Daq.viewModel
             }
         }
 
-        /// <summary>
-        /// 处理一组地址值：逐地址解包/转发，单地址异常不影响整组消费
-        /// </summary>
-        private async Task ProcessKeysAsync(ConcurrentDictionary<string, AddressValue> keys, CancellationToken token)
-        {
-            if (keys.Count == 0)
-                return;
-
-            foreach (var kv in keys)
-            {
-                if (token.IsCancellationRequested)
-                    return;
-
-                try
-                {
-                    //地址的值
-                    AddressValue addressValue = kv.Value;
-
-                    if (!_graph.RecordSample(kv.Key, addressValue))
-                    {
-                        await ResultMsgAsync(DaqData, EventInfoResult.CreateFailureResult($"{DeviceHierarchyToolTip}, {addressValue.AddressName} - {kv.Value.Message}"));
-                        continue;
-                    }
-
-                    if (!_addressIndex.TryGetValue(kv.Key, out var addressModel) ||
-                        !_mqPluginMap.TryGetValue(kv.Key, out var pluginConfigs))
-                        continue;
-
-                    // 字节处理模型：缓存命中且参数来源未变才复用；组包移除(参数为空)时清除缓存
-                    var bm = bytesModels.Resolve(addressValue);
-
-                    // 参数存在但解析失败：该地址配置了字节解析但无法获得模型，提示后丢弃，避免每周期刷屏
-                    if (bm is not { Count: > 0 } && addressValue.AddressExtendParam != null)
-                    {
-                        _graph.RecordPoint(kv.Key, false);
-                        if (_failedBytesModels.TryAdd(addressValue.AddressName, 0) && ShowAsync is not null)
-                            await ShowAsync($"{DeviceHierarchyToolTip}, {addressValue.AddressName} - {App.Translate("扩展参数不正确")}");
-                        continue;
-                    }
-
-                    // 无字节模型，直接转发
-                    if (bm == null)
-                    {
-                        await MqTransmissionAsync(addressModel, addressValue, pluginConfigs, token);
-                        continue;
-                    }
-
-                    // 字节转换与转发（组包批次 / 手动设置扩展参数的地址均按模型解包，不区分值是否字节数组）
-                    await TransformAndForwardAsync(addressValue, bm, addressModel, pluginConfigs, token);
-                }
-                catch (Exception ex)
-                {
-                    if (token.IsCancellationRequested)
-                        break;
-                    await ResultMsgAsync(DaqData, EventInfoResult.CreateFailureResult(
-                        string.Format(App.Translate("地址 {0} 处理异常: {1}"), kv.Key, ex.Message)));
-                }
-            }
-        }
-
-        /// <summary>
-        /// 字节转换并转发到 MQ（UA 由注入的 IDaq 独立采集，不再经本类转发）
-        /// </summary>
-        private async Task TransformAndForwardAsync(AddressValue addressValue, List<BytesModel> bm, IAddressModel addressModel, List<PluginConfigModel> pluginConfigs, CancellationToken token)
-        {
-            if (addressValue.ResultValue?.GetSource<byte[]>() is not { } bytes)
-            {
-                _graph.RecordUnpacked(addressValue, bm, null);
-                await ResultMsgAsync(DaqData, EventInfoResult.CreateFailureResult($"{DeviceHierarchyToolTip}, {addressValue.AddressName} - {App.Translate("扩展参数不正确")}"));
-                return;
-            }
-            OperateResult result;
-            try
-            {
-                bytesHandler ??= await BytesHandler.InstanceAsync(DeviceName);
-                result = await bytesHandler.TransformAsync(bytes, addressValue.Time, bm, isStringReverseByteWord: DaqData.AutoPack?.IsStringReverseByteWord ?? false);
-            }
-            catch
-            {
-                _graph.RecordUnpacked(addressValue, bm, null);
-                throw;
-            }
-            var res = _graph.RecordUnpacked(addressValue, bm, result);
-            if (!result.Status || res is null)
-            {
-                await ResultMsgAsync(DaqData, EventInfoResult.CreateFailureResult($"{DeviceHierarchyToolTip}, {addressValue.AddressName} - " +
-                    string.Format(App.Translate("解包失败：{0}"), result.Message)));
-                if (res is null) return;
-            }
-
-            if (_forwardingBlocked) return;
-            foreach (var item in res)
-            {
-                if (token.IsCancellationRequested) return;
-                if (item.Value?.Quality != QualityType.Normal) continue;
-                // 手动解包的子点名称可能碰巧是另一条独立地址，只能沿用父地址的主题、SN 和转发目标。
-                // 自动组包的子点则必须能定位原配置，不能回退到批次首地址而误投消息。
-                var sourceModel = addressModel;
-                var sourcePlugins = pluginConfigs;
-                if (addressValue.AddressExtendParam is List<BytesModel> &&
-                    (!_addressIndex.TryGetValue(item.Key, out sourceModel) || !_mqPluginMap.TryGetValue(item.Key, out sourcePlugins)))
-                    continue;
-
-                await MqHandler.ForwardAsync(mqHandlers, sourcePlugins, sourceModel, item.Value, _mqSnPrefix,
-                    _reportForward, token, item.Key);
-            }
-        }
-
-        /// <summary>
-        /// 按绑定发送单条逻辑地址消息，每个连接共用当前设备的 SN 路径前缀。
-        /// </summary>
-        /// <param name="address">直采点的发送配置。</param>
-        /// <param name="value">采集或解包得到的地址值。</param>
-        /// <param name="pluginConfigs">该地址绑定的 MQ 配置。</param>
-        /// <param name="token">设备停止后不再向剩余目标发起发送。</param>
-        private ValueTask MqTransmissionAsync(IAddressModel address, AddressValue value,
-            List<PluginConfigModel> pluginConfigs, CancellationToken token) => _forwardingBlocked
-                ? ValueTask.CompletedTask
-                : MqHandler.ForwardAsync(mqHandlers, pluginConfigs, address, value, _mqSnPrefix, _reportForward, token);
-
-        /// <summary>按已冻结的绑定一次构建索引。普通地址直接复用只读目标列表，仅同名地址需要合并副本。</summary>
-        private void RebuildAddressCache()
-        {
-            _addressIndex.Clear();
-            _mqPluginMap.Clear();
-            _mqPluginNames.Clear();
-            HashSet<string>? merged = null;
-            foreach (var (point, targets) in AddressDatas)
-            {
-                var name = point.Address;
-                if (string.IsNullOrEmpty(name)) continue;
-                _addressIndex[name] = point;
-                if (!_mqPluginMap.TryAdd(name, targets))
-                {
-                    // 与原有分组顺序一致。同名点共用查找键，不能把其他点的绑定写回某一个点的快照。
-                    var list = _mqPluginMap[name];
-                    merged ??= new(StringComparer.Ordinal);
-                    if (merged.Add(name)) _mqPluginMap[name] = list = new(list);
-                    list.AddRange(targets);
-                }
-                foreach (var plugin in targets)
-                    _mqPluginNames.Add(plugin.Name);
-            }
-        }
+        /// <summary>无效模型只提示一次，其余点位故障保留采集插件的结果日志分类。</summary>
+        private Task ReportPointAsync(string message, string key)
+            => key.StartsWith("bm:", StringComparison.Ordinal)
+                ? ShowAsync?.Invoke(message) ?? Task.CompletedTask
+                : ResultMsgAsync(DaqData, EventInfoResult.CreateFailureResult(message));
 
         /// <summary>单独设置设备时的兼容入口，控制台全量同步直接传本轮版本索引。</summary>
         private static string ResolvePluginVersion(string pluginName)
@@ -972,13 +792,14 @@ namespace Snet.Iot.Daq.viewModel
                 StopCoreAsync, (change, addresses, blocked) =>
                 {
                     if (change == DeviceChangeKind.None) return;
+                    ForwardingIndex index;
                     if (change == DeviceChangeKind.Acquisition)
                     {
                         UpdateTime = null;
                         SetCollectionStatus("未采集");
-                        bytesModels.Clear();
                         DaqData = DeviceSettings.Snapshot(model.DaqDetails);
                         var graph = new CommunicationGraph(model.Name, DaqData, addresses, blocked);
+                        index = new ForwardingIndex(graph, addresses, mergeDuplicateTargets: true);
                         var path = model.GetHierarchyNames();
                         lock (_snapshotGate)
                         {
@@ -991,11 +812,12 @@ namespace Snet.Iot.Daq.viewModel
                     }
                     else
                     {
+                        index = new ForwardingIndex(_graph, addresses, mergeDuplicateTargets: true);
                         _graph.UpdateTargets(addresses);
                         retired = MqHandler.DetachRetired(mqHandlers, addresses);
                     }
                     AddressDatas = addresses;
-                    RebuildAddressCache();
+                    Volatile.Write(ref _addressIndex, index);
                 }, stopping);
 
             if (resume is null) return;
@@ -1113,7 +935,8 @@ namespace Snet.Iot.Daq.viewModel
         /// <param name="operation">须在互斥门内完成的异步操作。</param>
         private async Task RunDeviceOperationAsync(Func<Task> operation)
         {
-            await operationGate.WaitAsync();
+            if (operation == StopCoreAsync || operation == RetryCoreAsync) await _settings.EnterStopAsync();
+            else await operationGate.WaitAsync();
             try { if (!disposed) await operation(); }
             finally { operationGate.Release(); }
         }
@@ -1138,7 +961,7 @@ namespace Snet.Iot.Daq.viewModel
         private async Task DisposeCoreAsync()
         {
             await Task.Yield();
-            await operationGate.WaitAsync();
+            await _settings.EnterStopAsync();
             try
             {
                 disposed = true;
@@ -1148,9 +971,8 @@ namespace Snet.Iot.Daq.viewModel
                 finally
                 {
                     StopPolling();
-                    _mqPluginMap.Clear();
-                    try { if (bytesHandler is not null) await bytesHandler.DisposeAsync(); }
-                    finally { bytesHandler = null; bytesModels.Clear(); GC.SuppressFinalize(this); }
+                    Volatile.Write(ref _addressIndex, null);
+                    GC.SuppressFinalize(this);
                 }
             }
             finally { operationGate.Release(); }

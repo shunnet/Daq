@@ -76,6 +76,10 @@ h2 button:last-child,h2 b{margin-left:auto}
 #map{flex:1;min-height:0;overflow:auto;background:radial-gradient(ellipse at 50% 57%,color-mix(in srgb,var(--cyan) 9%,transparent),transparent 72%),
  radial-gradient(circle at center,color-mix(in srgb,var(--dim) 30%,transparent) 1px,transparent 1.2px) center/26px 26px}
 #map>svg{display:block;width:100%;min-height:100%;fill:var(--text)}
+#map.links{position:relative}
+#map.links canvas{position:absolute;pointer-events:none}
+/* 将可见机架的扫描层与静态模型分开合成，避免流光和灯带触发整机重绘。 */
+#map.links .hardware>.fx,#map.links .rate-bars,#map.links .wave-trace{will-change:transform;transform:translateZ(0)}
 .node{cursor:pointer;outline:none}
 .node:hover .hit,.node:focus-visible .hit{fill:var(--cyan);fill-opacity:.09;stroke:var(--cyan)}
 .edge{color:var(--dim)}
@@ -580,6 +584,26 @@ function layout(t) {
         </main></div>`;
 }
 
+// 速率和趋势沿用同一断段阈值。长时间缺帧后先观测当前计数，不把空档内的发送量挤进恢复后的第一秒。
+const graphGapMs = 5000;
+
+// 每个窗口单独保存计数对应的时刻。宿主采样时钟和旧协议的浏览器接收时钟原点不同，切换时不能相减。
+// 只传入已通过结构校验的帧。传输被拒、重同步、跳号或时间异常时保留告警历史，单独中断速率比较。
+function createRateClock() {
+    let previous, host, sequence;
+    return frame => {
+        const supplied = frame && frame.sampledMs !== undefined;
+        const time = frame ? (supplied ? frame.sampledMs : performance.now()) : null;
+        const valid = Number.isFinite(time) && time >= 0;
+        const consecutive = sequence == null || frame?.sequence === sequence + 1;
+        const gap = valid && previous != null && supplied === host && consecutive && !frame.reset ? time - previous : 0;
+        previous = valid ? time : null;
+        host = supplied;
+        sequence = frame?.sequence;
+        return gap > 0 && gap <= graphGapMs ? gap / 1000 : 0;
+    };
+}
+
 // 每条分支独立计算成功发送速率。多台采集设备共用同一个配置时，总览只创建一个目标节点，汇总其所有来源。
 function sample(devices, previous, elapsed, now, t) {
     const targets = new Map();
@@ -646,7 +670,7 @@ function sample(devices, previous, elapsed, now, t) {
             if (d.targets.length === 1 && edge.success && edge.rate != null && d.running && !failed && !d.blocked) {
                 const recent = old?.recent ?? [];
                 const gap = recent.length ? now - recent.at(-1)[0] : 0;
-                edge.recent = gap > 0 && gap <= 5000 ? recent.slice(-15) : [];
+                edge.recent = gap > 0 && gap <= graphGapMs ? recent.slice(-15) : [];
                 edge.recent.push([now, edge.rate]);
             }
             edge.live = d.running && !failed && !d.blocked && edge.success === true && d.valid > 0;
@@ -820,8 +844,8 @@ function trendData(rows, quality, width = 450, height = 122) {
 }
 
 // 同一横向像素只保留首尾和局部极值，按原时间排序，缩放不丢尖峰。缺测或长时间中断处断开。
-function trendPath({ rows, values, x, y, bottom }, areaId) {
-    let path = '', area = '', first = -1, last = -1, begin, low, high, column = -1;
+function trendPath({ rows, values, x, y, bottom }, emit) {
+    let path = '', first = -1, last = -1, begin, low, high, column = -1;
     const flush = () => {
         if (column < 0) return;
         for (const i of [begin, Math.min(low, high), Math.max(low, high), column]) {
@@ -835,13 +859,13 @@ function trendPath({ rows, values, x, y, bottom }, areaId) {
     const finish = () => {
         flush();
         if (first < 0) return;
-        area += first === last ? `<circle cx="${x(first)}" cy="${y(values[first])}" r="3" fill="var(--tone)"/>`
-            : `<path d="${path}V${bottom}H${x(first)}Z" fill="url(#${areaId})"/><path d="${path}" fill="none" stroke="var(--tone)" stroke-width="2.2" stroke-linejoin="round"/>`;
+        if (first === last) emit(null, x(first), y(values[first]));
+        else emit(path, path + `V${bottom}H${x(first)}Z`);
         first = last = -1;
         path = '';
     };
     values.forEach((v, i) => {
-        if (v == null || (i && rows[i].now - rows[i - 1].now > 5000)) finish();
+        if (v == null || (i && rows[i].now - rows[i - 1].now > graphGapMs)) finish();
         if (v == null) return;
         if (column < 0 || Math.floor(x(i)) !== Math.floor(x(column))) {
             flush();
@@ -852,48 +876,110 @@ function trendPath({ rows, values, x, y, bottom }, areaId) {
         column = i;
     });
     finish();
-    return area;
 }
 
-// 刻度按时间等分，首尾密集采样不影响标签间距。
-function trendPlot(data, key, label) {
-    const { rows, values, min, max, span, format, x, y, extreme, right, bottom } = data;
-    if (extreme < 0) return '';
-    const ticks = Math.min(3, rows.length, Math.floor(span / 1000) + 1);
-    let svg = '';
-    for (let i = 0; i < 3; i++) {
-        const v = max - (max - min) * i / 2;
-        const text = format(v);
-        svg += `<path d="M59 ${y(v)}H${right}" stroke="var(--grid)" stroke-dasharray="3 4"/>
-            <text x="52" y="${y(v)+4}" ${text.length > 6 ? 'font-size="' + Math.min(12, 78/text.length) + '"' : ''} text-anchor="end">${text}</text>`;
-        if (i < ticks) {
-            const f = i / Math.max(1, ticks - 1);
-            const time = clock(rows[0].now + span * f);
-            svg += `<text x="${59+(right-59)*f}" y="${bottom+20}" text-anchor="middle">${span < 240000 ? time.slice(3) : time.slice(0,5)}</text>`;
+// 图表每秒刷新，固定坐标轴、极值气泡及连续线段复用现有元素，不重建整棵 SVG 子树。
+function setSvg(node, name, value) {
+    const text = String(value);
+    if (node.getAttribute(name) !== text) node.setAttribute(name, text);
+}
+
+function createTrendPlot(plot, key, label) {
+    const add = (parent, tag, attributes = {}) => {
+        const node = plot.ownerDocument.createElementNS('http://www.w3.org/2000/svg', tag);
+        for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+        parent.append(node);
+        return node;
+    };
+    const grid = Array.from({ length: 3 }, () => ({
+        line: add(plot, 'path', { stroke: 'var(--grid)', 'stroke-dasharray': '3 4' }),
+        value: add(plot, 'text', { x: 52, 'text-anchor': 'end' }),
+        time: add(plot, 'text', { x: 59, y: 0, 'text-anchor': 'middle' })
+    }));
+    const curves = add(plot, 'g');
+    const mark = add(plot, 'g');
+    const dot = add(mark, 'circle', { r: 4, fill: 'var(--yellow)', stroke: 'var(--panel)' });
+    const bubble = add(mark, 'g', { class: 'callout', 'font-size': 13 });
+    const bounds = add(bubble, 'rect', { height: 23, rx: 6, fill: 'var(--panel)', stroke: 'var(--grid)' });
+    const caption = add(bubble, 'text', { y: 16, 'text-anchor': 'middle', fill: 'var(--yellow)' });
+
+    // 一个连续区间是一对折线和填充，孤立有效样本是圆点。仅当断点数或区间类型变化时增删图元。
+    const segments = [];
+    let used;
+    function emit(path, areaOrX, y) {
+        const point = path === null;
+        let part = segments[used];
+        if (!part) {
+            part = { group: add(curves, 'g') };
+            segments.push(part);
+        }
+        used++;
+        if (part.point !== point) {
+            part.group.replaceChildren();
+            part.point = point;
+            part.fill = point ? null : add(part.group, 'path', { fill: 'url(#' + key + 'Area)' });
+            part.line = point ? add(part.group, 'circle', { r: 3, fill: 'var(--tone)' })
+                : add(part.group, 'path', { fill: 'none', stroke: 'var(--tone)', 'stroke-width': 2.2, 'stroke-linejoin': 'round' });
+        }
+        if (point) {
+            setSvg(part.line, 'cx', areaOrX);
+            setSvg(part.line, 'cy', y);
+        } else {
+            setSvg(part.fill, 'd', areaOrX);
+            setSvg(part.line, 'd', path);
         }
     }
-    svg += trendPath(data, key + 'Area');
-    if (values[extreme] !== data.other) {
+
+    return data => {
+        const { rows, values, min, max, span, format, x, y, extreme, right, bottom } = data;
+        setSvg(plot, 'display', extreme < 0 ? 'none' : 'inline');
+        if (extreme < 0) return;
+        // 刻度按时间等分，首尾密集采样不影响标签间距。缩放和切换设备时也须更新坐标。
+        const ticks = Math.min(3, rows.length, Math.floor(span / 1000) + 1);
+        grid.forEach(({ line, value, time }, i) => {
+            const v = max - (max - min) * i / 2;
+            const text = format(v);
+            setSvg(line, 'd', 'M59 ' + y(v) + 'H' + right);
+            setSvg(value, 'y', y(v) + 4);
+            if (text.length > 6) setSvg(value, 'font-size', Math.min(12, 78 / text.length));
+            else if (value.hasAttribute('font-size')) value.removeAttribute('font-size');
+            setText(value, text);
+            setSvg(time, 'display', i < ticks ? 'inline' : 'none');
+            if (i >= ticks) return;
+            const f = i / Math.max(1, ticks - 1);
+            const stamp = clock(rows[0].now + span * f);
+            setSvg(time, 'x', 59 + (right - 59) * f);
+            setSvg(time, 'y', bottom + 20);
+            setText(time, span < 240000 ? stamp.slice(3) : stamp.slice(0, 5));
+        });
+        used = 0;
+        trendPath(data, emit);
+        while (segments.length > used) segments.pop().group.remove();
+
+        const show = values[extreme] !== data.other;
+        setSvg(mark, 'display', show ? 'inline' : 'none');
+        if (!show) return;
         const px = x(extreme), py = y(values[extreme]);
         const title = label + ' ' + format(values[extreme]);
         const w = Math.max(92, title.length * 8 + 16);
-        const left = Math.max(59, Math.min(right-w, px-w/2));
-        svg += `<circle cx="${px}" cy="${py}" r="4" fill="var(--yellow)" stroke="var(--panel)"/>
-            <g class="callout" font-size="13" transform="translate(${left} ${py + (py > (bottom+10)/2 ? -34 : 10)})">
-                <rect width="${w}" height="23" rx="6" fill="var(--panel)" stroke="var(--grid)"/>
-                <text x="${w/2}" y="16" text-anchor="middle" fill="var(--yellow)">${title}</text>
-            </g>`;
-    }
-    return svg;
+        const left = Math.max(59, Math.min(right - w, px - w / 2));
+        setSvg(dot, 'cx', px);
+        setSvg(dot, 'cy', py);
+        setSvg(bubble, 'transform', 'translate(' + left + ' ' + (py + (py > (bottom + 10) / 2 ? -34 : 10)) + ')');
+        setSvg(bounds, 'width', w);
+        setSvg(caption, 'x', w / 2);
+        setText(caption, title);
+    };
 }
-
 
 // 每个图谱独立维护悬浮和锁定状态。指针移动只更新标记与读数，不重绘曲线。
 function createTrends(root, t) {
     const cards = ['quality', 'rate'].map(key => {
         const panel = root.getElementById(key + 'Trend');
         const find = selector => panel.querySelector(selector);
-        return { key, panel, chart: find('.chart'), plot: find('.plot'), latest: find('.latest'),
+        const plot = find('.plot');
+        return { key, panel, chart: find('.chart'), plot, latest: find('.latest'),
+            render: createTrendPlot(plot, key, key === 'quality' ? t.low : t.peak),
             cursor: find('.cursor'), readout: find('.trend-readout'),
             extreme: find('footer button'), fields: panel.querySelectorAll('footer b') };
     });
@@ -905,24 +991,26 @@ function createTrends(root, t) {
         for (const card of cards) {
             const { data, cursor, readout, panel } = card;
             const active = i >= 0 && data.extreme >= 0;
-            cursor.setAttribute('visibility', active ? 'visible' : 'hidden');
+            setSvg(cursor, 'visibility', active ? 'visible' : 'hidden');
             panel.classList.toggle('inspecting', active);
             if (!active) {
                 setText(readout, card.key === 'quality' ? t.realtime : trendMinutes + ' ' + t.minutes);
                 continue;
             }
             const value = data.values[i];
-            cursor.setAttribute('transform', `translate(${data.x(i)} 0)`);
+            setSvg(cursor, 'transform', `translate(${data.x(i)} 0)`);
             const dot = cursor.lastElementChild;
             dot.style.display = value == null ? 'none' : '';
-            if (value != null) dot.setAttribute('cy', data.y(value));
+            if (value != null) setSvg(dot, 'cy', data.y(value));
             const text = card.key === 'quality' ? pct(value) : rate(value);
-            readout.innerHTML = `${icon('clock')}<time>${clock(rows[i].now)}</time><b>${text}</b>`;
+            if (!readout.firstElementChild) readout.innerHTML = icon('clock') + '<time></time><b></b>';
+            setText(readout.querySelector('time'), clock(rows[i].now));
+            setText(readout.lastElementChild, text);
         }
     }
 
     function draw() {
-        if (!rows.length) return;
+        if (!rows.length || document.hidden) return;
         if (pinned != null && (pinned < rows[0].now || pinned > rows.at(-1).now)) pinned = null;
         if (hover != null && (hover < rows[0].now || hover > rows.at(-1).now)) hover = null;
         for (const card of cards) {
@@ -930,22 +1018,23 @@ function createTrends(root, t) {
             const quality = key === 'quality';
             const width = card.chart.clientWidth || 450, height = card.chart.clientHeight || 122;
             const data = card.data = trendData(rows, quality, width, height);
-            plot.ownerSVGElement.setAttribute('viewBox', `0 0 ${width} ${height}`);
-            card.cursor.firstElementChild.setAttribute('d', 'M0 4V' + data.bottom);
+            setSvg(plot.ownerSVGElement, 'viewBox', `0 0 ${width} ${height}`);
+            setSvg(card.cursor.firstElementChild, 'd', 'M0 4V' + data.bottom);
             const { values, format, x, y } = data;
             const current = values.at(-1);
             setText(panel.querySelector('h2 b span'), format(current));
             setText(panel.querySelector('h2 b small'), quality || current == null ? '' : 'msg/s');
-            panel.querySelector('.empty').hidden = data.extreme >= 0;
-            plot.innerHTML = trendPlot(data, key, quality ? t.low : t.peak);
+            const empty = panel.querySelector('.empty');
+            if (empty.hidden !== (data.extreme >= 0)) empty.hidden = data.extreme >= 0;
+            card.render(data);
             latest.style.display = current == null ? 'none' : '';
-            if (current != null) latest.setAttribute('transform', `translate(${x(rows.length-1)} ${y(current)})`);
+            if (current != null) setSvg(latest, 'transform', `translate(${x(rows.length-1)} ${y(current)})`);
             setText(fields[0], format(data.mean));
             setText(fields[1], format(data.other));
             setText(fields[2], format(values[data.extreme]));
             const time = data.extreme < 0 ? '' : clock(rows[data.extreme].now);
-            extreme.disabled = !time;
-            extreme.title = time;
+            if (extreme.disabled !== !time) extreme.disabled = !time;
+            if (extreme.title !== time) extreme.title = time;
             setText(extreme.querySelector('time'), time);
         }
         pointAt(pinned ?? hover);
@@ -1668,13 +1757,16 @@ function machine(device, x, y, index, source, large, single, body) {
 }
 
 // 轨道、光尾和脉冲共用一条路径，弯曲分支也能贴合轨道。每个图谱的标识仅在自身 Shadow DOM 内使用。
-function channel(from, to, x, y, end, last, pair) {
+function channel(from, to, x, y, end, last, pair, clip) {
     const mid = (x + end) / 2;
     const id = `route-${from}-${to}`;
     const route = `M${x} ${y}C${mid} ${y} ${mid} ${last} ${end} ${last}`;
+    // 密集分支仅保留完整路径供视口观察和长度测量，避免为屏外连线创建六层绘图节点。
+    const group = `<g class="edge" data-from="${from}" data-to="${to}" fill="none">`;
+    if (clip) return `${group}<path d="${route}"/></g>`;
     // 单链路使用横向渐变淡入底座，保留完整的脉冲通路。分支仍用小圆点标记连接位置。
     const port = (px, py) => `<circle cx="${px}" cy="${py}" r="4" fill="var(--panel)" stroke="currentColor" stroke-width="2"/>`;
-    return `<g class="edge" data-from="${from}" data-to="${to}" fill="none">
+    return `${group}
         <defs><path id="${id}" d="${route}" pathLength="100"/></defs>
         ${pair ? `<defs>
             <linearGradient id="beam" x1="${x}" x2="${end}" gradientUnits="userSpaceOnUse">
@@ -1710,6 +1802,8 @@ function buildMap(box, sources, targets, single, t, viewport) {
     const {width, height, large, pair, sourceX, targetX, sourceY, targetY} = topologyLayout(sources.length, targets.length);
     const sourceBody = machineBody(true, large, t), targetBody = machineBody(false, pair, t);
     const indices = new Map(targets.map((target, i) => [target.id, i]));
+    // 仅密集拓扑启用分段，单设备、少量连线和缺少尺寸观察能力的宿主继续使用整条路径。
+    const clip = viewport && !large && routeContext(sources.reduce((n, d) => n + d.targets.length, 0));
     const mid = width / 2, center = height / 2;
     let nodes = '', links = '';
     sources.forEach((device, i) => {
@@ -1719,7 +1813,7 @@ function buildMap(box, sources, targets, single, t, viewport) {
             const end = targetX - (pair ? 130 : 140);
             const y = sourceY(i) + (large ? 15 : 0);
             const last = targetY(indices.get(edge.id)) + (pair ? 15 : 0);
-            links += channel(i, j, x, y, end, last, pair);
+            links += channel(i, j, x, y, end, last, pair, clip);
         });
     });
     nodes += targets.map((device, i) => machine(device, targetX, targetY(i), i, false, pair, single, viewport ? '' : targetBody)).join('');
@@ -1744,7 +1838,300 @@ function buildMap(box, sources, targets, single, t, viewport) {
     box.innerHTML = `<svg viewBox="0 0 ${width} ${height}" style="height:${height === 338 ? '100%' : 'auto'}">${defs}${links}${nodes}</svg>`;
     box.scrollTop = single ? Math.max(0, (box.scrollHeight - box.clientHeight) / 2) : 0;
     box.scrollLeft = Math.max(0, (box.scrollWidth - box.clientWidth) / 2);
-    viewport?.observe(sourceBody, targetBody);
+    viewport?.observe(sourceBody, targetBody, clip);
+}
+
+// 通道的纵坐标按三次平滑曲线单调变化。反求任意裁切线对应的参数，兼容上行、下行及两端恰好相交。
+function routeParameter(fraction) {
+    return fraction <= 0 ? 0 : fraction >= 1 ? 1 : .5 - Math.sin(Math.asin(1 - 2 * fraction) / 3);
+}
+
+// 返回贝塞尔原曲线在 [a,b] 的精确子曲线。由端点和切线还原控制点，不使用折线近似。
+function routeSection(x, y, end, last, a, b) {
+    const dx = end - x, dy = last - y, span = b - a;
+    const px = t => x + dx * t * (1.5 + t * (t - 1.5));
+    const py = t => y + dy * t * t * (3 - 2 * t);
+    const tx = t => dx * span * (.5 + t * (t - 1));
+    const ty = t => dy * span * 2 * t * (1 - t);
+    return `M${px(a)} ${py(a)}C${px(a)+tx(a)} ${py(a)+ty(a)} ${px(b)-tx(b)} ${py(b)-ty(b)} ${px(b)} ${py(b)}`;
+}
+
+// 只为密集总览申请画布。上下文不可用时仍生成原有 SVG，单设备和低密度图谱不额外分配内存。
+function routeContext(count) {
+    if (count < 32 || typeof ResizeObserver !== 'function' || typeof Path2D !== 'function') return null;
+    // 大量细曲线使用同一软件画布批量绘制，避免每一条虚线都在合成器中单独分配纹理。
+    return document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+}
+
+// 长曲线只保留视口附近的子段。按原路径的长度计算四层光尾，裁切处用前缀弧长补偿相位。
+function routeGeometry(edge) {
+    const path = edge.firstElementChild;
+    const length = path.getTotalLength();
+    const { x, y } = path.getPointAtLength(0);
+    const { x: end, y: last } = path.getPointAtLength(length);
+    const masks = [.37, .41, .46, .48].map(gap => [0, gap * length, (.5 - gap) * length, 0]);
+    const ports = new Path2D();
+    ports.arc(x, y, 4, 0, 2 * Math.PI);
+    ports.moveTo(end + 4, last);
+    ports.arc(end, last, 4, 0, 2 * Math.PI);
+    return { edge, length, x, y, end, last, masks, ports };
+}
+
+// 按 SVG 的绘制顺序逐条叠加轨道、流光和端口。流光未进入子段时跳过四次虚线描边。
+function paintRoute(ctx, route, now, text, panel) {
+    const { color, path, rate, length, masks } = route;
+    ctx.strokeStyle = color;
+    ctx.globalAlpha = .09;
+    ctx.lineWidth = 8;
+    ctx.stroke(path);
+    ctx.globalAlpha = .65;
+    ctx.lineWidth = 2;
+    ctx.stroke(path);
+    if (rate) {
+        const half = length / 2;
+        const shift = ((now - route.start - route.delay) * rate - route.offset + length) % half;
+        if (shift <= route.span + .13 * length + 3 || shift >= half - 3) {
+            ctx.lineDashOffset = -shift;
+            ctx.setLineDash(masks[0]);
+            ctx.globalAlpha = .16;
+            ctx.lineWidth = 5;
+            ctx.stroke(path);
+            ctx.setLineDash(masks[1]);
+            ctx.globalAlpha = .64;
+            ctx.lineWidth = 3;
+            ctx.stroke(path);
+            ctx.setLineDash(masks[2]);
+            ctx.globalAlpha = 1;
+            ctx.lineCap = 'round';
+            ctx.stroke(path);
+            ctx.setLineDash(masks[3]);
+            ctx.lineCap = 'butt';
+            ctx.strokeStyle = text;
+            ctx.lineWidth = 2;
+            ctx.stroke(path);
+            ctx.setLineDash([]);
+        }
+    }
+    if (route.showPorts) {
+        ctx.globalAlpha = 1;
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = color;
+        ctx.fillStyle = panel;
+        ctx.fill(route.ports);
+        ctx.stroke(route.ports);
+    }
+}
+
+// 密集图谱的曲线光圈与背景设备灯使用同一帧时间，保留 CSS 的缓动、周期和相位。
+// 只接管原本正在播放的指定动画。离开拓扑时归还浏览器，不能影响关闭后的设备墙或其他弹窗。
+function createCompanionClock(screen, wall) {
+    const owned = new Map();
+    const visible = [];
+    function release(animation, start, now) {
+        owned.delete(animation);
+        if (animation.playState !== 'paused') return;
+        animation.currentTime = Math.max(0, now - start);
+        animation.play();
+    }
+
+    function restore(now) {
+        visible.length = 0;
+        for (const [animation, start] of owned) release(animation, start, now);
+    }
+
+    return {
+        refresh(now) {
+            visible.length = 0;
+            const current = new Set();
+            function include(container, background) {
+                if (!container) return;
+                const bounds = background && container.getBoundingClientRect();
+                for (const animation of container.getAnimations({subtree:true})) {
+                    const name = animation.animationName;
+                    if (background ? name !== 'led-breathe' && name !== 'led-ring' : name !== 'trendBeat') continue;
+                    if (!owned.has(animation)) {
+                        if (animation.playState !== 'running') continue;
+                        owned.set(animation, now - (animation.currentTime ?? 0));
+                        animation.pause();
+                    }
+                    current.add(animation);
+                    // Web 模态窗口下设备墙不可操作。只刷新滚动容器内的灯，恢复时屏外设备直接跟进当前相位。
+                    if (background) {
+                        const rect = animation.effect.target.getBoundingClientRect();
+                        if (rect.bottom < bounds.top || rect.top > bounds.bottom) continue;
+                    }
+                    visible.push(animation);
+                }
+            }
+            include(screen?.querySelector('aside'), false);
+            include(wall, true);
+            for (const [animation, start] of owned)
+                if (!current.has(animation)) release(animation, start, now);
+        },
+        tick(now) {
+            for (const animation of visible) animation.currentTime = Math.max(0, now - owned.get(animation));
+            return visible.length > 0;
+        },
+        restore
+    };
+}
+
+// 动画区域仅覆盖当前视口内的连线列。机架、文字、键盘焦点和指针交互仍由原 SVG 承载。
+function createRouteClip(box, edges, ctx) {
+    const svg = box.firstElementChild, canvas = ctx.canvas;
+    const motion = matchMedia('(prefers-reduced-motion: no-preference)');
+    const measure = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    const geometry = new WeakMap(), starts = new WeakMap(), visible = [];
+    let layout = true, dirty = true, pending = 0, next = 0, animations = [];
+    let text, panel, active;
+    box.classList.add('links');
+    canvas.hidden = true;
+    box.append(canvas);
+
+    // 保留上下各一小段滚动余量。画布尺寸按设备像素对齐，避免大图按全部设备高度创建位图。
+    function clip() {
+        // 某些采集设备没有转发目标，滚进空白区时也要清除上一屏的连线。
+        visible.length = 0;
+        const projection = svg.getScreenCTM();
+        if (!projection?.d || !edges.size) return false;
+        // 屏幕坐标已经包含宿主的 CSS zoom。只在定位画布时还原布局单位，避免窗口缩放两次。
+        const scale = projection.d;
+        const rect = svg.getBoundingClientRect();
+        const bounds = box.getBoundingClientRect();
+        const top = bounds.top - projection.f;
+        const zoom = box.currentCSSZoom || bounds.height / box.clientHeight;
+        const ratio = devicePixelRatio || 1;
+        const first = edges.values().next().value.firstElementChild;
+        const left = Math.floor((first.getPointAtLength(0).x - 6) * scale);
+        const right = Math.ceil((first.getPointAtLength(first.getTotalLength()).x + 6) * scale);
+        const upper = Math.max(rect.top - projection.f, Math.floor(top - 64));
+        const lower = Math.min(rect.bottom - projection.f, Math.ceil(top + bounds.height + 64));
+        const width = right - left, height = lower - upper;
+        if (width <= 0 || height <= 0) return false;
+        if (canvas.width !== Math.round(width * ratio)) canvas.width = Math.round(width * ratio);
+        if (canvas.height !== Math.round(height * ratio)) canvas.height = Math.round(height * ratio);
+        Object.assign(canvas.style, {
+            left: (left + projection.e - rect.left) / zoom + 'px',
+            top: (upper + projection.f - rect.top) / zoom + 'px',
+            width: width / zoom + 'px', height: height / zoom + 'px'
+        });
+        ctx.setTransform(ratio * scale, 0, 0, ratio * scale, -left * ratio, -upper * ratio);
+        const min = upper / scale - 5, max = lower / scale + 5;
+        for (const edge of edges) {
+            let route = geometry.get(edge);
+            if (!route) {
+                route = routeGeometry(edge);
+                geometry.set(edge, route);
+            }
+            const { x, y, end, last } = route;
+            if (Math.max(y, last) < min || Math.min(y, last) > max) continue;
+            const a = y === last ? 0 : routeParameter(((last > y ? min : max) - y) / (last - y));
+            const b = y === last ? 1 : routeParameter(((last > y ? max : min) - y) / (last - y));
+            if (a >= b) continue;
+            if (a > 0) measure.setAttribute('d', routeSection(x, y, end, last, 0, a));
+            route.offset = a > 0 ? measure.getTotalLength() : 0;
+            const section = routeSection(x, y, end, last, a, b);
+            measure.setAttribute('d', section);
+            route.span = measure.getTotalLength();
+            route.path = new Path2D(section);
+            route.showPorts = a === 0 || b === 1;
+            visible.push(route);
+        }
+        // 视口滚动会改变观察回调的先后顺序，按原始层次还原交叉处颜色。
+        visible.sort((a,b) => a.edge.dataset.from - b.edge.dataset.from || a.edge.dataset.to - b.edge.dataset.to);
+        return visible.length > 0;
+    }
+
+    // 数据、主题或运动偏好变化时才读取样式。使用与原动画相同的周期和负延迟，不逐帧访问设备数据。
+    function refresh(now) {
+        const values = getComputedStyle(box);
+        text = values.getPropertyValue('--text');
+        panel = values.getPropertyValue('--panel');
+        active = false;
+        for (const route of visible) {
+            const edge = route.edge;
+            route.color = getComputedStyle(edge).color;
+            route.rate = 0;
+            if (edge.classList.contains('live') && motion.matches) {
+                route.rate = route.length / (parseFloat(edge.style.getPropertyValue('--duration')) * 1000);
+                route.delay = parseFloat(edge.style.getPropertyValue('--delay')) * 1000;
+                route.start ??= now;
+                active = true;
+            } else route.start = null;
+        }
+        // 浏览器保留原 CSS 缓动和延迟，统一时钟只负责推进当前机架的时间，避免静态模型随每个动效单独重绘。
+        if (motion.matches) companion.refresh(now);
+        else companion.restore(now);
+        animations = motion.matches ? svg.getAnimations({subtree:true}) : [];
+        for (const animation of animations) {
+            if (starts.has(animation)) continue;
+            starts.set(animation, now - (animation.currentTime ?? 0));
+            animation.pause();
+        }
+    }
+
+    function paint(now) {
+        pending = 0;
+        if (box.inert || box.hidden || document.hidden) {
+            companion.restore(now);
+            layout = true;
+            canvas.hidden = true;
+            return;
+        }
+        // 按绝对时间推进，不追补迟到的帧。新布局和状态立即显示，空闲、遮挡或减弱动画时不轮询。
+        if (!layout && !dirty && now + .5 < next) return schedule();
+        const interval = 1000 / 30;
+        if (now + .5 >= next) next += (1 + Math.floor((now + .5 - next) / interval)) * interval;
+        // 窗口缩窄会让 SVG 比上一屏的画布底部更短。绝对定位元素即使清空像素仍会撑大
+        // 滚动范围，必须让无效画布退出布局，浏览器才能按 SVG 的新高度自动收回滚动位置。
+        if (layout) canvas.hidden = !clip();
+        if (dirty || layout) refresh(now);
+        dirty = layout = false;
+        for (const animation of animations) animation.currentTime = now - starts.get(animation);
+        if (!canvas.hidden) {
+            ctx.save();
+            ctx.resetTransform();
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.restore();
+            for (const route of visible) paintRoute(ctx, route, now, text, panel);
+        }
+        if (companion.tick(now) || active || animations.length) schedule();
+    }
+    function schedule() {
+        if (!pending) pending = requestAnimationFrame(paint);
+    }
+    function relayout() {
+        layout = true;
+        schedule();
+    }
+    function resume() {
+        dirty = true;
+        schedule();
+    }
+    const resize = new ResizeObserver(relayout);
+    resize.observe(box);
+    const appearance = new MutationObserver(relayout);
+    appearance.observe(box.getRootNode().host, { attributeFilter:['data-theme'] });
+    const screen = box.closest('#screen');
+    const dialog = box.getRootNode().host?.closest('dialog.device-graph-window');
+    const companion = createCompanionClock(screen, dialog?.parentElement?.querySelector('.console-page .device-wall'));
+    if (screen) appearance.observe(screen, { attributeFilter:['style'] });
+    box.addEventListener('scroll', relayout, {passive:true});
+    motion.addEventListener('change', resume);
+    return {
+        schedule: relayout,
+        resume,
+        dispose() {
+            box.removeEventListener('scroll', relayout);
+            motion.removeEventListener('change', resume);
+            appearance.disconnect();
+            resize.disconnect();
+            cancelAnimationFrame(pending);
+            companion.restore(performance.now());
+            canvas.remove();
+            box.classList.remove('links');
+        }
+    };
 }
 
 // 按拓扑滚动容器裁剪，提前加载上下各一段内容。观察整条曲线，保留两端均在屏外但穿过视口的分支。
@@ -1752,7 +2139,7 @@ function buildMap(box, sources, targets, single, t, viewport) {
 function createMapViewport(box, t) {
     const sources = new Set(), targets = new Set(), edges = new Set();
     const visible = { sources, targets, edges };
-    let sourceBody, targetBody, frame;
+    let sourceBody, targetBody, frame, routes;
     const observer = new IntersectionObserver(entries => {
         if (!frame) return;
         for (const {target, isIntersecting} of entries) {
@@ -1779,19 +2166,23 @@ function createMapViewport(box, t) {
         }
         // 概览遮挡期间仍接收滚出事件，避免缩放后旧机架留在集合中。恢复拓扑时再读取最新指标。
         if (!box.inert) refreshMap(box, frame.sources, frame.targets, t, visible);
+        routes?.schedule();
     }, { root: box, rootMargin: '100px 0px' });
     return {
-        observe(source, target) {
+        observe(source, target, clip) {
             sourceBody = source;
             targetBody = target;
+            if (clip) routes = createRouteClip(box, edges, clip);
             box.querySelectorAll('.source,.destination,.edge').forEach(node => observer.observe(node));
         },
         update(sources, targets) {
             frame = { sources, targets };
             refreshMap(box, sources, targets, t, visible);
+            routes?.resume();
         },
         dispose() {
             frame = null;
+            routes?.dispose();
             observer.disconnect();
         }
     };
@@ -1904,7 +2295,7 @@ function refreshMap(box, sources, targets, t, visible) {
     // 按先写、再读、最后统一应用的顺序批量测量，避免逐节点触发布局。
     // 长数字绕文字基线起点等比缩小，保持字宽和字高的比例。
     for (const item of measurements) item.length = item.node.getComputedTextLength();
-    const lengths = animations.map(g => g.querySelector('defs path').getTotalLength());
+    const lengths = animations.map(g => g.querySelector('path').getTotalLength());
     for (const { node, length, width } of measurements) {
         if (length <= width) continue;
         const x = node.getAttribute('x'), y = node.getAttribute('y');
@@ -1931,59 +2322,355 @@ function connections(edges, source) {
     return { text: names.join(' / ') || dash, title: details.join('\n') || dash };
 }
 
-// 表格仅在拓扑变化时替换行。刷新数值时保留键盘焦点以及两张表各自的滚动位置。
-function refreshTable(panel, items, columns, selected, t, rebuild) {
-    const source = columns === collectorColumns;
+// 两张状态表沿用原生表格和固定表头。长表仅保留视口、上下各三行缓冲及键盘入口，空白区由无内容的行撑开。
+// 时间线的虚拟列表会替换整段 HTML，这里需要保留按钮节点和焦点，因此按设备下标增删行。
+function createTableWindow(panel, source, columnCount, createRow, updateRow) {
     const body = panel.querySelector('tbody');
-    const keys = Object.keys(columns);
-    if (rebuild) {
-        body.replaceChildren();
-        panel.querySelector('small').textContent = num(items.length);
-        panel.querySelector('.empty').hidden = items.length !== 0;
+    const table = body.parentElement;
+    const scroller = table?.parentElement;
+    const supported = !!scroller && typeof ResizeObserver === 'function';
+    const active = (item, selected) => source ? selected?.id === item.id : !!selected?.branches.has(item.id);
+    let entries = new Map(), items = [], selected, pending = 0, disposed = false;
+    // 与 td 的固定高度保持一致，使用未缩放的 CSS 像素，和 scrollTop 采用同一坐标系。
+    const height = 36;
+    let virtual = false, first = -1, end = -1, pinned = -1;
+
+    function spacer(count) {
+        const row = document.createElement('tr');
+        row.setAttribute('aria-hidden', 'true');
+        const cell = row.insertCell();
+        cell.colSpan = columnCount;
+        cell.style.cssText = 'padding:0;border:0;height:' + count * height + 'px';
+        return row;
     }
-    const fragment = rebuild ? document.createDocumentFragment() : null;
-    items.forEach((d, i) => {
-        const row = rebuild ? document.createElement('tr') : body.rows[i];
-        if (fragment) fragment.append(row);
-        if (source) row.dataset.device = i;
-        row.classList.toggle('selected', source && selected?.id === d.id);
-        row.classList.toggle('related', !source && !!selected?.branches.has(d.id));
-        const peers = connections(source ? d.targets : d.edges, source);
-        const values = {
-            name: d.name, status: d.status, uptime: d.uptime ? duration(d.uptime, t) : dash, updated: clock(d.updated),
-            [source ? 'target' : 'collector']: peers.text,
-            ...(source ? { points: num(d.points), frequency: hz(d.frequency), quality: pct(d.quality) }
-                : { rate: rate(d.rate) })
-        };
-        keys.forEach((key, j) => {
-            const cell = row.cells[j] ?? row.insertCell();
-            const content = values[key] || dash;
-            const title = key === 'updated' ? clock(d.updated, true)
-                : key === 'target' || key === 'collector' ? peers.title : content;
-            if (key === 'status') cell.style.color = stateColors[d.state];
-            if (key === 'quality') cell.style.color = d.quality == null ? '' : d.quality === 100 ? colors[0] : d.quality ? colors[2] : colors[3];
-            if (cell.title === title) return;
-            cell.title = title;
-            if (key === 'name' && source) cell.innerHTML = `<button>${escape(content)}</button>`;
-            else if (key === 'status') cell.innerHTML = `<i></i>${escape(content)}`;
-            else cell.textContent = content;
+
+    // 在 ShadowRoot 中取实际焦点。即使鼠标把该行滚出视口，也不能移除正在接收键盘输入的按钮。
+    function focusedIndex() {
+        if (!source || !scroller) return -1;
+        const row = table.getRootNode().activeElement?.closest('tr[data-device]');
+        return row && body.contains(row) ? Number(row.dataset.device) : -1;
+    }
+
+    function paint(rebuild = false, restore = -1) {
+        if (disposed) return;
+        const focus = restore >= 0 ? restore : focusedIndex();
+        const start = virtual ? Math.max(0, Math.floor(scroller.scrollTop / height) - 3) : 0;
+        const stop = virtual ? Math.min(items.length, Math.ceil((scroller.scrollTop + scroller.clientHeight) / height) + 3) : items.length;
+        const pin = virtual && focus >= 0 && (focus < start || focus >= stop) ? focus : -1;
+        if (rebuild || start !== first || stop !== end || pinned !== pin) {
+            first = start;
+            end = stop;
+            pinned = pin;
+            const next = new Map();
+            if (!virtual) {
+                const fragment = document.createDocumentFragment();
+                for (let i = 0; i < items.length; i++) {
+                    const entry = createRow(items[i], i);
+                    next.set(i, entry);
+                    fragment.append(entry.row);
+                }
+                body.replaceChildren(fragment);
+            } else {
+                // 首末按钮保证从表外 Tab / Shift+Tab 进入仍按原有文档顺序。中间发生空档时补上对应高度。
+                const indexes = new Set();
+                for (let i = start; i < stop; i++) indexes.add(i);
+                if (source) {
+                    indexes.add(0);
+                    indexes.add(items.length - 1);
+                    if (pin >= 0 && pin < items.length) indexes.add(pin);
+                }
+                const rows = new Set();
+                let cursor = 0;
+                for (const i of [...indexes].sort((a, b) => a - b)) {
+                    if (cursor < i) rows.add(spacer(i - cursor));
+                    let entry = rebuild ? null : entries.get(i);
+                    if (!entry) {
+                        entry = createRow(items[i], i);
+                        entry.row.setAttribute('aria-rowindex', i + 2);
+                    }
+                    next.set(i, entry);
+                    rows.add(entry.row);
+                    cursor = i + 1;
+                }
+                if (cursor < items.length) rows.add(spacer(items.length - cursor));
+                // 留下相交区的原节点。直接替换 tbody 会让屏外焦点、悬浮提示和按下中的鼠标失效。
+                for (const row of Array.from(body.children)) if (!rows.has(row)) row.remove();
+                let sibling = body.firstChild;
+                for (const row of rows) {
+                    if (row === sibling) sibling = sibling.nextSibling;
+                    else body.insertBefore(row, sibling);
+                }
+            }
+            entries = next;
+        }
+        for (const [i, entry] of entries) updateRow(entry, items[i], active(items[i], selected));
+        if (restore >= 0) entries.get(restore)?.cells.name.firstElementChild?.focus({ preventScroll: true });
+    }
+
+    // 选中设备时仍居中定位首条关联分支。键盘换行只滚动刚好能露出目标行的距离，不移动外层页面。
+    function reveal(index, center) {
+        if (index < 0 || !scroller) return;
+        const header = table.tHead.offsetHeight;
+        const visible = scroller.clientHeight - header;
+        const row = virtual ? null : entries.get(index).row;
+        const top = row ? row.offsetTop - header : index * height;
+        if (center) scroller.scrollTop = Math.max(0, top - (visible - (row?.offsetHeight ?? height)) / 2);
+        else if (top < scroller.scrollTop) scroller.scrollTop = top;
+        else if (top + height > scroller.scrollTop + visible) scroller.scrollTop = top + height - visible;
+        if (virtual) paint();
+    }
+
+    function onKey(event) {
+        if (!virtual || event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented) return;
+        const current = focusedIndex();
+        const index = current + (event.shiftKey ? -1 : 1);
+        if (current < 0 || index < 0 || index >= items.length) return;
+        event.preventDefault();
+        reveal(index, false);
+        entries.get(index).cells.name.firstElementChild.focus({ preventScroll: true });
+    }
+
+    function schedule() {
+        if (disposed || !virtual || pending) return;
+        pending = requestAnimationFrame(() => {
+            pending = 0;
+            paint();
         });
-    });
-    if (fragment) body.append(fragment);
+    }
+
+    const resize = supported ? new ResizeObserver(schedule) : null;
+    if (supported) {
+        resize.observe(scroller);
+        scroller.addEventListener('scroll', schedule, { passive: true });
+        if (source) body.addEventListener('keydown', onKey);
+    }
+
+    function update(list, device, rebuild) {
+        rebuild ||= items.length !== list.length;
+        let restore = -1;
+        if (rebuild) {
+            const focused = items[focusedIndex()];
+            if (focused) restore = list.findIndex(item => item.id === focused.id);
+            virtual = supported && list.length > 64;
+            if (table) table.setAttribute('aria-rowcount', list.length + 1);
+            setText(panel.querySelector('small'), num(list.length));
+            panel.querySelector('.empty').hidden = list.length !== 0;
+        }
+        items = list;
+        selected = device;
+        paint(rebuild, restore);
+    }
+    update.reveal = () => reveal(items.findIndex(item => active(item, selected)), true);
+    update.dispose = () => {
+        disposed = true;
+        resize?.disconnect();
+        if (pending) cancelAnimationFrame(pending);
+        if (supported) {
+            scroller.removeEventListener('scroll', schedule);
+            if (source) body.removeEventListener('keydown', onKey);
+        }
+        entries.clear();
+        items = [];
+        selected = null;
+    };
+    return update;
 }
 
-// 帧接收器只保存静态字段。sample 会写入趋势、告警及速率，增量必须创建新行，不能改写上一帧基线。
+// 拓扑变更或滚入视口时按列定义定位单元格。差量帧只更新变动的字段，离开视口后释放行上的缓存。
+function createDeviceTable(panel, columns, t) {
+    const source = columns === collectorColumns;
+    const keys = Object.keys(columns);
+    const relation = source ? 'target' : 'collector';
+    const highlight = source ? 'selected' : 'related';
+    function createRow(item, index) {
+        const row = document.createElement('tr');
+        const cells = {};
+        for (const key of keys) cells[key] = row.insertCell();
+        if (source) row.dataset.device = index;
+        const name = item.name || dash;
+        cells.name.title = name;
+        if (source) {
+            const button = document.createElement('button');
+            button.textContent = name;
+            cells.name.append(button);
+        } else cells.name.textContent = name;
+        const status = document.createTextNode('');
+        cells.status.append(document.createElement('i'), status);
+        const edges = source ? item.targets : item.edges;
+        const peers = connections(edges, source);
+        cells[relation].textContent = peers.text;
+        cells[relation].title = peers.title;
+        return { row, cells, status, rates: edges.map(e => e.rate), highlighted: false, ready: false };
+    }
+
+    function write(cell, text, title = text) {
+        if (cell.title !== title) cell.title = title;
+        setText(cell, text);
+    }
+
+    function updateRow(entry, d, active) {
+        const { cells, rates } = entry;
+        if (entry.highlighted !== active) {
+            entry.row.classList.toggle(highlight, active);
+            entry.highlighted = active;
+        }
+        if (!entry.ready || entry.state !== d.state || entry.label !== d.status) {
+            entry.state = d.state;
+            entry.label = d.status;
+            cells.status.style.color = stateColors[d.state];
+            cells.status.title = entry.status.data = d.status || dash;
+        }
+        if (!entry.ready || entry.uptime !== d.uptime) {
+            entry.uptime = d.uptime;
+            write(cells.uptime, d.uptime ? duration(d.uptime, t) : dash);
+        }
+        // 时间戳精确到毫秒，但表格只显示到秒。日期与时分秒共用一次格式化结果。
+        const second = d.updated ? Math.floor(d.updated / 1000) : null;
+        if (entry.second !== second) {
+            entry.second = second;
+            const title = clock(d.updated, true);
+            write(cells.updated, title.slice(-8), title);
+        }
+        if (source) {
+            if (!entry.ready || entry.points !== d.points) {
+                entry.points = d.points;
+                write(cells.points, num(d.points));
+            }
+            if (!entry.ready || entry.frequency !== d.frequency) {
+                entry.frequency = d.frequency;
+                write(cells.frequency, hz(d.frequency));
+            }
+            if (!entry.ready || entry.quality !== d.quality) {
+                entry.quality = d.quality;
+                cells.quality.style.color = d.quality == null ? '' : d.quality === 100 ? colors[0] : d.quality ? colors[2] : colors[3];
+                write(cells.quality, pct(d.quality));
+            }
+        } else if (!entry.ready || entry.rate !== d.rate) {
+            entry.rate = d.rate;
+            write(cells.rate, rate(d.rate));
+        }
+        entry.ready = true;
+        // 同名目标可能来自不同采集端，按固定连接顺序比较，不能仅凭合计速率跳过提示更新。
+        const edges = source ? d.targets : d.edges;
+        let changed = false;
+        for (let j = 0; j < edges.length; j++) {
+            if (rates[j] === edges[j].rate) continue;
+            rates[j] = edges[j].rate;
+            changed = true;
+        }
+        if (changed) {
+            const title = connections(edges, source).title;
+            if (cells[relation].title !== title) cells[relation].title = title;
+        }
+    }
+    return createTableWindow(panel, source, keys.length, createRow, updateRow);
+}
+
+// 标签页在后台时只累计数据，恢复时基于最新快照绘制一次。期间只要拓扑发生过变化，就不能复用旧行或节点。
+function createGraphPainter(page, render) {
+    let pending = false, rebuild = false;
+    function flush() {
+        if (page.hidden || !pending) return;
+        render(rebuild);
+        pending = rebuild = false;
+    }
+    page.addEventListener('visibilitychange', flush);
+    return {
+        update(changed) {
+            pending = true;
+            rebuild ||= changed;
+            flush();
+        },
+        dispose() {
+            pending = false;
+            page.removeEventListener('visibilitychange', flush);
+        }
+    };
+}
+
+// 与 GraphBaseline 的槽位顺序一致。差量只携带字段掩码和有变化的值，空值明确表示清除观测。
+const deviceMetrics = ['uptime', 'updated', 'sampled', 'valid', 'frequency', 'running', 'pluginFailed',
+    'reconnecting', 'incidents', 'lastIncident', 'best', 'good', 'fair', 'poor'];
+const targetMetrics = ['session', 'updated', 'since', 'delay', 'success', 'sent'];
+
+// 仅写入传输基线。行按设备、分支下标升序排列，重复、越界、字段不完整时废弃整套基线。
+function applyChanges(devices, changes) {
+    let previous = -1;
+    for (const row of changes) {
+        if (!Array.isArray(row) || row.length < 3) return false;
+        const index = row[0];
+        if (!Number.isInteger(index) || index <= previous || index >= devices.length) return false;
+        previous = index;
+        const device = devices[index];
+        let cursor = 1, last = -1;
+        while (cursor < row.length) {
+            const source = cursor === 1;
+            if (!source) {
+                const branch = row[cursor++];
+                if (!Number.isInteger(branch) || branch <= last || branch >= device.targets.length) return false;
+                last = branch;
+            }
+            const item = source ? device : device.targets[last];
+            const keys = source ? deviceMetrics : targetMetrics;
+            const mask = row[cursor++];
+            if (!Number.isInteger(mask) || mask < (source ? 0 : 1) || mask >= (1 << keys.length)) return false;
+            for (let i = 0; i < keys.length; i++) {
+                if (!(mask & (1 << i))) continue;
+                const value = row[cursor++], key = keys[i];
+                if (value === null && (key === 'valid' || key === 'success')) item[key] = null;
+                else if (!Number.isSafeInteger(value)) return false;
+                else if (key === 'frequency') item.frequency = value / 1000;
+                else if (key === 'success' || key === 'running' || key === 'pluginFailed' || key === 'reconnecting') {
+                    if (value !== 0 && value !== 1) return false;
+                    item[key] = value === 1;
+                } else if (source && i >= 10) {
+                    if (!Array.isArray(item.bands) || item.bands.length !== 4) return false;
+                    item.bands[i - 10] = value;
+                }
+                else item[key] = value;
+            }
+        }
+    }
+    return true;
+}
+
+// sample 会写入趋势、告警和速率。每次采样取独立行，未变化的计数也要参与本秒速率、恢复与告警判断。
+function copyGraphRows(devices) {
+    return devices.map(d => ({ ...d, bands: d.bands?.slice(), targets: d.targets.map(edge => ({ ...edge })) }));
+}
+
+// 每个窗口只持有一份纯传输基线，不保存运行时派生字段。旧版全量、逐行 updates 与新版差量协议互不混用。
 function createGraphFrames() {
-    let topology, version;
+    let topology, version, sequence;
     return frame => {
         if (Array.isArray(frame?.devices)) {
+            if (frame.devices.some(d => !Array.isArray(d?.targets) || d.targets.some(e => !e) ||
+                (d.bands != null && (!Array.isArray(d.bands) || d.bands.length !== 4)))) return null;
+            if (frame.sequence != null) {
+                if (!Number.isSafeInteger(frame.sequence) || frame.sequence <= 0 || !Number.isSafeInteger(frame.version) ||
+                    (sequence != null && frame.sequence <= sequence)) return null;
+                sequence = frame.sequence;
+                version = frame.version;
+                topology = copyGraphRows(frame.devices);
+                return frame;
+            }
             // 兼容旧版宿主的无版本完整 Dashboard，但不能把它当作增量帧的结构基线。
+            sequence = null;
             version = frame.version;
             topology = frame.devices.map(({id, name, plugin, points, blocked, targets}) => ({
                 id, name, plugin, points, blocked,
                 targets: targets.map(({id, name, plugin}) => ({ id, name, plugin }))
             }));
             return frame;
+        }
+        if (sequence != null) {
+            if (!topology || frame?.sequence !== sequence + 1 || frame.version !== version ||
+                !Array.isArray(frame.changes) || !applyChanges(topology, frame.changes)) {
+                topology = null;
+                return null;
+            }
+            sequence = frame.sequence;
+            return { incremental: true, devices: copyGraphRows(topology) };
         }
         const updates = frame?.updates;
         if (!topology || version == null || version !== frame?.version ||
@@ -2038,7 +2725,10 @@ function createView(surface, t, toggle, close, retained) {
         if (record) timeline.locate(record);
     };
     const trends = createTrends(root, t);
-    let { snapshot, selected, lastTime } = retained ?? {};
+    const collectors = createDeviceTable(get('collectorTable'), collectorColumns, t);
+    const forwarders = createDeviceTable(get('targetTable'), forwarderColumns, t);
+    let { snapshot, selected } = retained ?? {};
+    const rateClock = retained?.rateClock ?? createRateClock();
     let layoutKey, viewport;
     const observer = new ResizeObserver(() => {
         const w = surface.clientWidth,
@@ -2088,18 +2778,14 @@ function createView(surface, t, toggle, close, retained) {
             if (viewport) viewport.update(sources, ends);
             else refreshMap(box, sources, ends, t);
         }
-        refreshTable(get('collectorTable'), devices, collectorColumns, device, t, resetTable);
-        refreshTable(get('targetTable'), targets, forwarderColumns, device, t, resetTable);
+        collectors(devices, device, resetTable);
+        forwarders(targets, device, resetTable);
     }
 
     // 只滚动表格容器，防止手机上进入详情后整个大屏跳到底部。
     function revealRow() {
-        for (const row of [root.querySelector('.selected'), root.querySelector('.related')]) {
-            if (!row) continue;
-            const scroller = row.closest('.scroll');
-            const header = row.closest('table').tHead.offsetHeight;
-            scroller.scrollTop = Math.max(0, row.offsetTop - (scroller.clientHeight + header - row.offsetHeight) / 2);
-        }
+        collectors.reveal();
+        forwarders.reveal();
     }
 
     // 点击或键盘激活设备后将焦点移至返回按钮；返回时恢复原采集卡片焦点。
@@ -2220,12 +2906,17 @@ function createView(surface, t, toggle, close, retained) {
 
     // 首帧消费入口标识。此后设备更名、顺序变化、最大化或定时刷新都不能覆盖用户选择。
     const receive = createGraphFrames();
+    const painter = createGraphPainter(document, renderSnapshot);
     function update(frame) {
         const data = receive(frame);
-        if (!data) return false;
+        if (!data) {
+            rateClock(null);
+            return false;
+        }
         const { devices, initialId, incremental } = data;
-        const time = performance.now(),
-            now = Date.now();
+        // 在原始帧读取计时元数据，避免在重建每台设备和分支时复制。墙钟只用于图表、告警和日期展示。
+        const elapsed = rateClock(frame);
+        const now = Date.now();
         if (!snapshot) selected = initialId;
         if (!devices.some((d) => d.id === selected)) selected = null;
         // 系统时间回拨时重新建立计数基线，避免新时间轴复用旧帧和错误的速率增量。
@@ -2238,18 +2929,23 @@ function createView(surface, t, toggle, close, retained) {
             history.alerts.length = 0;
         }
         const previous = new Map(resetClock ? [] : snapshot?.devices.map((d) => [d.id, d]));
-        snapshot = sample(devices, previous, (time - lastTime) / 1000, now, t);
-        lastTime = time;
+        snapshot = sample(devices, previous, elapsed, now, t);
         record(history, snapshot);
         history.affected = recordTimeline(traces, snapshot);
-        const { targets, average } = snapshot;
         // 指标帧已经按版本和设备、目标数量校验，沿用原布局，避免每秒重建全设备结构字符串。
         const key = incremental ? layoutKey : JSON.stringify(
             devices.map((d) => [d.id, d.name, d.plugin, d.targets.map((e) => [e.id, e.name, e.plugin])])
         );
-        draw(key !== layoutKey, key !== layoutKey);
-        if (key !== layoutKey && selected) revealRow();
+        painter.update(key !== layoutKey);
         layoutKey = key;
+        return true;
+    }
+
+    // 只在文档可见时更新 DOM。后台仍按实际时间完成速率、历史、告警与时间线的计算，切回时不补排旧帧。
+    function renderSnapshot(changed) {
+        const { devices, targets, average, now } = snapshot;
+        draw(changed, changed);
+        if (changed && selected) revealRow();
         root.querySelector('header time').textContent = clock(now, true);
         const total = devices.reduce((sum, d) => sum + d.points, 0);
         const rates = devices.filter((d) => d.running && d.frequency).map((d) => d.frequency);
@@ -2265,19 +2961,21 @@ function createView(surface, t, toggle, close, retained) {
         percentage('onlineRate', all.length ? (100 * online) / all.length : null);
         snapshot.online = online;
         if (!get('summary').hidden) updateSummary();
-        return true;
     }
     // Blazor 移除组件时也可能没有 close 事件，宿主可主动解除尺寸监听。
     return {
         update, updateWindow,
         // 只传递数据基线，不保留 DOM、回调和旧视图实例。
-        capture: () => ({ snapshot, selected, lastTime, history, traces, preferences: timeline.preferences() }),
+        capture: () => ({ snapshot, selected, rateClock, history, traces, preferences: timeline.preferences() }),
         dispose() {
             root.removeEventListener('click', onDeviceClick);
+            painter.dispose();
             viewport?.dispose();
             trends.dispose();
             timeline.dispose();
             ranking.dispose();
+            collectors.dispose();
+            forwarders.dispose();
             observer.disconnect();
             themeObserver.disconnect();
         }
@@ -2344,7 +3042,12 @@ export function openWindow(surface) {
             );
         } else if (view) {
             if (typeof data.maximized === 'boolean') view.updateWindow(data.maximized);
-            if (data.data && !view.update(data.data)) host.postMessage('resync');
+            // 超时探测只确认文档仍可处理消息，不读取设备。确认必须带原序号，主机忽略迟到回复。
+            if (data.probe != null) host.postMessage('ack:' + data.probe);
+            if (data.data) {
+                if (!view.update(data.data)) host.postMessage('resync');
+                else if (data.data.sequence != null) host.postMessage('ack:' + data.data.sequence);
+            }
         }
     });
     document.addEventListener('keydown', (event) => {

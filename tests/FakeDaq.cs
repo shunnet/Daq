@@ -55,6 +55,9 @@ public sealed class FakeDaq : DaqAbstract<FakeDaq, FakeDaqBasics>
     /// <summary>剩余的模拟订阅失败次数，供恢复回归使用。</summary>
     public int SubscribeFailures { get; set; }
 
+    /// <summary>订阅成功但尚未返回时模拟同步首报，等待全部回调结束后才把订阅结果交还给宿主。</summary>
+    public Func<CancellationToken, Task>? DuringSubscribeAsync { get; set; }
+
     /// <summary>可控的设备写入完成信号，用于模拟忽略取消的底层协议。</summary>
     public TaskCompletionSource<bool>? WriteCompletion { get; set; }
 
@@ -94,12 +97,13 @@ public sealed class FakeDaq : DaqAbstract<FakeDaq, FakeDaqBasics>
         => Task.FromResult(OperateResult.CreateSuccessResult("测试设备", this));
 
     /// <inheritdoc/>
-    public override Task<OperateResult> SubscribeAsync(Address address, CancellationToken token = default)
+    public override async Task<OperateResult> SubscribeAsync(Address address, CancellationToken token = default)
     {
         Subscriptions++;
-        if (SubscribeFailures-- > 0) return Task.FromResult(OperateResult.CreateFailureResult("模拟订阅失败"));
+        if (SubscribeFailures-- > 0) return OperateResult.CreateFailureResult("模拟订阅失败");
         subscription = address;
-        return Task.FromResult(OperateResult.CreateSuccessResult("已订阅"));
+        if (DuringSubscribeAsync is { } publish) await publish(token);
+        return OperateResult.CreateSuccessResult("已订阅");
     }
 
     /// <inheritdoc/>

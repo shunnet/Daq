@@ -1,7 +1,7 @@
-﻿using Snet.Core.handler;
-using Snet.Iot.Daq.Core.data;
+﻿using Snet.Iot.Daq.Core.data;
 using Snet.Iot.Daq.Core.graph;
 using Snet.Iot.Daq.Core.handler;
+using Snet.Iot.Daq.Core.monitoring;
 using Snet.Model.data;
 using Snet.Model.@event;
 using Snet.Opc.ua.service;
@@ -18,7 +18,6 @@ namespace Snet.Iot.Daq.Web.Services;
 public class DeviceRuntime : IAsyncDisposable
 {
     #region 常量与类型映射
-    private const int ChannelCapacity = 1024;
     /// <summary>只保留最近五秒内的键，动态日志包含时间戳时也有固定容量上限。</summary>
     private const int FailLogThrottleMilliseconds = 5000;
     private const int MaxThrottleEntries = 2048;
@@ -86,12 +85,14 @@ public class DeviceRuntime : IAsyncDisposable
     private Task _uaTask = Task.CompletedTask;
     /// <summary>运行时生命周期内的取消源，释放时取消尚未完成的后台注册（不持有计时器，无需额外释放）。</summary>
     private readonly CancellationTokenSource _uaLifetime = new();
-    private ConcurrentDictionary<string, IAddressModel> _addressIndex = new();
+    /// <summary>批次之间更新的只读索引，点位和目标始终取自同一版配置。</summary>
+    private ForwardingIndex _addressIndex;
 
-    /// <summary>只由当前消费任务访问，停止后随处理器一并清理。</summary>
-    private readonly BytesModelCache _bytesModels = new();
-    private readonly ConcurrentDictionary<string, int> _failedBytesModels = new();
-    private BytesHandler? _bytesHandler;
+    /// <summary>跟随订阅切换，停采后保留最后一次真实采集的诊断信息。</summary>
+    private AcquisitionQueue _queue;
+
+    /// <summary>读取当前订阅的计数和阶段耗时。只在请求快照时计算分位数。</summary>
+    public AcquisitionMetrics Metrics => _queue.Metrics;
 
     #endregion
 
@@ -149,9 +150,9 @@ public class DeviceRuntime : IAsyncDisposable
             _deviceNode = deviceNode;
             _addressDatas = DeviceSettings.Snapshot(ProjectHandlerCore.ToAddressMqDictionary(deviceNode.Details ?? new()));
             _settings = new DeviceSettingsSync(_collectGate, projectTreeLock, deviceNode, _addressDatas);
+            _queue = new(_settings);
             _graph = new CommunicationGraph(deviceNode.Name, _daqConfig, _addressDatas, false);
-            foreach (var address in _addressDatas.Keys)
-                _addressIndex[address.Address] = address;
+            _addressIndex = new ForwardingIndex(_graph, _addressDatas, mergeDuplicateTargets: false);
             _forwardingPath = deviceNode.GetHierarchyNames();
             _hierarchyPath = string.Join(" > ", _forwardingPath);
             _mqSnPrefix = MqHandler.CreateDeviceSnPrefix(_forwardingPath);
@@ -173,8 +174,7 @@ public class DeviceRuntime : IAsyncDisposable
     internal bool UsesPlugin(Snet.Model.@enum.PluginType type, IReadOnlySet<string> names)
     {
         if (type == Snet.Model.@enum.PluginType.Daq) return names.Contains(DeviceType);
-        var addresses = Volatile.Read(ref _addressDatas);
-        return addresses.Values.Any(plugins => plugins.Any(plugin => names.Contains(plugin.Name)));
+        return Volatile.Read(ref _addressIndex).UsesPlugin(names);
     }
 
     /// <summary>提交已与项目树隔离的配置，转发更新仅刷新目标和地址索引，保留采集状态及样本时间。</summary>
@@ -187,16 +187,16 @@ public class DeviceRuntime : IAsyncDisposable
         ConcurrentDictionary<IAddressModel, List<PluginConfigModel>> addresses, bool blocked)
     {
         List<MqHandler>? retired = null;
-        var index = new ConcurrentDictionary<string, IAddressModel>(StringComparer.Ordinal);
-        foreach (var address in addresses.Keys)
-            index[address.Address] = address;
+        ForwardingIndex index;
         if (change == DeviceChangeKind.Acquisition)
         {
             _daqConfig = DeviceSettings.Snapshot(node.DaqDetails);
             SetCollectionStatus("未采集");
             UpdateTime = "-";
             _lastUpdateSecond = -1;
-            _graph = new CommunicationGraph(node.Name, _daqConfig, addresses, blocked);
+            var graph = new CommunicationGraph(node.Name, _daqConfig, addresses, blocked);
+            index = new ForwardingIndex(graph, addresses, mergeDuplicateTargets: false);
+            _graph = graph;
             _forwardingPath = node.GetHierarchyNames();
             _hierarchyPath = string.Join(" > ", _forwardingPath);
             _mqSnPrefix = MqHandler.CreateDeviceSnPrefix(_forwardingPath);
@@ -204,6 +204,7 @@ public class DeviceRuntime : IAsyncDisposable
         }
         else
         {
+            index = new ForwardingIndex(_graph, addresses, mergeDuplicateTargets: false);
             _graph.UpdateTargets(addresses);
             retired = MqHandler.DetachRetired(_mqHandlers, addresses);
         }
@@ -294,15 +295,15 @@ public class DeviceRuntime : IAsyncDisposable
                 WriteLog(string.Format(T("[{0}] 启动采集失败: {1}"), DeviceName, T("设备下没有可采集的地址")), false);
                 return;
             }
-            _failedBytesModels.Clear();
 
             if (_daqHandler is null)
             {
                 // 对齐 WPF CollectAsync：InstanceAsync 单例（CoreUnify 静态容器，同配置复用）
-                _daqHandler = await DqaHandler.InstanceAsync(_daqConfig);
-                _dataChannel = Channel.CreateBounded<EventDataResult>(ChannelCapacity);
-                var session = new CancellationTokenSource();
+                var session = _settings.BeginSubscription();
                 lock (_sessionGate) _cts = session;
+                _daqHandler = await DqaHandler.InstanceAsync(_daqConfig, session.Token);
+                _dataChannel = AcquisitionQueue.CreateChannel();
+                _queue = new(_settings);
                 _dataListener = (sender, value) => OnDataEvent(session, sender, value);
                 _infoListener = (sender, value) => OnInfoEvent(session, sender, value);
                 _daqHandler.OnDataEventAsync += _dataListener;
@@ -312,7 +313,9 @@ public class DeviceRuntime : IAsyncDisposable
                 var token = session.Token;
                 _consumeTask = Task.Run(() => ConsumeAsync(token));
             }
-            var result = await _daqHandler.SubscribeAsync(_daqConfig.Guid, _addressDatas.Keys.ToList(), _daqConfig.AutoPack);
+            var subscription = _cts!.Token;
+            var result = await _daqHandler.SubscribeAsync(_daqConfig.Guid, _addressDatas.Keys.ToList(), _daqConfig.AutoPack, subscription);
+            subscription.ThrowIfCancellationRequested();
             if (!result.Status)
             {
                 // 先让旧回调退出，随后写入最终状态；避免清理期间的普通信息覆盖启动失败。
@@ -349,6 +352,10 @@ public class DeviceRuntime : IAsyncDisposable
                 }
             }
         }
+        catch (OperationCanceledException) when (_cts?.IsCancellationRequested == true)
+        {
+            await StopInternalAsync();
+        }
         catch (Exception ex)
         {
             await ReleaseHandlerInternalAsync();
@@ -358,7 +365,7 @@ public class DeviceRuntime : IAsyncDisposable
             _pushState(this);
             WriteLog(string.Format(T("[{0}] 启动采集异常: {1}"), DeviceName, ex.Message), false);
         }
-
+        finally { _settings.EndSubscription(); }
     }
 
     #endregion
@@ -383,12 +390,6 @@ public class DeviceRuntime : IAsyncDisposable
             }
             _daqHandler = null;
         }
-        if (_dataChannel is not null)
-        {
-            _dataChannel.Writer.TryComplete();
-            // 对齐 WPF StopAsync：消费循环退出后清空队列滞留元素
-            while (_dataChannel.Reader.TryRead(out _)) { }
-        }
         _dataChannel = null;
         foreach (var mq in _mqHandlers.Values)
         {
@@ -402,14 +403,6 @@ public class DeviceRuntime : IAsyncDisposable
             _recentLogs.Clear();
             _logExpiry.Clear();
         }
-        if (_bytesHandler is not null)
-        {
-            try { await _bytesHandler.DisposeAsync(); }
-            catch (Exception ex) { WriteLog($"[{DeviceName}] 字节处理器释放异常: {ex.Message}", false); }
-            _bytesHandler = null;
-        }
-        _bytesModels.Clear();
-        _failedBytesModels.Clear();
     }
 
     /// <summary>先撤销本代回调的写权限，再取消消费。旧回调即使在重启后才执行，也无法污染新一代的图谱和状态。</summary>
@@ -421,16 +414,24 @@ public class DeviceRuntime : IAsyncDisposable
             stopped = _cts;
             _cts = null;
         }
-        stopped?.Cancel();
+        DeviceSettingsSync.CancelSubscription(stopped);
         _dataChannel?.Writer.TryComplete();
         if (_daqHandler is not null && _infoListener is not null)
             _daqHandler.OnInfoEventAsync -= _infoListener;
         _infoListener = null;
         // 旧消费任务完全退出后才允许释放 handler 或创建下一代通道。
-        await (_consumeTask ?? Task.CompletedTask);
-        _consumeTask = null;
-        _dataListener = null;
-        stopped?.Dispose();
+        try { await (_consumeTask ?? Task.CompletedTask); }
+        catch (Exception ex)
+        {
+            WriteLog(string.Format(T("[{0}] 数据通道异常: {1}"), DeviceName, ex.Message), false);
+        }
+        finally
+        {
+            AcquisitionQueue.CancelPending(_dataChannel?.Reader);
+            _consumeTask = null;
+            _dataListener = null;
+            stopped?.Dispose();
+        }
     }
 
     /// <summary>带锁释放采集 handler（供配置变更时未运行设备清理旧实例，对齐 WPF 改配置后重新采集语义）</summary>
@@ -452,7 +453,7 @@ public class DeviceRuntime : IAsyncDisposable
     /// 注意：只保留门内双检（门外早退会与启动流程竞态，可能漏停进行中的启动）</summary>
     public async Task StopAsync()
     {
-        await _collectGate.WaitAsync();
+        await _settings.EnterStopAsync();
         try { if (!_disposed) await StopInternalAsync(); }
         finally { _collectGate.Release(); }
     }
@@ -508,7 +509,7 @@ public class DeviceRuntime : IAsyncDisposable
     /// <summary>重试：重置计时后停止并重新启动，终态不再处理页面的过期命令。</summary>
     public async Task RetryAsync()
     {
-        await _collectGate.WaitAsync();
+        await _settings.EnterStopAsync();
         try
         {
             if (_disposed) return;
@@ -628,18 +629,20 @@ public class DeviceRuntime : IAsyncDisposable
     /// <summary>数据事件入队（一次订阅，避免重复叠加；带取消令牌防停止时挂起）</summary>
     private async Task OnDataEvent(CancellationTokenSource cts, object? sender, EventDataResult e)
     {
+        AcquisitionQueue queue;
         ChannelWriter<EventDataResult> writer;
         CancellationToken token;
         lock (_sessionGate)
         {
             if (cts != _cts || _disposed || _dataChannel is null || sender is string id && id != _daqConfig.Guid) return;
+            queue = _queue;
             writer = _dataChannel.Writer;
             token = cts.Token;
             if (e.Status) _graph.RecordBatch();
         }
         try
         {
-            await writer.WriteAsync(e, token);
+            await queue.WriteAsync(writer, e, token);
         }
         catch (Exception ex) when (cts.IsCancellationRequested &&
             ex is OperationCanceledException or ObjectDisposedException or ChannelClosedException)
@@ -673,10 +676,15 @@ public class DeviceRuntime : IAsyncDisposable
         // 不会误退订新 handler 的事件订阅
         var handler = _daqHandler!;
         var channel = _dataChannel!;
+        var queue = _queue;
+        await using var pipeline = new ForwardingPipeline(_graph, _mqHandlers, DeviceName, DeviceHierarchy,
+            _mqSnPrefix, _daqConfig.AutoPack?.IsStringReverseByteWord ?? false, _forwardingBlocked,
+            T, ReportPointAsync, _reportForward, token);
         try
         {
             await foreach (var e in channel.Reader.ReadAllAsync(token))
             {
+                using var batch = await queue.StartAsync(e, token);
                 // ReadAllAsync 可能在取消后继续返回已经入队的事件，禁止旧批次继续推进状态。
                 if (token.IsCancellationRequested) return;
                 try
@@ -700,30 +708,8 @@ public class DeviceRuntime : IAsyncDisposable
                     // 数据批次前做一次廉价检查：UA 服务换了新实例、或上次注册失败已过退避期时，在后台重新注入
                     TriggerUaForwarding();
 
-                    // 支持字典与列表两种数据形态（列表为多批次解包结果），对齐 WPF DataSyncChannelDataEventAsync
-                    // 驱动一次回调可能返回多张表，全部处理完才允许切换转发配置。
-                    await _settings.BeginBatchAsync(token);
-                    try
-                    {
-                        switch (e.ResultData)
-                        {
-                            case ConcurrentDictionary<string, AddressValue> dict:
-                                await ProcessKeysAsync(dict, token);
-                                break;
-                            case List<ConcurrentDictionary<string, AddressValue>> list:
-                                foreach (var d in list)
-                                {
-                                    if (token.IsCancellationRequested) return;
-                                    await ProcessKeysAsync(d, token);
-                                }
-                                break;
-                            default:
-                                // 插件声明成功却未返回支持的数据形态，不能沿用上一批的正常质量。
-                                _graph.RecordFailure();
-                                break;
-                        }
-                    }
-                    finally { _settings.EndBatch(); }
+                    if (!await pipeline.DispatchAsync(batch, Volatile.Read(ref _addressIndex)))
+                        _graph.RecordFailure();
                     if (token.IsCancellationRequested) return;
                     // 状态变化立即推送；正常批次合并状态通知与定时刷新，避免同一批重复推送。
                     var now = DateTime.UtcNow;
@@ -733,6 +719,7 @@ public class DeviceRuntime : IAsyncDisposable
                 }
                 catch (Exception ex) when (!token.IsCancellationRequested)
                 {
+                    batch.Fail();
                     // 单次驱动数据或注册回调异常不能结束消费循环，否则后续好点无法恢复且有界队列会写满。
                     _graph.RecordFailure();
                     RefreshCollectionStatus();
@@ -758,117 +745,12 @@ public class DeviceRuntime : IAsyncDisposable
     #endregion
 
     #region 数据处理与转发
-    /// <summary>处理一组地址值（原样移植 WPF ConsoleDeviceModel.ProcessKeysAsync）：
-    /// 质量校验 → 字节解包（GetBytesModels）→ MQ 转发，单地址异常不影响整组消费。</summary>
-    private async Task ProcessKeysAsync(ConcurrentDictionary<string, AddressValue> keys, CancellationToken token)
+    /// <summary>保留原有的点位日志节流，独立于转发目标的发送结果。</summary>
+    private Task ReportPointAsync(string message, string key)
     {
-        if (keys.Count == 0)
-            return;
-
-        foreach (var kv in keys)
-        {
-            if (token.IsCancellationRequested) return;
-            try
-            {
-                //地址的值
-                AddressValue addressValue = kv.Value;
-
-                if (!_graph.RecordSample(kv.Key, addressValue))
-                {
-                    ThrottledLog($"{DeviceHierarchy}, {addressValue.AddressName} - {kv.Value.Message}", "q:" + kv.Key);
-                    continue;
-                }
-
-                if (!Volatile.Read(ref _addressIndex).TryGetValue(kv.Key, out var addressModel) ||
-                    !_addressDatas.TryGetValue(addressModel, out var pluginConfigs))
-                    continue;
-
-                var bm = _bytesModels.Resolve(addressValue);
-                // 参数存在但解析失败：该地址配置了字节解析但无法获得模型，提示后丢弃，避免每周期刷屏
-                if (bm is not { Count: > 0 } && addressValue.AddressExtendParam != null)
-                {
-                    _graph.RecordPoint(kv.Key, false);
-                    if (_failedBytesModels.TryAdd(addressValue.AddressName, 0))
-                        ThrottledLog($"{DeviceHierarchy}, {addressValue.AddressName} - {T("扩展参数不正确")}", "bm:" + addressValue.AddressName);
-                    continue;
-                }
-
-                // 无字节模型，直接转发
-                if (bm == null)
-                {
-                    if (!_forwardingBlocked)
-                        await ForwardAsync(addressModel, addressValue, pluginConfigs, token);
-                    continue;
-                }
-
-                // 字节转换与转发（组包批次 / 手动设置扩展参数的地址均按模型解包，不区分值是否字节数组）
-                await TransformAndForwardAsync(addressValue, bm, addressModel, pluginConfigs, token);
-            }
-            catch (Exception ex)
-            {
-                if (token.IsCancellationRequested)
-                    break;
-                ThrottledLog(string.Format(T("地址 {0} 处理异常: {1}"), kv.Key, ex.Message), kv.Key);
-            }
-        }
+        ThrottledLog(message, key);
+        return Task.CompletedTask;
     }
-
-    /// <summary>字节转换并转发到 MQ（原样移植 WPF ConsoleDeviceModel.TransformAndForwardAsync）</summary>
-    private async Task TransformAndForwardAsync(AddressValue addressValue, List<BytesModel> bm, IAddressModel addressModel,
-        List<PluginConfigModel> pluginConfigs, CancellationToken token)
-    {
-        if (token.IsCancellationRequested) return;
-        OperateResult result;
-        try
-        {
-            var bytes = addressValue.ResultValue?.GetSource<byte[]>();
-            if (bytes is null)
-            {
-                _graph.RecordUnpacked(addressValue, bm, null);
-                ThrottledLog($"{DeviceHierarchy}, {addressValue.AddressName} - {T("扩展参数不正确")}", "t:" + addressValue.AddressName);
-                return;
-            }
-            _bytesHandler ??= await BytesHandler.InstanceAsync(DeviceName);
-            if (token.IsCancellationRequested) return;
-            result = await _bytesHandler.TransformAsync(bytes, addressValue.Time, bm, isStringReverseByteWord: _daqConfig.AutoPack?.IsStringReverseByteWord ?? false);
-        }
-        catch
-        {
-            _graph.RecordUnpacked(addressValue, bm, null);
-            throw;
-        }
-        if (token.IsCancellationRequested) return;
-        var res = _graph.RecordUnpacked(addressValue, bm, result);
-        if (!result.Status || res is null)
-        {
-            ThrottledLog($"{DeviceHierarchy}, {addressValue.AddressName} - {string.Format(T("解包失败：{0}"), result.Message)}", "t:" + addressValue.AddressName);
-            if (res is null) return;
-        }
-
-        if (_forwardingBlocked) return;
-        var packed = addressValue.AddressExtendParam is List<BytesModel>;
-        foreach (var item in res)
-        {
-            if (token.IsCancellationRequested) return;
-            if (item.Value?.Quality != QualityType.Normal) continue;
-            // 自动组包每个子项独立查找来源，缺失时跳过。手动解包始终沿用来源地址的身份和转发绑定，
-            // 防止子项名称与另一个点位相同而写入错误主题。
-            var sourceModel = addressModel;
-            var sourcePlugins = pluginConfigs;
-            if (packed && (!Volatile.Read(ref _addressIndex).TryGetValue(item.Key, out sourceModel)
-                || !_addressDatas.TryGetValue(sourceModel, out sourcePlugins))) continue;
-
-            await MqHandler.ForwardAsync(_mqHandlers, sourcePlugins, sourceModel, item.Value, _mqSnPrefix,
-                _reportForward, token, item.Key);
-        }
-    }
-
-    /// <summary>
-    /// 直采点和解包子项复用同一条转发路径。单次发送由插件负责完成，停采后不再启动下一条发送。
-    /// 设备独占连接，按配置 Guid 缓存，其他设备的启停不影响当前通道。
-    /// </summary>
-    private ValueTask ForwardAsync(IAddressModel address, AddressValue value, List<PluginConfigModel> plugins,
-        CancellationToken token) => MqHandler.ForwardAsync(_mqHandlers, plugins, address, value, _mqSnPrefix, _reportForward, token);
 
     /// <summary>转发结果只影响目标状态，沿用原有的按目标和地址节流的错误日志，停采后不再追加提示。</summary>
     private Task ReportForwardAsync(PluginConfigModel plugin, string address, OperateResult result, CancellationToken token)
@@ -997,7 +879,7 @@ public class DeviceRuntime : IAsyncDisposable
     private async Task DisposeCoreAsync()
     {
         await Task.Yield();
-        await _collectGate.WaitAsync();
+        await _settings.EnterStopAsync();
         try
         {
             _disposed = true;

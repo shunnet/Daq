@@ -10,6 +10,7 @@ using Snet.Utility;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Text;
 
 namespace Snet.Iot.Daq.Core.handler
 {
@@ -108,6 +109,7 @@ namespace Snet.Iot.Daq.Core.handler
                         try { await connection.DisposeAsync().ConfigureAwait(false); }
                         catch (Exception ex) { errors.Add(ex); }
                     }
+                    _states.Clear();
                     _dataHandlers.Clear();
                     _infoHandlers.Clear();
 
@@ -124,45 +126,78 @@ namespace Snet.Iot.Daq.Core.handler
         /// <summary>连接创建与释放共用的异步门，不能在处理器释放后留下迟到的新连接。</summary>
         private readonly SemaphoreSlim _openGate = new(1, 1);
 
+        /// <summary>按目标保存连接状态。事件与连接实例一同移除，禁止跨设备或热更新后复用旧状态。</summary>
+        private readonly ConcurrentDictionary<string, MqConnectionState> _states = new();
+
         /// <summary>
-        /// 打开或获取指定 guid 的 MQ 实例<br/>
-        /// 1. 若缓存中不存在则通过插件工厂创建新实例<br/>
-        /// 2. 在检查状态前注册事件，未连接时执行打开操作<br/>
-        /// 3. 使用 per-guid 字典管理事件委托，确保多设备场景下事件正确注册和注销
+        /// 正常发送复用已通过检查的连接。初次使用、插件异常和发送失败后才进入连接门，
+        /// 门内二次检查使并发调用只发起一次探测。所有消息仍交给 IMq，按实际生产结果记账。
         /// </summary>
-        /// <param name="guid">设备唯一标识符</param>
-        /// <param name="token">设备订阅停止时一并取消可中断的连接操作，独立调用保持原行为。</param>
-        /// <returns>MQ 实例和操作结果的元组</returns>
-        /// <remarks>该私有返回值由调用方就地等待一次。同步状态检查不分配 Task，异步连接由框架回收状态机。</remarks>
+        /// <param name="guid">目标唯一标识。</param>
+        /// <param name="token">设备停采令牌，可取消等待、状态检查与打开操作。</param>
+        /// <returns>连接成功时返回插件及空失败值；未打开时仅使用失败结果。</returns>
         [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-        private async ValueTask<(IMq operate, OperateResult result)> OpenAsync(string guid, CancellationToken token = default)
+        private async ValueTask<(IMq operate, OperateResult? failure)> OpenAsync(string guid, CancellationToken token = default)
         {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
+            token.ThrowIfCancellationRequested();
+            if (_states.TryGetValue(guid, out var state) && state.Ready is { } ready) return (ready, null);
+
             await _openGate.WaitAsync(token);
             try
             {
                 ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
-                if (!icoMq.TryGetValue(guid, out IMq? operate))
+                token.ThrowIfCancellationRequested();
+                state ??= _states.GetOrAdd(guid, static _ => new MqConnectionState());
+                if (state.Ready is { } opened) return (opened, null);
+                if (!state.CanProbe(out var generation))
                 {
-                    IMq? newOperate = await basics.CreateNewObjectAsync<IMq>();
-                    if (newOperate is null)
-                        return (default!, OperateResult.CreateFailureResult("插件尚未加载".GetLanguageValue(Core.LanguageOperate) ?? "插件尚未加载"));
-                    if (Volatile.Read(ref disposed) != 0)
-                    {
-                        await newOperate.DisposeAsync();
-                        throw new ObjectDisposedException(GetType().Name);
-                    }
-                    // 创建和清理共用 _openGate；持有期间只有当前调用可以写入连接缓存。
-                    icoMq[guid] = operate = newOperate;
+                    const string retry = "MQ 连接失败，等待重新连接，本条消息未发送";
+                    return (default!, OperateResult.CreateFailureResult(retry.GetLanguageValue(Core.LanguageOperate) ?? retry));
                 }
 
-                // 首次检查时插件可能已连接。保持同一实例的事件注册，避免重连间隙丢消息或重复绑定。
-                if (!_dataHandlers.ContainsKey(guid) || !_infoHandlers.ContainsKey(guid))
-                    RegisterEvents(guid, operate);
+                try
+                {
+                    if (!icoMq.TryGetValue(guid, out var operate))
+                    {
+                        operate = await basics.CreateNewObjectAsync<IMq>();
+                        if (operate is null)
+                        {
+                            state.ProbeFailed();
+                            return (default!, OperateResult.CreateFailureResult("插件尚未加载".GetLanguageValue(Core.LanguageOperate) ?? "插件尚未加载"));
+                        }
+                        if (Volatile.Read(ref disposed) != 0)
+                        {
+                            await operate.DisposeAsync();
+                            throw new ObjectDisposedException(GetType().Name);
+                        }
+                        icoMq[guid] = operate;
+                    }
 
-                token.ThrowIfCancellationRequested();
-                OperateResult result = await operate.GetStatusAsync(token);
-                if (!result.Status) result = await operate.OnAsync(token);
-                return (operate, result);
+                    // 首次探测前注册事件，后续重连保持同一组委托。第三方插件可能在探测中同步报告断线。
+                    RegisterEvents(guid, operate, state);
+                    token.ThrowIfCancellationRequested();
+                    var result = await operate.GetStatusAsync(token);
+                    token.ThrowIfCancellationRequested();
+                    if (!result.Status)
+                    {
+                        result = await operate.OnAsync(token);
+                        token.ThrowIfCancellationRequested();
+                    }
+                    ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
+                    if (result.Status)
+                    {
+                        state.Connected(operate, generation);
+                        return (operate, null);
+                    }
+                    state.ProbeFailed();
+                    return (default!, result);
+                }
+                catch (Exception) when (!token.IsCancellationRequested)
+                {
+                    state.ProbeFailed();
+                    throw;
+                }
             }
             finally { _openGate.Release(); }
         }
@@ -171,7 +206,8 @@ namespace Snet.Iot.Daq.Core.handler
         /// 仅在持有连接门时调用。若上次部分注册失败，补齐缺少的委托即可。</summary>
         /// <param name="guid">当前目标标识，用于向宿主报告真实来源。</param>
         /// <param name="operate">本目标正在复用的插件连接。</param>
-        private void RegisterEvents(string guid, IMq operate)
+        /// <param name="state">连接探测状态。仅更新本 GUID，通知在锁外原样送达宿主。</param>
+        private void RegisterEvents(string guid, IMq operate, MqConnectionState state)
         {
             if (!_dataHandlers.ContainsKey(guid))
             {
@@ -181,7 +217,12 @@ namespace Snet.Iot.Daq.Core.handler
             }
             if (!_infoHandlers.ContainsKey(guid))
             {
-                EventHandlerAsync<EventInfoResult> info = (_, e) => OnInfoEventHandlerAsync(guid, e);
+                EventHandlerAsync<EventInfoResult> info = (_, e) =>
+                {
+                    if (e.Status) state.AllowProbe();
+                    else state.Invalidate();
+                    return OnInfoEventHandlerAsync(guid, e);
+                };
                 operate.OnInfoEventAsync += info;
                 _infoHandlers[guid] = info;
             }
@@ -217,7 +258,7 @@ namespace Snet.Iot.Daq.Core.handler
         /// <param name="deviceSnPrefix">设备的完整路径前缀；为空时保留采样原有 SN。</param>
         /// <returns>操作结果，包含生产成功/失败状态</returns>
         public Task<OperateResult> ProduceAsync(string guid, IAddressModel address, AddressValue value, string? deviceSnPrefix = null)
-            => ProduceCoreAsync(guid, address, value, deviceSnPrefix, null, default).AsTask();
+            => ProduceCoreAsync(guid, default, address, value, deviceSnPrefix).AsTask();
 
         /// <summary>
         /// 在单个驱动批次内按绑定顺序逐目标发送，同一点位只序列化一次。各插件的连接、计数及失败回调独立，
@@ -231,6 +272,8 @@ namespace Snet.Iot.Daq.Core.handler
         /// <param name="report">宿主在每次发送完成后沿用原有的状态通知或失败日志。</param>
         /// <param name="token">本批次所属订阅的停止令牌。</param>
         /// <param name="unpackedAddress">解包时用于错误定位的子点名称。子点沿用采样编码，无须为每条消息另建绑定模型。</param>
+        /// <returns>由设备消费者就地等待一次，异步插件挂起时由框架池化状态机；需重复等待时先调用一次 AsTask。</returns>
+        [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
         public static async ValueTask ForwardAsync(ConcurrentDictionary<string, MqHandler> handlers,
             List<PluginConfigModel> plugins, IAddressModel address, AddressValue value, string deviceSnPrefix,
             Func<PluginConfigModel, string, OperateResult, CancellationToken, Task> report, CancellationToken token,
@@ -245,7 +288,7 @@ namespace Snet.Iot.Daq.Core.handler
                 if (token.IsCancellationRequested) return;
                 if (!handlers.TryGetValue(plugin.Guid, out var handler))
                     handlers[plugin.Guid] = handler = CreateScoped(plugin);
-                var result = await handler.ProduceCoreAsync(plugin.Guid, address, value, deviceSnPrefix, payload, token, encoding);
+                var result = await handler.ProducePayloadAsync(plugin.Guid, address.Topic, payload, encoding, token);
                 await report(plugin, name, result, token);
             }
         }
@@ -272,22 +315,34 @@ namespace Snet.Iot.Daq.Core.handler
             return retired;
         }
 
-        /// <summary>兼容原有单目标接口。共用报文已在循环前生成，单目标调用仍在成功建立连接后序列化。</summary>
-        /// <remarks>直接转交每个插件返回的原始结果，不缓存、替换或复写结果对象。公开方法仍返回可重复等待的 Task。</remarks>
+        /// <summary>发送设备批次内已生成的报文。调用方按目标顺序等待并报告每次结果，不缓存插件的返回对象。</summary>
+        /// <param name="guid">本次消息绑定的目标。</param>
+        /// <param name="topic">逻辑地址配置的主题。</param>
+        /// <param name="payload">同一条采样在多个目标间共享的不可变字符串。</param>
+        /// <param name="encoding">直采使用配置编码，解包使用子点编码。</param>
+        /// <param name="token">当前订阅的停止令牌。</param>
+        /// <returns>实际发送结果或未发送的失败原因。调用方必须就地等待一次。</returns>
+        internal ValueTask<OperateResult> ProducePayloadAsync(string guid, string topic, string payload, EncodingType encoding,
+            CancellationToken token) => ProduceCoreAsync(guid, token, topic: topic, payload: payload, encoding: encoding);
+
+        /// <summary>单目标公开调用成功连接后再序列化；批次调用直接复用已经生成的报文。生产失败不自动重发，避免重复投递。</summary>
+        /// <remarks>若消息生产失败，下一条先检查连接，避免将错误主题等业务失败直接视为断线并跳过其他消息。</remarks>
         [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-        private async ValueTask<OperateResult> ProduceCoreAsync(string guid, IAddressModel address, AddressValue value,
-            string? deviceSnPrefix, string? payload, CancellationToken token, EncodingType encoding = default)
+        private async ValueTask<OperateResult> ProduceCoreAsync(string guid, CancellationToken token, IAddressModel? address = null,
+            AddressValue? value = null, string? deviceSnPrefix = null, string? topic = null, string? payload = null, EncodingType encoding = default)
         {
             var started = Stopwatch.GetTimestamp();
             var success = false;
+            var sending = false;
             try
             {
                 var open = await OpenAsync(guid, token);
-                if (!open.result.Status) return open.result;
+                if (open.failure is not null) return open.failure;
                 token.ThrowIfCancellationRequested();
+                sending = true;
                 var result = payload is null
-                    ? await ProduceValueAsync(open.operate, address, value, deviceSnPrefix)
-                    : await open.operate.ProduceAsync(address.Topic, payload, encoding.GetEncoding(), token);
+                    ? await ProduceValueAsync(open.operate, address!, value!, deviceSnPrefix)
+                    : await open.operate.ProduceAsync(topic!, payload, ResolveEncoding(encoding), token);
                 success = result.Status;
                 if (success) Interlocked.Increment(ref _sentCount);
                 return result;
@@ -304,6 +359,7 @@ namespace Snet.Iot.Daq.Core.handler
             }
             finally
             {
+                if (sending && !success && _states.TryGetValue(guid, out var state)) state.Invalidate();
                 RecordSendResult(started, success);
             }
         }
@@ -321,6 +377,19 @@ namespace Snet.Iot.Daq.Core.handler
             Volatile.Write(ref _lastSend, success ? 1 : -1);
         }
 
+        /// <summary>
+        /// 默认 UTF-8 在每个发送目标上重复查询代码页提供程序会产生临时分配。
+        /// 仅复用 SDK 返回的框架只读单例，保持 BOM 和编码回退策略。其他代码页和自定义提供程序仍由 SDK 解析，
+        /// 避免缓存插件提供的可变对象，或将特定插件的生命周期延长到进程退出。
+        /// </summary>
+        /// <param name="type">直采取配置编码，解包取子点采样编码。</param>
+        /// <returns>当前消息向插件传递的字符编码。</returns>
+        private static Encoding ResolveEncoding(EncodingType type)
+            => type == EncodingType.UTF8 && UseDefaultUtf8 ? Encoding.UTF8 : type.GetEncoding();
+
+        /// <summary>只保存对默认编码的核对结果，不持有自定义编码实例。</summary>
+        private static readonly bool UseDefaultUtf8 = ReferenceEquals(EncodingType.UTF8.GetEncoding(), Encoding.UTF8);
+
         /// <summary>测试与正式转发共用地址的主题、序列化规则和字符编码，避免测试结果与实际报文不一致。</summary>
         /// <param name="mq">已经打开的传输插件。</param>
         /// <param name="address">当前逻辑点位的发送配置。</param>
@@ -329,7 +398,7 @@ namespace Snet.Iot.Daq.Core.handler
         /// <returns>传输插件的原始发送结果。</returns>
         internal static Task<OperateResult> ProduceValueAsync(IMq mq, IAddressModel address, AddressValue value,
             string? deviceSnPrefix = null)
-            => mq.ProduceAsync(address.Topic, SerializeValue(address, value, deviceSnPrefix), address.EncodingType.GetEncoding());
+            => mq.ProduceAsync(address.Topic, SerializeValue(address, value, deviceSnPrefix), ResolveEncoding(address.EncodingType));
 
         /// <summary>构造发送快照，只替换消息 SN。原采样对象可能同时被其他订阅者使用，不允许修改。</summary>
         /// <param name="address">消息对应的逻辑点位配置；解包后仍使用原配置的 SN。</param>
@@ -340,7 +409,7 @@ namespace Snet.Iot.Daq.Core.handler
         {
             string sn = string.IsNullOrEmpty(deviceSnPrefix) ? value.SN :
                 address is AddressModelCore point ? point.ForwardingSn(deviceSnPrefix) : deviceSnPrefix + address.Guid;
-            if (address.SimplifyValue) return SerializeSimplified(value, sn);
+            if (address.SimplifyValue) return MqSimplifiedPayload.Serialize(sn, value);
             if (string.IsNullOrEmpty(deviceSnPrefix)) return value.ToJson(true);
 
             // AddressValue 的构造函数会生成临时随机 SN 和时间，实际发送时两者都会被覆盖。
@@ -374,39 +443,6 @@ namespace Snet.Iot.Daq.Core.handler
         [ThreadStatic]
         private static AddressValue? _fullPayload;
 
-        /// <summary>每个线程最多保留一个空的精简消息模型，所有动态内容在返回字符串之前已写入。</summary>
-        [ThreadStatic]
-        private static AddressValueSimplify? _simplifiedPayload;
-
-        /// <summary>使用与 AddressValue.GetSimplify 相同的模型及字段规则，复用模型但不缓存采样结果。
-        /// VAL 是原值的紧凑 JSON 字符串，空值保留 null，时间为原始 Ticks。外层继续由 Snet 的缩进序列化器处理。</summary>
-        /// <param name="value">当前采样，支持原有动态对象、数组、字符串和特殊浮点数。</param>
-        /// <param name="sn">本次设备路径和逻辑地址生成的标识，或原始采样 SN。</param>
-        /// <returns>可由所有目标安全共享的独立消息字符串。</returns>
-        private static string SerializeSimplified(AddressValue value, string sn)
-        {
-            var payload = _simplifiedPayload ?? new AddressValueSimplify();
-            _simplifiedPayload = null;
-            try
-            {
-                payload.SN = sn;
-                payload.Add = value.AddressName;
-                payload.L = value.Length;
-                payload.ENC = value.EncodingType;
-                payload.Q = value.Quality;
-                payload.VAL = value.ResultValue?.ToJson();
-                payload.Msg = value.Message;
-                payload.Ts = value.Time.Ticks;
-                payload.DT = value.AddressDataType;
-                return payload.ToJson(true);
-            }
-            finally
-            {
-                payload.SN = payload.Add = payload.VAL = payload.Msg = null;
-                _simplifiedPayload = payload;
-            }
-        }
-
         /// <summary>
         /// 批量并行生产多条消息<br/>
         /// 限制同时在途的消息数，逐条统计成功量，整批完成后归并失败明细。
@@ -423,7 +459,7 @@ namespace Snet.Iot.Daq.Core.handler
             try
             {
                 var open = await OpenAsync(guid);
-                if (!open.result.Status) return open.result;
+                if (open.failure is not null) return open.failure;
 
                 ConcurrentBag<string> errors = new();
                 // 仅为有限数量的并发工作项创建任务，避免大批量点位同时序列化并占用插件发送队列。
@@ -442,6 +478,7 @@ namespace Snet.Iot.Daq.Core.handler
                 });
 
                 success = errors.IsEmpty;
+                if (!success && _states.TryGetValue(guid, out var state)) state.Invalidate();
                 return success
                     ? OperateResult.CreateSuccessResult("Produce success")
                     : OperateResult.CreateFailureResult(string.Join(Environment.NewLine, errors));
@@ -462,15 +499,21 @@ namespace Snet.Iot.Daq.Core.handler
         public async Task<OperateResult> ConsumerAsync(string guid, string topic)
         {
             // 打开或获取传输设备实例
-            (IMq operate, OperateResult result) open = await OpenAsync(guid);
+            var open = await OpenAsync(guid);
+            if (open.failure is not null) return open.failure;
 
-            if (!open.result.Status)
+            // 消费订阅同样可能暴露断线，下一次操作必须先复查。
+            var success = false;
+            try
             {
-                return open.result;
+                var result = await open.operate.ConsumeAsync(topic);
+                success = result.Status;
+                return result;
             }
-
-            // 执行消费订阅
-            return await open.operate.ConsumeAsync(topic);
+            finally
+            {
+                if (!success && _states.TryGetValue(guid, out var state)) state.Invalidate();
+            }
         }
     }
 }

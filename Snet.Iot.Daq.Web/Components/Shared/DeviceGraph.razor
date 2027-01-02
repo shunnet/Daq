@@ -24,14 +24,17 @@
     private readonly CancellationTokenSource _lifetime = new();
     private bool _disposed;
 
-    /// <summary>只保留本次弹窗的结构版本；同一设备可以被不同浏览器独立观察。</summary>
-    private readonly GraphSession _frames = new();
+    /// <summary>弹窗独占的传输状态。首次渲染取得已注入的管理器后按宿主加入共享采样。</summary>
+    private GraphSession? _frames;
 
     /// <summary>父页面参数不变时 Blazor 可跳过子组件渲染，弹窗自行维护唯一的刷新循环。</summary>
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (!firstRender || _disposed) return;
         var token = _lifetime.Token;
+        // 只在当前窗口的刷新循环内登记。初始化失败、浏览器关闭和取消时都退出采样组，不延长设备或电路生命周期。
+        using var frames = new GraphSession(RuntimeManager);
+        _frames = frames;
         try
         {
             await using (var module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/communication.js"))
@@ -62,12 +65,12 @@
                         return;
                     }
                     if (token.IsCancellationRequested) return;
-                    var frame = _frames.Next(InitialId, RuntimeManager.Runtimes.Select(device => device.GraphSource()));
+                    var frame = frames.NextDelta(InitialId, RuntimeManager.Runtimes.Select(device => device.GraphSource()));
                     suspended = !await view.InvokeAsync<bool>("update", token, frame);
                 }
                 catch (JSDisconnectedException) { suspended = true; }
                 catch (OperationCanceledException) when (!token.IsCancellationRequested) { suspended = true; }
-                if (suspended) _frames.Resync();
+                if (suspended) frames.Resync();
                 if (!await timer.WaitForNextTickAsync(token)) break;
             }
         }
@@ -81,13 +84,14 @@
             Toast.Error(Localization.T("图谱加载失败"));
             await CloseAsync();
         }
+        finally { _frames = null; }
     }
 
     /// <summary>电路重连后重新发送结构。保留当前窗口的历史、告警与设备选择。</summary>
     [JSInvokable]
     public Task ResyncAsync()
     {
-        if (!_disposed) _frames.Resync();
+        if (!_disposed) _frames?.Resync();
         return Task.CompletedTask;
     }
 

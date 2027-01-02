@@ -6,7 +6,62 @@ const vm = require('node:vm');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const source = fs.readFileSync(path.join(__dirname, '../Snet.Iot.Daq.Core/graph/communication.js'), 'utf8');
-const { createGraphFrames, translateGraphHistory, bindGraphDialog, sample, record, recordTimeline, traceSample, traceSelection, timelinePanel, trendData, trendCard, trendPlot, closestSample, metricCards, buildMap, refreshCoverage, topologyLayout, connections } = vm.runInNewContext(source.replace(/^export /gm, '') + '\n({ createGraphFrames, translateGraphHistory, bindGraphDialog, sample, record, recordTimeline, traceSample, traceSelection, timelinePanel, trendData, trendCard, trendPlot, closestSample, metricCards, buildMap, refreshCoverage, topologyLayout, connections })');
+const { createGraphFrames, translateGraphHistory, bindGraphDialog, sample, record, recordTimeline, traceSample, traceSelection, timelinePanel, trendData, trendCard, createTrendPlot, closestSample, metricCards, buildMap, refreshCoverage, topologyLayout, connections } = vm.runInNewContext(source.replace(/^export /gm, '') + '\n({ createGraphFrames, translateGraphHistory, bindGraphDialog, sample, record, recordTimeline, traceSample, traceSelection, timelinePanel, trendData, trendCard, createTrendPlot, closestSample, metricCards, buildMap, refreshCoverage, topologyLayout, connections })');
+
+// 用最小 SVG 节点运行真实增量绘制器，沿用原有的路径、刻度、极值断言，另核查节点的复用及回收。
+function testPlot() {
+    let writes = 0;
+    const tree = {
+        createElementNS(ns, tag) {
+            const attributes = new Map();
+            return {
+                tag, ownerDocument: tree, children: [], textContent: '',
+                setAttribute(k, v) { writes++; attributes.set(k, String(v)); },
+                getAttribute(k) { return attributes.get(k) ?? null; },
+                hasAttribute(k) { return attributes.has(k); },
+                removeAttribute(k) { writes++; attributes.delete(k); },
+                append(child) { child.parent = this; this.children.push(child); },
+                replaceChildren() { this.children.length = 0; },
+                remove() { this.parent.children.splice(this.parent.children.indexOf(this), 1); },
+                html() {
+                    if (attributes.get('display') === 'none') return '';
+                    const attrs = [...attributes].filter(([k]) => k !== 'display').map(([k,v]) => ' ' + k + '="' + v + '"').join('');
+                    return '<' + tag + attrs + '>' + this.textContent + this.children.map(n => n.html()).join('') + '</' + tag + '>';
+                }
+            };
+        }
+    };
+    return { plot: tree.createElementNS(null, 'g'), count: () => writes };
+}
+
+function trendPlot(data, key, label) {
+    const { plot } = testPlot();
+    createTrendPlot(plot, key, label)(data);
+    return plot.html();
+}
+
+test('趋势刷新复用坐标与连续路径，缺测后恢复不保留旧线段和极值', () => {
+    const { plot, count } = testPlot();
+    const render = createTrendPlot(plot, 'rate', '峰值');
+    const data = values => trendData(values.map((total, i) => ({ now: 1000 + i * 1000, total })), false);
+    render(data([1, 3, null, 4]));
+    const grid = plot.children[0], curves = plot.children.at(-2), line = curves.children[0].children[1];
+    const writes = count();
+    render(data([1, 3, null, 4]));
+    assert.equal(count(), writes);
+    assert.match(plot.html(), /峰值 4/);
+    render(data([7, 7]));
+    assert.equal(curves.children.length, 1);
+    assert.equal(curves.children[0].children[1], line);
+    assert.doesNotMatch(plot.html(), /峰值/);
+    render(data([null]));
+    assert.equal(plot.html(), '');
+    render(data([42]));
+    assert.equal(plot.children[0], grid);
+    assert.equal(curves.children[0].children[0].tag, 'circle');
+    assert.doesNotMatch(plot.html(), /stroke-linejoin/);
+});
+
 const t = { plugin: '插件', quality: '采集质量', forwarding: '数据转发', warning: '告警', failed: '转发失败', slow: '转发延迟升高', swing: '吞吐波动', bad: '采集质量异常' };
 
 // 为每次调用创建独立快照，模拟宿主传入 JSON 后的对象生命周期。
@@ -580,6 +635,52 @@ test('路径冲突仅暂停对应来源，共用转发端仍按其余可用连�
 });
 
 // 全量帧和增量帧必须生成彼此独立的动态对象，避免 sample 覆盖上一帧发送计数和故障基线。
+test('按宿主采样间隔计算速率，收帧抖动、空变化、拓扑更换和断线恢复不制造尖峰', () => {
+    const tick = vm.runInNewContext(source.replace(/^export /gm, '') + '\ncreateRateClock()');
+    const receive = createGraphFrames();
+    let previous = new Map();
+    function read(frame) {
+        const data = receive(frame);
+        const elapsed = tick(data ? frame : null);
+        if (!data) return false;
+        const snapshot = sample(data.devices, previous, elapsed, 1000 * frame.sequence, t);
+        previous = new Map(snapshot.devices.map(d => [d.id, d]));
+        return snapshot.targets[0].rate;
+    }
+    const full = (version, sequence, sampledMs, sent, reset = false) =>
+        ({ version, sequence, sampledMs, reset, devices: [device('s', sent)] });
+    assert.equal(read(full(1, 1, 0, 0)), null);
+    assert.equal(read({ version: 1, sequence: 2, sampledMs: 1250, changes: [[0, 0, 0, 32, 10]] }), 8);
+    assert.equal(read({ version: 1, sequence: 3, sampledMs: 2000, changes: [] }), 0);
+    assert.equal(read(full(2, 4, 2500, 15)), 10);
+    assert.equal(read(full(3, 5, 2550, 88, true)), null);
+    assert.equal(read(full(4, 6, 3550, 90)), 2);
+    assert.equal(read(full(3, 5, 2550, 99)), false);
+    assert.equal(read(full(5, 7, 3600, 108)), null);
+    assert.equal(read(full(6, 9, 4600, 208)), null);
+    assert.equal(read(full(7, 10, 9601, 300)), null);
+    assert.equal(read(full(8, 11, 10601, 303)), 3);
+});
+
+test('旧宿主沿用浏览器单调时钟，切换时钟、倒退、重复和无效时刻均禁止跨段比较', () => {
+    let time = 5000;
+    const tick = vm.runInNewContext(source.replace(/^export /gm, '') + '\ncreateRateClock()', {
+        performance: { now: () => time }
+    });
+    assert.equal(tick({}), 0);
+    time += 400;
+    assert.equal(tick({}), 0.4);
+    assert.equal(tick({ sampledMs: 6000 }), 0);
+    assert.equal(tick({ sampledMs: 6000 }), 0);
+    assert.equal(tick({ sampledMs: 5900 }), 0);
+    for (const sampledMs of [-1, NaN, Infinity, null, 'invalid']) assert.equal(tick({ sampledMs }), 0);
+    assert.equal(tick({ sampledMs: 0 }), 0);
+    assert.equal(tick({ sampledMs: 5000 }), 5);
+    assert.equal(tick({}), 0);
+    time += 1000;
+    assert.equal(tick({}), 1);
+});
+
 test('增量帧复用拓扑，保留上一帧发送计数及故障基线', () => {
     const receive = createGraphFrames();
     const full = { version: 8, devices: [device('s', 10, false)] };
@@ -608,6 +709,69 @@ test('拒绝缺少匹配结构的增量帧，收到完整结构后恢复', () =>
     assert.equal(receive({ version: 1, updates: [{ targets: [] }] }), null);
     receive({ version: 2, devices: [device('replacement', 3)] });
     assert.equal(receive({ ...delta, version: 2 }).devices[0].id, 'replacement');
+});
+
+test('紧凑帧清空有效数和发送状态，不沿用派生对象，空变更仍以当前周期计算零速率', () => {
+    const receive = createGraphFrames();
+    const a = device('a', 10), b = { ...device('b', 20), bands: [1000, 0, 0, 0] };
+    b.targets.push({ ...b.targets[0], id: 'second' });
+    const first = receive({ version: 3, sequence: 1, devices: [a, b] });
+    const previous = sample(first.devices, new Map(), 1, 1000, t);
+    const next = receive({ version: 3, sequence: 2, changes: [[1, 16, 12345, 0, 32, 25, 1, 32, 32]] });
+    assert.equal(next.devices[1].frequency, 12.345);
+    assert.equal(next.devices[0].branches, undefined);
+    assert.equal(next.devices[1].targets[0].rate, undefined);
+    const current = sample(next.devices, new Map(previous.devices.map(d => [d.id, d])), 1, 2000, t);
+    assert.equal(current.devices[1].trend.at(-1).total, 17);
+    assert.equal(previous.devices[1].targets[1].sent, 20);
+    const idle = receive({ version: 3, sequence: 3, changes: [] });
+    assert.equal(idle.devices[1].targets[1].sent, 32);
+    const steady = sample(idle.devices, new Map(current.devices.map(d => [d.id, d])), 1, 3000, t);
+    assert.equal(steady.targets[1].rate, 0);
+    const cleared = receive({ version: 3, sequence: 4, changes: [[1, 1036, 0, null, 0, 1, 16, null]] });
+    assert.equal(cleared.devices[1].valid, null);
+    assert.equal(cleared.devices[1].targets[1].success, null);
+    assert.equal(cleared.devices[1].targets[0].success, true);
+    assert.equal(cleared.devices[1].bands[0], 0);
+    assert.equal(steady.devices[1].bands[0], 1000);
+    assert.equal(steady.devices[1].targets[1].success, true);
+});
+
+test('紧凑协议完整掩码按设备与分支字段顺序还原开关、毫赫兹和四个质量档', () => {
+    const receive = createGraphFrames();
+    const d = { ...device('a', 1), bands: [0, 0, 0, 0] };
+    receive({ version: 1, sequence: 1, devices: [d] });
+    const row = [0, 16383, 100, 1770000000000, 10, 8, 125, 1, 1, 0, 3, 1770000000001,
+        4, 3, 2, 1, 0, 63, 9, 1770000000011, 1770000000002, 17, 0, 191];
+    const next = receive({ version: 1, sequence: 2, changes: [row] }).devices[0];
+    assert.deepEqual(JSON.parse(JSON.stringify(next)), {
+        ...d, uptime: 100, updated: 1770000000000, sampled: 10, valid: 8, frequency: 0.125,
+        running: true, pluginFailed: true, reconnecting: false, incidents: 3, lastIncident: 1770000000001,
+        bands: [4, 3, 2, 1], targets: [{ ...d.targets[0], session: 9, updated: 1770000000011,
+            since: 1770000000002, delay: 17, success: false, sent: 191 }]
+    });
+});
+
+test('紧凑帧漏帧、损坏或部分写入后均须重新取得全量拓扑', () => {
+    const receive = createGraphFrames();
+    let sequence = 0;
+    for (const changes of [
+        [[0, 1, 5], [1, 8, 1]], [[0, 0, 2, 32, 23]], [[0, 8]], [[0, 32, 2]],
+        [[0, 16384, 1]], [[0, 1, 9], [0, 1, 3]], [[0, 0, 0, 32, 42, 0, 32, 59]]
+    ]) {
+        const prior = receive({ version: 1, sequence: ++sequence, devices: [device('s', 1)] });
+        assert.equal(receive({ version: 1, sequence: ++sequence, changes }), null);
+        assert.equal(prior.devices[0].uptime, undefined);
+        assert.equal(prior.devices[0].targets[0].sent, 1);
+        assert.equal(receive({ version: 1, sequence, changes: [] }), null);
+    }
+    receive({ version: 2, sequence: ++sequence, devices: [device('s', 1)] });
+    assert.equal(receive({ version: 2, sequence: sequence + 2, changes: [] }), null);
+    assert.equal(receive({ version: 2, sequence: ++sequence, changes: [] }), null);
+    receive({ version: 3, sequence: ++sequence, devices: [device('fresh', 3)] });
+    const resumed = receive({ version: 3, sequence: ++sequence, changes: [[0, 0, 0, 32, 9]] });
+    assert.equal(resumed.devices[0].id, 'fresh');
+    assert.equal(resumed.devices[0].targets[0].sent, 9);
 });
 
 test('语言切换保持原有告警、不重复触发，恢复按首次发生时间计算', () => {
@@ -652,6 +816,234 @@ test('后台窗口持续采样，重连请求全量，原生关闭与组件卸�
     assert.deepEqual(calls, ['ResyncAsync', 'CloseAsync']);
 });
 
+// 后台仍由帧接收器消费数据，这里验证隐藏期间只保留重建标记，恢复后用最新快照同步两张表和图谱。
+test('后台多帧只补绘最后一次，期间的结构变更不会被增量覆盖，释放后无回调', () => {
+    const createPainter = vm.runInNewContext(source.replace(/^export /gm, '') + '\ncreateGraphPainter');
+    const page = new EventTarget();
+    const rendered = [];
+    let sequence = 0;
+    const painter = createPainter(page, changed => rendered.push([sequence, changed]));
+    function hide(hidden) {
+        page.hidden = hidden;
+        page.dispatchEvent(new Event('visibilitychange'));
+    }
+    painter.update(true);
+    hide(true);
+    for (sequence = 1; sequence <= 100; sequence++) painter.update(sequence === 27);
+    assert.deepEqual(rendered, [[0, true]]);
+    sequence = 100;
+    hide(false);
+    hide(false);
+    assert.deepEqual(rendered, [[0, true], [100, true]]);
+    sequence++;
+    painter.update(false);
+    hide(true);
+    painter.update(true);
+    painter.dispose();
+    hide(false);
+    assert.deepEqual(rendered, [[0, true], [100, true], [101, false]]);
+});
+
+// 仅模拟表格需要的节点。检查重复输入时对样式、类名、内容及提示的实际写次数。
+test('千台设备重复采样无单元格写入，同名转发分支速率互换仍更新提示，详情不重建按钮', () => {
+    let writes = 0;
+    function track(value) {
+        return new Proxy(value, {
+            set(target, key, next) {
+                writes++;
+                target[key] = next;
+                return true;
+            }
+        });
+    }
+    function node() {
+        return track({
+            children: [], cells: [], dataset: track({}), style: track({}),
+            classList: { toggle() { writes++; } },
+            insertCell() { const cell = node(); this.cells.push(cell); return cell; },
+            append(...children) { this.children.push(...children); },
+            replaceChildren(fragment) { this.children = fragment.children; }
+        });
+    }
+    const { createDeviceTable, collectorColumns, forwarderColumns } = vm.runInNewContext(
+        source.replace(/^export /gm, '') + '\n({createDeviceTable, collectorColumns, forwarderColumns})',
+        { document: { createElement: node, createTextNode: node, createDocumentFragment: node } }
+    );
+    const panel = () => {
+        const body = node();
+        return { body, querySelector: selector => selector === 'tbody' ? body : node() };
+    };
+    const left = panel(), right = panel();
+    const collect = createDeviceTable(left, collectorColumns, t);
+    const forward = createDeviceTable(right, forwarderColumns, t);
+    const devices = Array.from({ length: 1000 }, (_, i) => ({
+        id: i, name: '<设备>', state: 0, status: '正常', points: 10, frequency: 1,
+        quality: 100, updated: 1000, uptime: 1, branches: new Map([['mq', true]]),
+        targets: [{ name: '转发', sourceName: '<设备>', rate: i + 1 }]
+    }));
+    const targets = [{ id: 'mq', name: '转发', state: 0, status: '已连接', rate: 3, updated: 1000, uptime: 1,
+        edges: [devices[0].targets[0], devices[1].targets[0]] }];
+    function update(selected, rebuild = false) {
+        collect(devices, selected, rebuild);
+        forward(targets, selected, rebuild);
+    }
+    update(null, true);
+    const name = left.body.children[0].cells[0].children[0];
+    const related = right.body.children[0].cells[2];
+    assert.equal(name.textContent, '<设备>');
+    assert.equal(related.title, '<设备> · 1 msg/s\n<设备> · 2 msg/s');
+    writes = 0;
+    devices[0].updated = 1999;
+    update(null);
+    assert.equal(writes, 0);
+    devices[0].targets[0].rate = 2;
+    devices[1].targets[0].rate = 1;
+    devices[1].status = '离线';
+    devices[1].state = 1;
+    devices[1].quality = null;
+    update(devices[1]);
+    assert.equal(related.title, '<设备> · 2 msg/s\n<设备> · 1 msg/s');
+    assert.equal(left.body.children[1].cells[1].title, '离线');
+    assert.equal(left.body.children[1].cells[4].textContent, '—');
+    assert.equal(left.body.children[0].cells[0].children[0], name);
+    writes = 0;
+    update(devices[1]);
+    assert.equal(writes, 0);
+    devices.splice(0, 1);
+    update(null, true);
+    assert.equal(left.body.children.length, 999);
+    assert.equal(left.body.children[0].cells[1].title, '离线');
+});
+
+// 用原生表格需要的最小节点集合模拟滚动，移除活动按钮所在的行会清掉焦点，以便识别整表替换的回归。
+function tableHarness(sourceTable) {
+    const root = { activeElement: null };
+    const listeners = new Map(), queued = new Map();
+    let resize, disconnected = 0, id = 0;
+    const events = {
+        addEventListener(key, handler) { listeners.set(key, handler); },
+        removeEventListener(key, handler) { if (listeners.get(key) === handler) listeners.delete(key); }
+    };
+    const scroll = { ...events, scrollTop: 0, clientHeight: 176 };
+    const table = { parentElement: scroll, tHead: { offsetHeight: 32 }, getRootNode: () => root,
+        setAttribute(key, value) { this[key] = value; } };
+    const body = { ...events, parentElement: table, children: [],
+        contains(row) { return this.children.includes(row); },
+        get firstChild() { return this.children[0]; },
+        insertBefore(row, sibling) {
+            this.children.splice(sibling ? this.children.indexOf(sibling) : this.children.length, 0, row);
+        },
+        replaceChildren(fragment) { this.children = fragment.children; root.activeElement = null; }
+    };
+    function node() {
+        return {
+            dataset: {}, setAttribute(key, value) { this[key] = value; },
+            insertCell() { return { style: {} }; },
+            get nextSibling() { return body.children[body.children.indexOf(this) + 1]; },
+            remove() {
+                if (root.activeElement?.closest() === this) root.activeElement = null;
+                body.children.splice(body.children.indexOf(this), 1);
+            }
+        };
+    }
+    const createTableWindow = vm.runInNewContext(source.replace(/^export /gm, '') + '\ncreateTableWindow', {
+        document: { createElement: node, createDocumentFragment: () => ({ children: [], append(row) { this.children.push(row); } }) },
+        ResizeObserver: class {
+            constructor(callback) { resize = callback; }
+            observe() {}
+            disconnect() { disconnected++; }
+        },
+        requestAnimationFrame(call) { queued.set(++id, call); return id; },
+        cancelAnimationFrame(key) { queued.delete(key); }
+    });
+    const panel = { querySelector: key => key === 'tbody' ? body : {} };
+    function createRow(item, i) {
+        const row = node();
+        row.dataset.device = i;
+        row.id = item.id;
+        row.button = { closest: () => row, focus() { root.activeElement = this; } };
+        return { row, cells: { name: { firstElementChild: row.button } } };
+    }
+    const update = createTableWindow(panel, sourceTable, 8, createRow, ({ row }, item, active) => {
+        row.active = active;
+        row.status = item.status;
+    });
+    return {
+        update, body, table, scroll, root, listeners, queued, resize, disconnected: () => disconnected,
+        at: i => body.children.find(row => row.dataset.device === i),
+        flush() { for (const call of queued.values()) call(); queued.clear(); }
+    };
+}
+
+test('长表只挂载可见行，跨屏键盘导航、拓扑重排和聚焦行离开视口时保持设备身份', () => {
+    const h = tableHarness(true);
+    const list = Array.from({ length: 1000 }, (_, i) => ({ id: 'd' + i, status: '正常' }));
+    h.update(list, list[700], true);
+    assert.equal(h.table['aria-rowcount'], 1001);
+    assert.ok(h.body.children.length < 24);
+    assert.equal(h.at(700), undefined);
+    h.update.reveal();
+    const selected = h.at(700);
+    assert.equal(selected['aria-rowindex'], 702);
+    assert.ok(selected.active);
+    selected.button.focus();
+    h.scroll.scrollTop = 3600;
+    h.listeners.get('scroll')();
+    h.resize();
+    assert.equal(h.queued.size, 1);
+    h.flush();
+    assert.equal(h.at(700), selected);
+    assert.equal(h.root.activeElement, selected.button);
+    assert.ok(h.at(101));
+    assert.equal(h.at(701), undefined);
+    assert.ok(h.at(0) && h.at(999));
+    assert.ok(h.body.children.length < 24);
+    let prevented = 0;
+    const tab = shiftKey => h.listeners.get('keydown')({ key: 'Tab', shiftKey, preventDefault() { prevented++; } });
+    tab(false);
+    assert.equal(h.root.activeElement, h.at(701).button);
+    tab(true);
+    assert.equal(h.root.activeElement, h.at(700).button);
+    assert.equal(prevented, 2);
+    const reordered = list.slice().reverse();
+    h.update(reordered, list[700], true);
+    assert.equal(h.root.activeElement.closest().id, 'd700');
+    h.update.reveal();
+    assert.ok(h.at(299).active);
+    h.at(999).button.focus();
+    tab(false);
+    assert.equal(prevented, 2);
+    h.listeners.get('scroll')();
+    h.update.dispose();
+    assert.equal(h.listeners.size, 0);
+    assert.equal(h.queued.size, 0);
+    assert.equal(h.disconnected(), 1);
+});
+
+test('转发表按首个关联目标定位，屏外指标滚入时取最新值，缩短列表恢复完整表格', () => {
+    const h = tableHarness(false);
+    const list = Array.from({ length: 1000 }, (_, i) => ({ id: 'm' + i, status: '正常' }));
+    const device = { branches: new Map([['m901', true], ['m300', true]]) };
+    h.update(list, device, true);
+    h.update.reveal();
+    assert.ok(h.at(300).active);
+    assert.equal(h.at(901), undefined);
+    list[901].status = '转发失败';
+    h.update(list, device, false);
+    h.scroll.scrollTop = 900 * 36;
+    h.listeners.get('scroll')();
+    h.flush();
+    assert.equal(h.at(901).status, '转发失败');
+    assert.ok(h.at(901).active);
+    assert.ok(h.body.children.length < 24);
+    h.update(list.slice(0, 5), null, true);
+    assert.equal(h.body.children.length, 5);
+    h.update([], null, true);
+    assert.equal(h.body.children.length, 0);
+    h.update.dispose();
+    assert.equal(h.listeners.size, 0);
+});
+
 // 直接运行两端共用模块的 WebView2 入口。只模拟初始化所需的 DOM，不依赖 WebView2 或浏览器安装目录。
 test('桌面宿主重复发送词条只挂载一次 ShadowRoot，缺少基线时请求重同步', () => {
     let send, attached = 0;
@@ -661,6 +1053,7 @@ test('桌面宿主重复发送词条只挂载一次 ShadowRoot，缺少基线时
         postMessage(message) { messages.push(message); }
     };
     const node = () => ({
+        ownerDocument: { createElementNS: node },
         dataset: {}, classList: { toggle() {} }, append() {}, setAttribute() {},
         querySelector: node, querySelectorAll: () => [], getElementById: node
     });
@@ -676,7 +1069,8 @@ test('桌面宿主重复发送词条只挂载一次 ShadowRoot，缺少基线时
     class Observer { observe() {} disconnect() {} }
     const openWindow = vm.runInNewContext(source.replace(/^export /gm, '') + '\nopenWindow', {
         window: { chrome: { webview: host } },
-        document: { documentElement: node(), createElement: node, addEventListener() {} },
+        performance: { now: () => 1000 },
+        document: { hidden: true, documentElement: node(), createElement: node, addEventListener() {}, removeEventListener() {} },
         ResizeObserver: Observer, MutationObserver: Observer, cancelAnimationFrame() {}
     });
     openWindow(surface);
@@ -687,4 +1081,9 @@ test('桌面宿主重复发送词条只挂载一次 ShadowRoot，缺少基线时
     assert.equal(attached, 1);
     assert.equal(handlers.size, originalListeners);
     assert.deepEqual(messages, ['ready', 'resync']);
+    send({ data: { version: 2, sequence: 7, devices: [device('a', 1)] } });
+    send({ data: { version: 2, sequence: 8, changes: [] } });
+    send({ probe: 8 });
+    send({ data: { version: 2, sequence: 10, changes: [] } });
+    assert.deepEqual(messages.slice(2), ['ack:7', 'ack:8', 'ack:8', 'resync']);
 });

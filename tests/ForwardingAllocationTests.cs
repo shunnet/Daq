@@ -1,3 +1,4 @@
+﻿using Snet.Core.extend;
 using Snet.Iot.Daq.Core.data;
 using Snet.Iot.Daq.Core.handler;
 using Snet.Iot.Daq.Core.@interface;
@@ -50,6 +51,66 @@ public sealed class ForwardingAllocationTests
             // 长度相同但内容不同的标识与路径不能命中旧缓存。
             point.Guid = point.Guid == "point-A" ? "point-B" : "point-A";
         }
+    }
+
+    /// <summary>精简值内层仍需逐字符匹配 SDK。覆盖整数边界、保留小数位的 decimal、指数、负零与非有限浮点。</summary>
+    [Fact]
+    public void SimplifiedScalarValuesKeepSdkRepresentationAcrossCultures()
+    {
+        var original = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("fr-FR");
+            var point = new AddressModelCore { Guid = "number", SimplifyValue = true };
+            var value = Sample();
+            object[] readings =
+            [
+                byte.MaxValue, sbyte.MinValue, short.MinValue, ushort.MaxValue, int.MinValue, uint.MaxValue, long.MinValue,
+                ulong.MaxValue, decimal.MinValue, 0.0000000000000000000000000001m, -2.0100m, -0.00m, (Half)0.125,
+                0f, -0f, float.Epsilon, float.MinValue, float.MaxValue, float.PositiveInfinity, float.NegativeInfinity,
+                float.NaN, -0d, 1e-5d, 1e20d, double.Epsilon, double.MaxValue, double.MinValue, double.NaN,
+                true, false, "7.03", "负数\\n\\t\\u0000", QualityType.Normal, DateTimeOffset.UnixEpoch
+            ];
+            foreach (var reading in readings)
+            {
+                value.ResultValue = reading;
+                Assert.Equal(Materialize(point, value, "zone·"), Serialize(point, value, "zone·"));
+            }
+            // 运行时的浮点格式会按数量级选择定点或科学计数法，额外覆盖跨量级和混合尾数。
+            var random = new Random(1979);
+            for (int i = 0; i < 512; i++)
+            {
+                value.ResultValue = BitConverter.Int64BitsToDouble(random.NextInt64()) * (i % 2 == 0 ? -1 : 1);
+                Assert.Equal(Materialize(point, value, null), Serialize(point, value, null));
+                value.ResultValue = BitConverter.Int32BitsToSingle(random.Next()) * (i % 2 == 0 ? -1 : 1);
+                Assert.Equal(Materialize(point, value, null), Serialize(point, value, null));
+            }
+        }
+        finally { System.Globalization.CultureInfo.CurrentCulture = original; }
+    }
+
+    /// <summary>动态集合可在枚举时补充诊断信息。读取采样字段的先后顺序须保持 SDK GetSimplify 的行为。</summary>
+    [Fact]
+    public void DynamicValueIsSerializedOnceAtTheSamePositionAsTheSdk()
+    {
+        var point = new AddressModelCore { Guid = "dynamic", SimplifyValue = true };
+        int enumerations = 0;
+        AddressValue Create()
+        {
+            var sample = Sample();
+            IEnumerable<int> Read()
+            {
+                enumerations++;
+                sample.Message = "读取完成";
+                sample.AddressName = "新地址";
+                yield return 42;
+            }
+            sample.ResultValue = Read();
+            return sample;
+        }
+        var expected = Materialize(point, Create(), "device·");
+        Assert.Equal(expected, Serialize(point, Create(), "device·"));
+        Assert.Equal(2, enumerations);
     }
 
     /// <summary>用户自定义集合在 JSON 序列化中可再次发送。内层采样与异常路径不得污染外层或下一条消息。</summary>
@@ -137,8 +198,51 @@ public sealed class ForwardingAllocationTests
         var baseline = Measure(Materialize);
         var actual = Measure(Serialize);
         Assert.Equal(baseline.Length, actual.Length);
+        TestContext.Current.TestOutputHelper!.WriteLine(
+            $"精简={simplify} SDK 物化={baseline.Allocated / count} B/条，实际={actual.Allocated / count} B/条，字符={actual.Length / count}");
+        // 正常浮点采样只保留最终字符串。使用等长新字符串测量本运行时的分配，避免依赖对象头或内存对齐常量。
+        long strings = 0;
+        value.Time = DateTime.UnixEpoch;
+        for (int i = 0; i < count; i++)
+        {
+            value.Time = value.Time.AddTicks(1);
+            value.ResultValue = readings[i % readings.Length];
+            int length = Serialize(point, value, "plant·workshop·machine·").Length;
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            GC.KeepAlive(new string('X', length));
+            strings += GC.GetAllocatedBytesForCurrentThread() - before;
+        }
+        Assert.True(actual.Allocated <= strings + count * 4L,
+            $"每条报文字符串分配 {strings / count} B，实际分配 {actual.Allocated / count} B");
         Assert.True(baseline.Allocated - actual.Allocated >= count * 96L,
             $"每条报文原有分配 {baseline.Allocated / count} B，当前分配 {actual.Allocated / count} B");
+    }
+
+    /// <summary>同一插件连续处理不同编码，核对真实发送路径的前导字节、非法字符处理和只读属性。</summary>
+    [Fact]
+    public async Task ForwardingUsesTheSameEncodingAsTheSdk()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var point = new AddressModelCore { Topic = "temperature", Address = "D0" };
+        var value = Sample();
+        var target = new PluginConfigModel { Type = PluginType.Mq };
+        var handlers = new ConcurrentDictionary<string, MqHandler>();
+        await using var handler = handlers[target.Guid] = MqHandler.CreateScoped(target);
+        var sink = Attach(handler, target);
+        foreach (var type in new[] { EncodingType.UTF8, EncodingType.BigEndianUnicode, EncodingType.ASCII, EncodingType.UTF8 })
+        {
+            point.EncodingType = type;
+            await MqHandler.ForwardAsync(handlers, [target], point, value, "device·",
+                static (_, _, _, _) => Task.CompletedTask, token);
+            var expected = type.GetEncoding();
+            var actual = sink.MessageEncoding;
+            Assert.NotNull(actual);
+            Assert.Equal(expected.CodePage, actual.CodePage);
+            Assert.True(actual.IsReadOnly);
+            Assert.Equal(expected.GetPreamble(), actual.GetPreamble());
+            Assert.Equal(expected.GetBytes("温度·\ud800"), actual.GetBytes("温度·\ud800"));
+            Assert.Equal(expected.GetString([0xff]), actual.GetString([0xff]));
+        }
     }
 
     /// <summary>异步目标结束后公开 Task 仍可重复等待，两个目标的结果对象、状态及原有消息不得被下一次复用覆盖。</summary>

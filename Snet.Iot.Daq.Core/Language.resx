@@ -832,6 +832,9 @@
   <data name="MQ 传输设备" xml:space="preserve">
     <value>MQ 传输设备</value>
   </data>
+  <data name="MQ 连接失败，等待重新连接，本条消息未发送" xml:space="preserve">
+    <value>MQ 连接失败，等待重新连接，本条消息未发送</value>
+  </data>
   <data name="MQ 转发失败 {0}: {1}" xml:space="preserve">
     <value>MQ 转发失败 {0}: {1}</value>
   </data>

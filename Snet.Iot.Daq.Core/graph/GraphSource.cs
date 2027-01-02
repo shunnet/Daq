@@ -1,5 +1,6 @@
 using Snet.Iot.Daq.Core.handler;
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 
 namespace Snet.Iot.Daq.Core.graph;
 
@@ -38,8 +39,21 @@ public readonly struct GraphSource
     /// <summary>仅记录稳定的结构标记，窗口无需长期保存旧图谱或连接。</summary>
     internal long Structure { get; }
 
+    /// <summary>同一个运行时的连接表分配一个无业务数据的身份标记。缓存只保留标记，不能延长设备或转发连接生命周期。</summary>
+    private static readonly ConditionalWeakTable<ConcurrentDictionary<string, MqHandler>, object> ConnectionKeys = new();
+
+    /// <summary>结构全进程唯一。额外核验连接表、启停、运行秒数及异常版本，隔离重启前后和不同运行时的同名设备。</summary>
+    internal (long Structure, object Connections, bool Running, int Uptime, long Revision) SamplingKey =>
+        (Structure, ConnectionKeys.GetValue(_connections, static _ => new object()), _running, _uptime, _graph.StatusRevision);
+
+    /// <summary>结构重建时按已捕获的目标数量分配本窗口私有的数值槽位。</summary>
+    internal GraphBaseline CreateBaseline() => new(_targets.Length);
+
     /// <summary>按本轮会话是否缺少静态结构决定快照内容。</summary>
     /// <param name="full">首次、重同步或拓扑变化时为真。</param>
-    /// <returns>完整设备数据或与现有拓扑逐项对应的指标。</returns>
-    internal object Read(bool full) => _graph.ReadFrame(_running, _connections, _uptime, full, _targets);
+    /// <param name="baseline">为空时维持原有每帧全部指标的协议。</param>
+    /// <param name="index">设备在本窗口当前拓扑内的位置。</param>
+    /// <returns>完整设备、旧版指标或变更行。差量模式下无变化返回空。</returns>
+    internal object? Read(bool full, GraphBaseline? baseline, int index) =>
+        _graph.ReadFrame(_running, _connections, _uptime, full, _targets, baseline, index);
 }

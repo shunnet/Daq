@@ -46,7 +46,8 @@ public sealed class CommunicationGraph
     private (string Guid, string Name, string Plugin)[] _targets;
 
     // 地址表仅由本设备的单个消费循环更新。界面只读取计数，不与采集线程争用集合锁。
-    private readonly FrozenDictionary<string, int> _pointIndexes;
+    /// <summary>采集会话内只读的逻辑点位下标。转发路由沿用同一份映射，纯转发重配时不得重新编号。</summary>
+    internal FrozenDictionary<string, int> PointIndexes { get; }
     /// <summary>按固定索引存放采样质量，重启时只清空数据，避免重新构建点位索引。</summary>
     private readonly (long Samples, long Good, bool Valid, int Band)[] _quality;
     // 本次运行每个点的累计成功率分档，未采集的点不计入任何档位。
@@ -73,8 +74,8 @@ public sealed class CommunicationGraph
         // 首次装载时一次扫描完成地址索引和目标去重，避免复制 Keys、Values 和重复读取地址属性。
         var indexes = new Dictionary<string, int>(addresses.Count, StringComparer.Ordinal);
         _targets = BuildTargets(addresses, indexes);
-        _pointIndexes = indexes.ToFrozenDictionary(StringComparer.Ordinal);
-        _quality = new (long, long, bool, int)[_pointIndexes.Count];
+        PointIndexes = indexes.ToFrozenDictionary(StringComparer.Ordinal);
+        _quality = new (long, long, bool, int)[PointIndexes.Count];
     }
 
     /// <summary>只调整转发绑定时保留采集质量和计数。发送基线仍按处理器实例识别，同标识的新连接独立计数。</summary>
@@ -121,6 +122,13 @@ public sealed class CommunicationGraph
     // 信息事件可与采样并发。插件状态独立于点位质量，不在回调线程遍历或改写点位。
     private readonly Lock _infoLock = new();
     private volatile string? _pluginError;
+
+    /// <summary>重启、进入或离开故障时使跨窗口的短时采样失效。与拓扑版本分开，不触发所有窗口重发设备表。</summary>
+    private long _statusRevision;
+
+    /// <summary>仅共享采样时比较的运行状态版本。点位计数不写这个字段，避免在采集热路径增加同步。</summary>
+    internal long StatusRevision => Volatile.Read(ref _statusRevision);
+
     private int _incidents;
     private long _lastIncident;
     /// <summary>最近一次异常分类及发生时间，不保存插件原始消息，也不改变图谱的连续故障计数。</summary>
@@ -200,9 +208,12 @@ public sealed class CommunicationGraph
         {
             if (info.Status)
             {
-                if (_pluginError != "重连中" || info.Message?.Contains("重连成功", StringComparison.Ordinal) == true ||
-                    info.Message?.Contains("reconnected successfully", StringComparison.OrdinalIgnoreCase) == true)
+                if (_pluginError is not null && (_pluginError != "重连中" || info.Message?.Contains("重连成功", StringComparison.Ordinal) == true ||
+                    info.Message?.Contains("reconnected successfully", StringComparison.OrdinalIgnoreCase) == true))
+                {
                     _pluginError = null;
+                    Interlocked.Increment(ref _statusRevision);
+                }
                 return;
             }
             if (_pluginError is null)
@@ -211,8 +222,10 @@ public sealed class CommunicationGraph
                 _lastIncident = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             }
             // 重连期间还可能收到读写异常。保持重连状态，直到驱动明确报告重连成功。
+            var previous = _pluginError;
             if (_pluginError != "重连中")
                 _pluginError = IsReconnecting(info.Message) ? "重连中" : "异常";
+            if (previous != _pluginError) Interlocked.Increment(ref _statusRevision);
             _lastError = (_pluginError == "重连中" ? "重连中" : "采集异常", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         }
     }
@@ -308,7 +321,7 @@ public sealed class CommunicationGraph
     /// <param name="batchFailed">当前点位是否来自整批失败。</param>
     private void RecordPoint(string address, bool good, bool batchFailed)
     {
-        if (address is null || !_pointIndexes.TryGetValue(address, out var index)) return;
+        if (address is null || !PointIndexes.TryGetValue(address, out var index)) return;
         RecordPoint(index, good, batchFailed);
     }
 
@@ -316,7 +329,7 @@ public sealed class CommunicationGraph
     /// <param name="index">初始化阶段分配的逻辑点位索引。</param>
     /// <param name="good">当前样本是否有效。</param>
     /// <param name="batchFailed">整批异常由上层统一记录，仅更新各点的有效数和质量分档。</param>
-    private void RecordPoint(int index, bool good, bool batchFailed)
+    internal void RecordPoint(int index, bool good, bool batchFailed)
     {
         ref var point = ref _quality[index];
         if (!batchFailed && !good && (point.Valid || point.Samples == 0))
@@ -375,6 +388,7 @@ public sealed class CommunicationGraph
         ResetQuality();
         Interlocked.Exchange(ref _previousBatch, 0);
         Volatile.Write(ref _observedHz, 0);
+        Interlocked.Increment(ref _statusRevision);
     }
 
     /// <summary>按当前设备的拓扑和计数生成托盘快照，仅读取已存在的连接，不遍历点表或序列化图谱。</summary>
@@ -441,7 +455,7 @@ public sealed class CommunicationGraph
     /// <param name="uptime">宿主已统计的采集时长，单位为秒。</param>
     /// <returns>供 Web 与 WebView2 共用的只读显示快照。首次采样前有效数为空。</returns>
     public object Snapshot(bool running, ConcurrentDictionary<string, MqHandler> connections, int uptime = 0)
-        => ReadFrame(running, connections, uptime, true, CaptureStructure().Targets);
+        => ReadFrame(running, connections, uptime, true, CaptureStructure().Targets, null, 0)!;
 
     /// <summary>静态字段仅完整帧读取，动态帧与全量接口共用同一次计数采样，顺序与配置快照一致。</summary>
     /// <param name="running">帧建立时的运行状态。</param>
@@ -449,9 +463,11 @@ public sealed class CommunicationGraph
     /// <param name="uptime">本次运行秒数。</param>
     /// <param name="full">设备、顺序或目标改变时附带全部静态字段。</param>
     /// <param name="topology">随结构版本一并捕获的目标，禁止在生成帧期间重新读取可变字段。</param>
-    /// <returns>仅包含展示信息的完整设备或增量指标。</returns>
-    internal object ReadFrame(bool running, ConcurrentDictionary<string, MqHandler> connections, int uptime, bool full,
-        (string Guid, string Name, string Plugin)[] topology)
+    /// <param name="baseline">当前窗口的数值基线，旧版协议或独立快照不传入。</param>
+    /// <param name="index">设备在有序拓扑中的位置。</param>
+    /// <returns>仅包含展示信息的完整设备或增量指标。差量模式无变化时返回空。</returns>
+    internal object? ReadFrame(bool running, ConcurrentDictionary<string, MqHandler> connections, int uptime, bool full,
+        (string Guid, string Name, string Plugin)[] topology, GraphBaseline? baseline, int index)
     {
         // 先读已采集数量，避免首批采集过程中把未上报的地址判作坏点。
         var sampled = running ? Volatile.Read(ref _sampled) : 0;
@@ -468,7 +484,22 @@ public sealed class CommunicationGraph
             sessions = running && !_blocked && topology.Length != 0 ? _sendSessions ??= new() : null;
         }
         var hz = _configuredHz > 0 ? _configuredHz : Volatile.Read(ref _observedHz);
-        var targets = new object[topology.Length];
+        uptime = running ? uptime : 0;
+        var updated = running ? Interlocked.Read(ref _updated) : 0;
+        var best = running ? Volatile.Read(ref _bands[0]) : 0;
+        var good = running ? Volatile.Read(ref _bands[1]) : 0;
+        var fair = running ? Volatile.Read(ref _bands[2]) : 0;
+        var poor = running ? Volatile.Read(ref _bands[3]) : 0;
+        int? valid = sampled == 0 ? null : Math.Min(sampled, Volatile.Read(ref _valid));
+        var frequency = running ? Math.Round(hz, 3) : 0;
+        var pluginFailed = error is not null;
+        var reconnecting = error == "重连中";
+        // 全量和差量共用一次指标读取。首帧发出的数值必须和下一次比较时的基线完全一致。
+        List<long?>? changes = null;
+        baseline?.Capture(index, -1, [uptime, updated, sampled, valid, (long)Math.Round(frequency * 1000),
+            running ? 1 : 0, pluginFailed ? 1 : 0, reconnecting ? 1 : 0, incidents, lastIncident,
+            best, good, fair, poor], full, ref changes);
+        var targets = full || baseline is null ? new object[topology.Length] : null;
         for (int i = 0; i < topology.Length; i++)
         {
             var target = topology[i];
@@ -480,18 +511,15 @@ public sealed class CommunicationGraph
             var delay = error is null ? handler?.LastDurationMs ?? 0 : 0;
             var success = error is null ? handler?.LastSendSucceeded : null;
             var sent = handler?.SentCount ?? 0;
+            baseline?.Capture(index, i, [session, lastSend, since, delay, success is null ? null : success.Value ? 1 : 0, sent],
+                full, ref changes);
+            if (targets is null) continue;
             targets[i] = full
                 ? new { id = target.Guid, name = target.Name, plugin = target.Plugin, session, updated = lastSend, since, delay, success, sent }
                 : new { session, updated = lastSend, since, delay, success, sent };
         }
-        uptime = running ? uptime : 0;
-        var updated = running ? Interlocked.Read(ref _updated) : 0;
-        var bands = running ? new[] { Volatile.Read(ref _bands[0]), Volatile.Read(ref _bands[1]),
-            Volatile.Read(ref _bands[2]), Volatile.Read(ref _bands[3]) } : new int[4];
-        int? valid = sampled == 0 ? null : Math.Min(sampled, Volatile.Read(ref _valid));
-        var frequency = running ? Math.Round(hz, 3) : 0;
-        var pluginFailed = error is not null;
-        var reconnecting = error == "重连中";
+        if (targets is null) return changes;
+        var bands = new[] { best, good, fair, poor };
         if (!full) return new
         {
             uptime, updated, bands, sampled, valid, frequency, running, pluginFailed, reconnecting, incidents, lastIncident, targets

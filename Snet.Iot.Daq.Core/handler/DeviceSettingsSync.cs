@@ -22,6 +22,15 @@ public sealed class DeviceSettingsSync
     /// <summary>一次驱动事件可能包含多张地址表。只有整批消费完毕，才能替换配置及关闭旧连接。</summary>
     private readonly SemaphoreSlim _batchGate = new(1, 1);
 
+    /// <summary>只保护接纳计数和归零通知。消息目标完成时不需要取得批次门或宿主操作门。</summary>
+    private readonly Lock _admissionLock = new();
+
+    /// <summary>已接纳且尚未完成全部目标发送的批次数，包括还在目标队列中等待的批次。</summary>
+    private int _admitted;
+
+    /// <summary>仅在配置确实需要等待旧批次时创建，正常转发不为每个批次分配完成源。</summary>
+    private TaskCompletionSource? _drained;
+
     /// <summary>最近一次成功发布的两份摘要。未提交的编辑不能提前改变正在运行的转发规则。</summary>
     private (string Acquisition, string Forwarding) _signature;
 
@@ -46,6 +55,45 @@ public sealed class DeviceSettingsSync
         ConcurrentDictionary<IAddressModel, List<PluginConfigModel>> bindings) : this(operationGate, projectTreeLock)
         => _signature = DeviceSettings.Signatures(node, bindings);
 
+    /// <summary>只在启动尚未返回期间发布取消源。停止请求不需要等待被订阅操作占有的操作门。</summary>
+    private CancellationTokenSource? _starting;
+    private int _stopRequests;
+
+    /// <summary>在操作门内、首次异步打开前登记订阅。已开始排队的停采请求也能打断这一轮启动。</summary>
+    public CancellationTokenSource BeginSubscription()
+    {
+        var session = new CancellationTokenSource();
+        Interlocked.Exchange(ref _starting, session);
+        if (Volatile.Read(ref _stopRequests) > 0) session.Cancel();
+        return session;
+    }
+
+    /// <summary>订阅完成或失败后，停止命令重新按原有操作门串行执行。</summary>
+    public void EndSubscription() => Interlocked.Exchange(ref _starting, null);
+
+    /// <summary>
+    /// 停采、重启与释放共用的操作入口。部分驱动会在订阅返回前同步推送大量批次，
+    /// 先取消尚在启动的订阅，解除等待容量与等待停采互相依赖的情况。调用方负责归还操作门。
+    /// </summary>
+    public async Task EnterStopAsync()
+    {
+        Interlocked.Increment(ref _stopRequests);
+        try
+        {
+            CancelSubscription(Volatile.Read(ref _starting));
+            await _operationGate.WaitAsync();
+        }
+        finally { Interlocked.Decrement(ref _stopRequests); }
+    }
+
+    /// <summary>插件可能在令牌上注册任意清理逻辑。记录回调异常，仍须继续等待消费任务并释放连接。</summary>
+    public static void CancelSubscription(CancellationTokenSource? session)
+    {
+        try { session?.Cancel(); }
+        catch (ObjectDisposedException) { /* 启动恰好已经失败并释放本代取消源。 */ }
+        catch (AggregateException ex) { System.Diagnostics.Trace.TraceError(ex.Flatten().Message); }
+    }
+
     /// <summary>首次同步才按项目配置执行随软件启动，预建快照不视作已同步。</summary>
     public bool Initialized { get; private set; }
 
@@ -60,6 +108,57 @@ public sealed class DeviceSettingsSync
     public void EndBatch() => _batchGate.Release();
 
     /// <summary>
+    /// 接纳一个使用当前配置的批次。只在计数时持有批次门，允许后续批次继续排队。
+    /// 取得资格后当前配置在最后一个目标完成前保持有效，取消或入队失败也必须归还一次。
+    /// </summary>
+    /// <param name="token">本次订阅的停止令牌。等待被取消时不增加计数。</param>
+    internal async ValueTask AdmitAsync(CancellationToken token)
+    {
+        await _batchGate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            lock (_admissionLock) _admitted++;
+        }
+        finally { _batchGate.Release(); }
+    }
+
+    /// <summary>
+    /// 当前批次的最后一个目标已退出。完成通知移到锁外，避免在消息消费者中同步执行配置切换。
+    /// 配置同步等待期间可能持有批次门，归还路径不能再等待该门。
+    /// </summary>
+    internal void CompleteBatch()
+    {
+        TaskCompletionSource? drained;
+        lock (_admissionLock)
+        {
+            if (_admitted == 0) throw new InvalidOperationException("当前设备没有待完成的转发批次");
+            if (--_admitted != 0) return;
+            drained = _drained;
+            _drained = null;
+        }
+        drained?.TrySetResult();
+    }
+
+    /// <summary>只在持有批次门时检查，门内不能接纳新的批次，因此归零后直到发布结束均保持空闲。</summary>
+    private bool HasAdmittedBatches
+    {
+        get { lock (_admissionLock) return _admitted != 0; }
+    }
+
+    /// <summary>持有批次门时等待所有旧目标退出。取消只终止本次等待，不能伪造其他目标已完成。</summary>
+    private Task WaitForAdmittedBatchesAsync(CancellationToken stopping)
+    {
+        Task pending;
+        lock (_admissionLock)
+        {
+            if (_admitted == 0) return Task.CompletedTask;
+            pending = (_drained ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+        }
+        return pending.WaitAsync(stopping);
+    }
+
+    /// <summary>
     /// 在途发送可能要等停采令牌才能完成，排队时必须允许停采命令进入。
     /// 到达批次边界后仅尝试立即取回操作门，避免连续批次抢先。若有其他命令在执行，
     /// 必须先放开批次门再等待操作门，否则重启期间新订阅的消费者可能无法处理首批数据。
@@ -69,17 +168,25 @@ public sealed class DeviceSettingsSync
     private async Task<bool> WaitBetweenBatchesAsync(CancellationToken stopping)
     {
         _operationGate.Release();
+        var held = false;
         var resumed = false;
         try
         {
             await _batchGate.WaitAsync(stopping);
+            held = true;
+            await WaitForAdmittedBatchesAsync(stopping);
+            stopping.ThrowIfCancellationRequested();
             resumed = _operationGate.Wait(0);
-            if (!resumed) _batchGate.Release();
             return resumed;
         }
         finally
         {
-            if (!resumed) await _operationGate.WaitAsync();
+            if (!resumed)
+            {
+                // 停采或重启可能正持有操作门并等待消费者退出。取消等待时也必须按相同顺序归还。
+                if (held) _batchGate.Release();
+                await _operationGate.WaitAsync();
+            }
         }
     }
 
@@ -134,8 +241,9 @@ public sealed class DeviceSettingsSync
                         {
                             // 空闲时无须重复遍历点表。若当前仍有发送，只登记等待，退出项目树锁后再异步取得批次门。
                             held = _batchGate.Wait(0);
-                            if (!held)
+                            if (!held || HasAdmittedBatches)
                             {
+                                // 短暂取得门时仍可能有目标正在发送。先由 finally 释放门，再让出操作门等待归零。
                                 // 宿主已要求全停且停采流程已返回，不能在已取消的令牌上反复重试。
                                 if (stopped && stopping.IsCancellationRequested) return null;
                                 waitForBatch = true;

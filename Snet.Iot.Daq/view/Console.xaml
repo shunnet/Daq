@@ -99,27 +99,37 @@
                 Margin="2.5,0,5,5"
                 Padding="0"
                 ui:ElevationAssist.Elevation="Dp4"
-                ui:GroupBoxAssist.HeaderPadding="7"
+                ui:GroupBoxAssist.HeaderPadding="0"
                 Header="{Binding}"
                 Style="{StaticResource MaterialDesignCardGroupBox}">
                 <GroupBox.HeaderTemplate>
                     <DataTemplate>
-                        <!-- 清空命令在标题栏内占独立列，不使用负边距覆盖消息区与标题。 -->
-                        <Grid>
+                        <!-- 保留标题栏原高度。清空按钮独占右列，悬浮背景贴合卡片边缘，不遮挡居中的标题。 -->
+                        <Grid Height="34">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition />
                                 <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition MinWidth="72" />
+                                <ColumnDefinition MinWidth="80" />
                             </Grid.ColumnDefinitions>
                             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                                 <ui:PackIcon Kind="MessageAlertOutline" VerticalAlignment="Center" />
                                 <snet:TextBlockEx Margin="5,0,0,0" Text="{snet:Loc 信息}" VerticalAlignment="Center" />
                             </StackPanel>
-                            <uis:Button Grid.Column="2" Command="{Binding Clear}" Appearance="Transparent"
-                                        HorizontalAlignment="Right" Padding="5,0" MinHeight="0" Height="20">
+                            <uis:Button
+                                Grid.Column="2"
+                                Width="80"
+                                Height="Auto"
+                                HorizontalAlignment="Right"
+                                VerticalAlignment="Stretch"
+                                Padding="0"
+                                ui:ButtonAssist.CornerRadius="0,5,0,0"
+                                AutomationProperties.Name="{snet:Loc 清空}"
+                                Command="{Binding Clear}"
+                                Foreground="{DynamicResource MaterialDesign.Brush.Foreground}"
+                                Style="{StaticResource MaterialDesignFlatSecondaryButton}">
                                 <StackPanel Orientation="Horizontal">
-                                    <uis:SymbolIcon Symbol="Eraser20" FontSize="15" />
-                                    <snet:TextBlockEx Margin="5,0,0,0" Text="{snet:Loc 清空}" />
+                                    <Image Width="15" Height="15" Source="{DynamicResource Clear}" />
+                                    <snet:TextBlockEx Margin="8,0,0,0" VerticalAlignment="Center" Text="{snet:Loc 清空}" />
                                 </StackPanel>
                             </uis:Button>
                         </Grid>

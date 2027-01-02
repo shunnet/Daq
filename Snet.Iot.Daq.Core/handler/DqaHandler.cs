@@ -119,10 +119,11 @@ namespace Snet.Iot.Daq.Core.handler
         /// 3. 使用 per-guid 字典管理事件委托，确保多设备场景下事件正确注册和注销
         /// </summary>
         /// <param name="guid">设备唯一标识符</param>
+        /// <param name="token">本次启动的取消令牌，停止订阅时中断等待和驱动连接。</param>
         /// <returns>DAQ 实例和操作结果的元组</returns>
-        private async Task<(IDaq operate, OperateResult result)> OpenAsync(string guid)
+        private async Task<(IDaq operate, OperateResult result)> OpenAsync(string guid, CancellationToken token = default)
         {
-            await _openGate.WaitAsync();
+            await _openGate.WaitAsync(token);
             try
             {
                 ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
@@ -156,8 +157,8 @@ namespace Snet.Iot.Daq.Core.handler
                     _infoHandlers[guid] = info;
                 }
 
-                OperateResult result = await operate.GetStatusAsync();
-                if (!result.Status) result = await operate.OnAsync();
+                OperateResult result = await operate.GetStatusAsync(token);
+                if (!result.Status) result = await operate.OnAsync(token);
                 return (operate, result);
             }
             finally { _openGate.Release(); }
@@ -335,10 +336,15 @@ namespace Snet.Iot.Daq.Core.handler
         /// <param name="address">待订阅的地址模型集合</param>
         /// <param name="autoPack">自动组包参数；null 表示不组包</param>
         /// <returns>操作结果，包含批量订阅成功/失败状态</returns>
-        public async Task<OperateResult> SubscribeAsync(string guid, List<IAddressModel> address, AddressAutoPackModel? autoPack = null)
+        public Task<OperateResult> SubscribeAsync(string guid, List<IAddressModel> address, AddressAutoPackModel? autoPack = null)
+            => SubscribeAsync(guid, address, autoPack, CancellationToken.None);
+
+        /// <summary>允许宿主在设备启动过程中中断连接、组包后的订阅与首批同步回调，保留原批量订阅接口。</summary>
+        public async Task<OperateResult> SubscribeAsync(string guid, List<IAddressModel> address,
+            AddressAutoPackModel? autoPack, CancellationToken token)
         {
             // 打开或获取设备实例
-            (IDaq operate, OperateResult result) open = await OpenAsync(guid);
+            (IDaq operate, OperateResult result) open = await OpenAsync(guid, token);
 
             if (!open.result.Status)
             {
@@ -346,6 +352,7 @@ namespace Snet.Iot.Daq.Core.handler
             }
 
             // 执行组包功能；组包成功后订阅组包后的地址（取消订阅时须用同一组包结果，否则订阅项残留）
+            token.ThrowIfCancellationRequested();
             Address add = address.AddressConvert();
             if (autoPack != null)
             {
@@ -361,7 +368,7 @@ namespace Snet.Iot.Daq.Core.handler
                         if (addPack != null)
                         {
                             // 只有订阅成功才能替换上次有效的组包记录；失败时仍需能取消原订阅。
-                            var subscription = await open.operate.SubscribeAsync(addPack);
+                            var subscription = await open.operate.SubscribeAsync(addPack, token);
                             if (subscription.Status) _packedAdd[guid] = addPack;
                             return subscription;
                         }
@@ -373,7 +380,7 @@ namespace Snet.Iot.Daq.Core.handler
                 return OperateResult.CreateFailureResult("此驱动目前不支持地址自动组包".GetLanguageValue(Core.LanguageOperate) ?? "此驱动目前不支持地址自动组包");
             }
             // 批量订阅地址（未组包）
-            return await open.operate.SubscribeAsync(add);
+            return await open.operate.SubscribeAsync(add, token);
         }
 
         /// <summary>

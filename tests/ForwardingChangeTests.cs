@@ -21,6 +21,68 @@ public sealed class ForwardingChangeTests
     /// <summary>仅读取测试设备持有的私有实例成员。</summary>
     private const BindingFlags Instance = BindingFlags.NonPublic | BindingFlags.Instance;
 
+    /// <summary>从宿主实际使用的路由中读取主题，验证在途批次与配置变更的发布边界。</summary>
+    private static string PublishedTopic(object owner)
+    {
+        Assert.True(Field<ForwardingIndex>(owner, "_addressIndex").TryGetValue("D0", out var point, out _));
+        return point.Topic;
+    }
+
+    /// <summary>普通地址复用绑定，同名地址兼容各宿主原有规则，索引构建不能更改源快照或混淆大小写。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ForwardingIndexPreservesExistingBindings(bool mergeDuplicateTargets)
+    {
+        var bindings = new ConcurrentDictionary<IAddressModel, List<PluginConfigModel>>();
+        for (int i = 0; i < 3; i++)
+            bindings[new AddressModelCore { Address = "D0" }] = [new PluginConfigModel { Name = $"Mq{i}" }];
+        var other = new AddressModelCore { Address = "d0" };
+        bindings[other] = [];
+        var duplicates = bindings.Where(pair => pair.Key.Address == "D0").ToArray();
+        var graph = new CommunicationGraph("fixture", new() { Name = "test" }, bindings, false);
+        var index = new ForwardingIndex(graph, bindings, mergeDuplicateTargets);
+
+        Assert.True(index.TryGetValue("D0", out var point, out var targets));
+        Assert.Same(duplicates[^1].Key, point);
+        if (mergeDuplicateTargets) Assert.Equal(duplicates.SelectMany(pair => pair.Value), targets);
+        else Assert.Same(duplicates[^1].Value, targets);
+        Assert.All(duplicates, pair => Assert.Single(pair.Value));
+        Assert.True(index.TryGetValue("d0", out var independent, out var empty));
+        Assert.Same(other, independent);
+        Assert.Same(bindings[other], empty);
+        Assert.False(index.TryGetValue("D1", out _, out _));
+        Assert.True(index.UsesPlugin(new HashSet<string> { "mq0" }));
+        Assert.False(index.UsesPlugin(new HashSet<string> { "mq4" }));
+    }
+
+    /// <summary>调整转发时复制点位对象并重排顺序，质量必须沿用当前会话的下标，不能按新字典顺序写入。</summary>
+    [Fact]
+    public void RoutesShareQualityPositionsAcrossReorderedBindings()
+    {
+        var bindings = new ConcurrentDictionary<IAddressModel, List<PluginConfigModel>>();
+        for (var i = 0; i < 128; i++) bindings[new AddressModelCore { Address = $"D{i}" }] = [];
+        var graph = new CommunicationGraph("fixture", new() { Name = "test" }, bindings, false);
+        var index = new ForwardingIndex(graph, DeviceSettings.Snapshot(bindings), mergeDuplicateTargets: false);
+        var good = new AddressValue { Quality = QualityType.Normal };
+        foreach (var address in bindings.Keys)
+        {
+            Assert.True(index.RecordSample(address.Address, good, out var point, out var targets));
+            Assert.Equal(address.Address, point?.Address);
+            Assert.NotNull(targets);
+            graph.RecordPoint(address.Address, false);
+        }
+        Assert.Equal(0, graph.TraySnapshot(true, new(), 0, []).Valid);
+        Assert.True(index.RecordSample("missing", good, out var missing, out _));
+        Assert.Null(missing);
+        Assert.True(index.RecordSample("D0", good, out _, out _));
+        Assert.Equal(1, graph.TraySnapshot(true, new(), 0, []).Valid);
+
+        var batch = new AddressValue { Quality = QualityType.Exception, AddressExtendParam = new List<BytesModel> { new() { Address = "D0" } } };
+        Assert.False(index.RecordSample("batch", batch, out _, out _));
+        Assert.Equal(0, graph.TraySnapshot(true, new(), 0, []).Valid);
+    }
+
     /// <summary>大量地址复用同一目标时摘要长度恒定，更改历史副本中的参数也必须被识别。</summary>
     [Fact]
     public void CompactSignaturesKeepRepeatedTargetParametersOutOfPerPointData()
@@ -209,12 +271,183 @@ public sealed class ForwardingChangeTests
         Assert.True(model.IsRun);
     }
 
-    /// <summary>热切换正在等待依赖停采令牌的插件。真实停采命令应能进入，取消发送并正常关闭，不被挂起的更新重启。</summary>
-    /// <param name="shutdown">真模拟整个控制台退出，假使用单台设备的手动停采命令。</param>
+    /// <summary>慢目标按序清空旧批次。另一目标仍能处理下一批，改主题和移除旧连接须等待两轮旧发送全部结束。</summary>
+    /// <param name="web">分别使用 Web 与 WPF 的正式采集、配置刷新和释放入口。</param>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task WpfStopCanCancelAnInFlightSendDuringForwardingRefresh(bool shutdown)
+    public async Task SlowTargetCannotBlockHealthyBatchesOrLoseQueuedMessagesOnRefresh(bool web)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var timeout = TimeSpan.FromSeconds(5);
+        var (device, point, obsolete, retained) = Device();
+        await using IAsyncDisposable host = web
+            ? new DeviceRuntime(device, () => null, _ => { }, _ => { }, new LocalizationService(), new object())
+            : new ConsoleDeviceModel(_ => "fixture", () => null);
+        Task Apply() => host is DeviceRuntime runtime
+            ? typeof(DeviceRuntime).GetMethod("ApplySettingsAsync", Instance)!
+                .CreateDelegate<Func<IProjectTreeViewModel, IReadOnlySet<string>, IReadOnlyDictionary<string, string>, Task>>(runtime)
+                (device, new HashSet<string>(), new Dictionary<string, string>())
+            : ((ConsoleDeviceModel)host).SettingsAsync(device, (_, _) => Task.CompletedTask, _ => Task.CompletedTask, new HashSet<string>());
+        await Apply();
+        var config = web ? Field<PluginConfigModel>(host, "_daqConfig")
+            : (PluginConfigModel)typeof(ConsoleDeviceModel).GetProperty("DaqData", Instance)!.GetValue(host)!;
+        var handler = await DqaHandler.InstanceAsync(config, token);
+        var driver = new FakeDaq();
+        Field<ConcurrentDictionary<string, IDaq>>(handler, "icoDaq")[config.Guid] = driver;
+        if (host is DeviceRuntime webRuntime) await webRuntime.CollectAsync();
+        else await ((ConsoleDeviceModel)host).Collect.ExecuteAsync(null);
+        Assert.Equal(1, driver.Subscriptions);
+
+        var cache = Field<ConcurrentDictionary<string, MqHandler>>(host, web ? "_mqHandlers" : "mqHandlers");
+        var slow = Attach<SequencedMq>(cache, obsolete);
+        var healthy = Attach<SequencedMq>(cache, retained);
+        var first = new TaskCompletionSource<OperateResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var second = new TaskCompletionSource<OperateResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        slow.Replies = [first.Task, second.Task];
+        Task refresh;
+        try
+        {
+            await driver.PublishRawAsync(Sample(1)).WaitAsync(timeout, token);
+            await Task.WhenAll(slow.Received.Task, healthy.Received.Task).WaitAsync(timeout, token);
+            await driver.PublishRawAsync(Sample(2)).WaitAsync(timeout, token);
+            await healthy.SecondReceived.Task.WaitAsync(timeout, token);
+            Assert.False(slow.SecondReceived.Task.IsCompleted);
+            Assert.Single(slow.Messages);
+            Assert.Equal(2, healthy.Messages.Count);
+
+            point.Topic = "after";
+            device.Details[0].Children.RemoveAt(0);
+            refresh = Apply();
+            Assert.False(refresh.IsCompleted);
+            Assert.Equal("before", PublishedTopic(host));
+            first.SetResult(OperateResult.CreateSuccessResult("first"));
+            await slow.SecondReceived.Task.WaitAsync(timeout, token);
+            Assert.False(refresh.IsCompleted);
+            Assert.Equal("before", PublishedTopic(host));
+            Assert.Equal(0, slow.DisposeCount);
+            Assert.Equal(2, slow.Messages.Count);
+            for (int i = 0; i < 2; i++)
+            {
+                Assert.Equal("before", slow.Messages[i].Topic);
+                Assert.Equal("before", healthy.Messages[i].Topic);
+                Assert.Same(healthy.Messages[i].Content, slow.Messages[i].Content);
+                using var payload = System.Text.Json.JsonDocument.Parse(slow.Messages[i].Content);
+                Assert.Equal(i + 1, payload.RootElement.GetProperty("ResultValue").GetInt32());
+            }
+        }
+        finally
+        {
+            first.TrySetResult(OperateResult.CreateSuccessResult("cleanup"));
+            second.TrySetResult(OperateResult.CreateSuccessResult("second"));
+        }
+
+        await refresh.WaitAsync(timeout, token);
+        Assert.Equal("after", PublishedTopic(host));
+        Assert.Equal(1, slow.DisposeCount);
+        Assert.Equal(0, healthy.DisposeCount);
+        Assert.Equal(retained.Guid, Assert.Single(cache).Key);
+        Assert.Equal(2, cache[retained.Guid].SentCount);
+        await driver.PublishRawAsync(Sample(3)).WaitAsync(timeout, token);
+        await healthy.ThirdReceived.Task.WaitAsync(timeout, token);
+        Assert.Equal("after", healthy.Messages[2].Topic);
+        Assert.Equal(2, slow.Messages.Count);
+        Assert.Equal(1, driver.Subscriptions);
+        Assert.Equal(0, driver.Disposals);
+    }
+
+    /// <summary>驱动在订阅返回前连续首报，慢目标占住第一个批次。停止必须在取得操作门前解开第 65 批的等待。</summary>
+    /// <param name="web">分别经过 Web 运行时和 WPF 设备模型的正式订阅入口。</param>
+    /// <param name="dispose">测试直接释放及普通停采两条取消路径。</param>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task StopInterruptsBackpressureBeforeSubscribeReturns(bool web, bool dispose)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var timeout = TimeSpan.FromSeconds(10);
+        var (device, _, target, _) = Device();
+        device.Details[0].Children.RemoveAt(1);
+        await using IAsyncDisposable host = web
+            ? new DeviceRuntime(device, () => null, _ => { }, _ => { }, new LocalizationService(), new object())
+            : new ConsoleDeviceModel(_ => "fixture", () => null);
+        if (host is ConsoleDeviceModel model)
+            await model.SettingsAsync(device, (_, _) => Task.CompletedTask, _ => Task.CompletedTask, new HashSet<string>());
+        var config = web ? Field<PluginConfigModel>(host, "_daqConfig")
+            : (PluginConfigModel)typeof(ConsoleDeviceModel).GetProperty("DaqData", Instance)!.GetValue(host)!;
+        var handler = await DqaHandler.InstanceAsync(config, token);
+        var driver = new FakeDaq();
+        Field<ConcurrentDictionary<string, IDaq>>(handler, "icoDaq")[config.Guid] = driver;
+        var cache = Field<ConcurrentDictionary<string, MqHandler>>(host, web ? "_mqHandlers" : "mqHandlers");
+        var slow = Attach(cache, target);
+        var reply = new TaskCompletionSource<OperateResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        slow.Response = reply.Task;
+        slow.ObserveCancellation = true;
+
+        // 将第 65 次实际发布的任务交给断言，避免用固定等待时长猜测队列是否已经填满。
+        var full = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
+        driver.DuringSubscribeAsync = async _ =>
+        {
+            await driver.PublishRawAsync(Sample(1));
+            await slow.Received.Task.WaitAsync(timeout, token);
+            for (int i = 2; i <= 64; i++) await driver.PublishRawAsync(Sample(i));
+            var pending = driver.PublishRawAsync(Sample(65));
+            full.SetResult(pending);
+            await pending;
+        };
+        try
+        {
+            var start = host is DeviceRuntime runtime ? runtime.CollectAsync() : ((ConsoleDeviceModel)host).Collect.ExecuteAsync(null);
+            var waiting = await full.Task.WaitAsync(timeout, token);
+            var metrics = host is DeviceRuntime service ? service.Metrics : ((ConsoleDeviceModel)host).Metrics;
+            Assert.Equal(64, metrics.Snapshot().PendingBatches);
+            Assert.False(waiting.IsCompleted);
+            Assert.False(start.IsCompleted);
+            Assert.True(slow.SendToken.CanBeCanceled);
+            Assert.False(slow.SendToken.IsCancellationRequested);
+
+            var stop = dispose ? host.DisposeAsync().AsTask() : host is DeviceRuntime active
+                ? active.StopAsync() : ((ConsoleDeviceModel)host).Stop.ExecuteAsync(null);
+            await Task.WhenAll(start, stop, waiting).WaitAsync(timeout, token);
+            Assert.False(reply.Task.IsCompleted);
+            AssertCancelledOnce(slow);
+            Assert.Empty(cache);
+            Assert.Equal(1, driver.Subscriptions);
+            Assert.Equal(1, driver.Disposals);
+            Assert.False(host is DeviceRuntime stopped ? stopped.IsRun : ((ConsoleDeviceModel)host).IsRun);
+            var result = metrics.Snapshot();
+            Assert.Equal(64, result.AcceptedBatches);
+            Assert.Equal(0, result.PendingBatches);
+            Assert.Equal(0, result.PendingPoints);
+            Assert.True(result.CancelledBatches >= 64);
+        }
+        finally
+        {
+            // 接纳或取消实现若退化，主动解除模拟插件，保证测试失败也能收回订阅与操作门。
+            reply.TrySetResult(OperateResult.CreateSuccessResult("cleanup"));
+        }
+    }
+
+    /// <summary>所有已进入插件的目标都要观察到停采取消，各发送一次且仅释放一次。</summary>
+    private static void AssertCancelledOnce(ControlledMq plugin)
+    {
+        Assert.True(plugin.SendToken.IsCancellationRequested);
+        Assert.Equal(plugin.ThrowOnCancellation ? 1 : 0, plugin.CancellationFailures);
+        Assert.Equal("before", Assert.Single(plugin.Messages).Topic);
+        Assert.Equal(1, plugin.DisposeCount);
+    }
+
+    /// <summary>热切换正在等待依赖停采令牌的插件。真实停采命令应能进入，取消发送并正常关闭，不被挂起的更新重启。</summary>
+    /// <param name="shutdown">真模拟整个控制台退出，假使用单台设备的手动停采命令。</param>
+    /// <param name="faultyCancellation">首个目标的取消回调是否抛错，第二个目标仍应观察到取消并释放。</param>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task WpfStopCanCancelAnInFlightSendDuringForwardingRefresh(bool shutdown, bool faultyCancellation)
     {
         var token = TestContext.Current.CancellationToken;
         using var stopping = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -232,6 +465,7 @@ public sealed class ForwardingChangeTests
         var cache = Field<ConcurrentDictionary<string, MqHandler>>(model, "mqHandlers");
         var targets = new[] { Attach(cache, first), Attach(cache, second) };
         var blocked = new TaskCompletionSource<OperateResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        targets[0].ThrowOnCancellation = faultyCancellation;
         foreach (var plugin in targets)
         {
             plugin.Response = blocked.Task;
@@ -240,7 +474,8 @@ public sealed class ForwardingChangeTests
         try
         {
             await driver.PublishRawAsync(Sample());
-            await Task.WhenAny(targets.Select(plugin => plugin.Received.Task)).WaitAsync(TimeSpan.FromSeconds(5), token);
+            await Task.WhenAll(targets.Select(plugin => plugin.Received.Task)).WaitAsync(TimeSpan.FromSeconds(5), token);
+            Assert.All(targets, plugin => Assert.False(plugin.SendToken.IsCancellationRequested));
             point.Topic = "new-topic";
             var update = Apply();
             Assert.False(update.IsCompleted);
@@ -249,10 +484,9 @@ public sealed class ForwardingChangeTests
             Assert.False(model.IsRun);
             Assert.Equal(1, driver.Subscriptions);
             Assert.Equal(1, driver.Disposals);
-            Assert.Equal("new-topic", Field<ConcurrentDictionary<string, IAddressModel>>(model, "_addressIndex")["D0"].Topic);
+            Assert.Equal("new-topic", PublishedTopic(model));
             Assert.Empty(cache);
-            Assert.All(targets, plugin => Assert.Equal(1, plugin.DisposeCount));
-            Assert.Single(targets.SelectMany(plugin => plugin.Messages));
+            Assert.All(targets, AssertCancelledOnce);
         }
         finally { blocked.TrySetResult(OperateResult.CreateSuccessResult("cleanup")); }
     }
@@ -304,10 +538,13 @@ public sealed class ForwardingChangeTests
 
     /// <summary>Web 管理器全停或退出时，在途发送正在等待停止令牌，热更新不能反向阻止管理器发出停止请求。</summary>
     /// <param name="dispose">释放整个管理器，或只执行全停并验证后续同步可继续。</param>
+    /// <param name="faultyCancellation">首个目标的取消回调是否抛错，第二个目标仍应观察到取消并释放。</param>
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public Task WebShutdownInterruptsQueuedRefreshBeforeAwaitingConsumers(bool dispose) =>
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public Task WebShutdownInterruptsQueuedRefreshBeforeAwaitingConsumers(bool dispose, bool faultyCancellation) =>
         WebStateFixture.WithStateAsync(async (state, log) =>
         {
             var token = TestContext.Current.CancellationToken;
@@ -319,6 +556,7 @@ public sealed class ForwardingChangeTests
             var cache = Field<ConcurrentDictionary<string, MqHandler>>(runtime, "_mqHandlers");
             var targets = new[] { Attach(cache, first), Attach(cache, second) };
             var blocked = new TaskCompletionSource<OperateResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+            targets[0].ThrowOnCancellation = faultyCancellation;
             foreach (var plugin in targets)
             {
                 plugin.Response = blocked.Task;
@@ -338,15 +576,15 @@ public sealed class ForwardingChangeTests
             typeof(DeviceRuntime).GetField("_consumeTask", Instance)!.SetValue(runtime, consumer);
             try
             {
-                await Task.WhenAny(targets.Select(plugin => plugin.Received.Task)).WaitAsync(TimeSpan.FromSeconds(5), token);
+                await Task.WhenAll(targets.Select(plugin => plugin.Received.Task)).WaitAsync(TimeSpan.FromSeconds(5), token);
+                Assert.All(targets, plugin => Assert.False(plugin.SendToken.IsCancellationRequested));
                 point.Topic = "last-topic";
                 var refresh = manager.SyncFromProjectsAsync(state);
                 var stop = dispose ? manager.DisposeAsync().AsTask() : manager.StopAllAsync();
                 await Task.WhenAll(refresh, stop).WaitAsync(TimeSpan.FromSeconds(5), token);
                 Assert.False(runtime.IsRun);
                 Assert.Empty(cache);
-                Assert.All(targets, plugin => Assert.Equal(1, plugin.DisposeCount));
-                Assert.Single(targets.SelectMany(plugin => plugin.Messages));
+                Assert.All(targets, AssertCancelledOnce);
                 if (dispose) Assert.Empty(manager.Runtimes);
                 else
                 {
@@ -355,7 +593,7 @@ public sealed class ForwardingChangeTests
                     await manager.SyncFromProjectsAsync(state);
                     Assert.Equal("next-round", CurrentTopic());
                 }
-                string CurrentTopic() => Field<ConcurrentDictionary<string, IAddressModel>>(runtime, "_addressIndex")["D0"].Topic;
+                string CurrentTopic() => PublishedTopic(runtime);
             }
             finally { blocked.TrySetResult(OperateResult.CreateSuccessResult("cleanup")); }
         });
@@ -470,18 +708,22 @@ public sealed class ForwardingChangeTests
     }
 
     /// <summary>每次都创建独立采样，验证复用范围不超出单次发送。</summary>
-    private static ConcurrentDictionary<string, AddressValue> Sample() => new()
+    private static ConcurrentDictionary<string, AddressValue> Sample(int reading = 42) => new()
     {
-        ["D0"] = new() { AddressName = "D0", ResultValue = 42, Quality = QualityType.Normal }
+        ["D0"] = new() { AddressName = "D0", ResultValue = reading, Quality = QualityType.Normal }
     };
 
     /// <summary>直接在本设备独占连接缓存中注入 IMq，不替换正式计时、消费、序列化和清理逻辑。</summary>
     private static ControlledMq Attach(ConcurrentDictionary<string, MqHandler> cache, PluginConfigModel target)
+        => Attach<ControlledMq>(cache, target);
+
+    /// <summary>需要区分多批回执时，复用同一装配过程注入可独立控制回复的插件。</summary>
+    private static T Attach<T>(ConcurrentDictionary<string, MqHandler> cache, PluginConfigModel target) where T : ControlledMq
     {
-        var connection = DispatchProxy.Create<IMq, ControlledMq>();
+        var connection = DispatchProxy.Create<IMq, T>();
         var handler = cache[target.Guid] = MqHandler.CreateScoped(target);
         Field<ConcurrentDictionary<string, IMq>>(handler, "icoMq")[target.Guid] = connection;
-        return (ControlledMq)(object)connection;
+        return (T)(object)connection;
     }
 
     /// <summary>仅为测试取出宿主已有的通道、图谱和缓存，避免扩大运行时公共接口。</summary>

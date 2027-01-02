@@ -14,6 +14,75 @@ namespace Snet.Iot.Daq.Tests;
 /// <summary>只测内存中的实际图谱及帧传输，不启动插件、网络和计时器。可设置 SNET_DAQ_GRAPH_SCALE=1 运行十万点版本。</summary>
 public sealed class GraphScaleTests(ITestOutputHelper output)
 {
+    /// <summary>
+    /// 同一宿主四个窗口相邻刷新。直接读取和共享读取使用相同设备、连接、查询顺序与次数，
+    /// 仅计取帧热路径，不含设备构建、序列化、浏览器和网络。墙钟数据只报告，不作为环境相关的硬断言。
+    /// </summary>
+    [Fact]
+    public async Task NeighboringWindowsCompareTheSameCountersWithBoundedAllocation()
+    {
+        const int windows = 4;
+        const int rounds = 120;
+        var count = Environment.GetEnvironmentVariable("SNET_DAQ_GRAPH_SCALE") == "1" ? 128 : 8;
+        var targets = Enumerable.Range(0, 8).Select(i => new PluginConfigModel
+        {
+            Name = "fixture", Index = i, Type = PluginType.Mq
+        }).ToList();
+        var sources = new GraphSource[count];
+        var handlers = new List<MqHandler>();
+        var host = new object();
+        try
+        {
+            for (int i = 0; i < count; i++)
+            {
+                var graph = new CommunicationGraph($"fixture{i}", new() { Name = "fixture" }, new()
+                {
+                    [new AddressModelCore { Address = "D0" }] = targets
+                }, false);
+                var connections = new ConcurrentDictionary<string, MqHandler>();
+                foreach (var target in targets)
+                {
+                    var handler = MqHandler.CreateScoped(target);
+                    handlers.Add(handler);
+                    connections[target.Guid] = handler;
+                }
+                sources[i] = new GraphSource(graph, true, connections, 10);
+            }
+
+            foreach (bool share in new[] { false, true })
+            {
+                var sessions = Enumerable.Range(0, windows)
+                    .Select(_ => share ? new GraphSession(host) : new GraphSession()).ToArray();
+                try
+                {
+                    for (int i = 0; i < 8; i++)
+                        foreach (var session in sessions) _ = session.NextDelta(null, sources);
+                    var started = Stopwatch.GetTimestamp();
+                    var allocated = GC.GetAllocatedBytesForCurrentThread();
+                    for (int i = 0; i < rounds; i++)
+                        foreach (var session in sessions) _ = session.NextDelta(null, sources);
+                    var bytes = Report($"shared={share} windows={windows} devices={count} branches={targets.Count} rounds={rounds}",
+                        started, allocated);
+                    Assert.InRange(bytes / (rounds * windows), 1L, 1024L);
+                    foreach (var session in sessions)
+                    {
+                        Assert.Equal(rounds + 8, session.Sequence);
+                        var last = JsonSerializer.SerializeToElement(session.NextDelta(null, sources));
+                        Assert.Empty(last.GetProperty("changes").EnumerateArray());
+                    }
+                }
+                finally
+                {
+                    foreach (var session in sessions) session.Dispose();
+                }
+            }
+        }
+        finally
+        {
+            foreach (var handler in handlers) await handler.DisposeAsync();
+        }
+    }
+
     /// <summary>同一设备的全部点绑定同一组二十个目标。量化数据只上报，断言约束帧结构、分配上界与快照行为。</summary>
     [Fact]
     public void SharedTargetsUseBoundedFramesAndPreserveQuality()
