@@ -7,7 +7,69 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const source = fs.readFileSync(path.join(__dirname, '../Snet.Iot.Daq.Core/graph/communication.js'), 'utf8')
     .replace(/^export /gm, '');
-const load = context => vm.runInNewContext(source + '\n({ routeParameter, routeSection, buildMap, createRouteClip, createCompanionClock })', { performance, ...context });
+const load = context => vm.runInNewContext(source + '\n({ routeParameter, routeSection, buildMap, createRouteClip, createCompanionClock, paintRoute, refreshMap })', { performance, ...context });
+
+test('四层光尾分别判定可见范围，保留半程边界处的圆头及下条轨道的实线端帽', () => {
+    const { paintRoute } = load();
+    const masks = [[0, 370, 130, 0], [0, 410, 90, 0], [0, 460, 40, 0], [0, 480, 20, 0]];
+    const route = { color: 'blue', path: {}, length: 1000, span: 100, masks, rate: 1, start: 0, offset: 0, delay: 0 };
+    const strokes = [];
+    const ctx = {
+        lineCap: 'butt', dash: [],
+        setLineDash(mask) { this.dash = mask; },
+        stroke() { strokes.push([this.dash[2] ?? 0, this.lineCap, this.strokeStyle]); }
+    };
+    for (const [now, count] of [[0,4], [123,4], [124,3], [143,3], [144,2], [193,2], [194,1],
+        [233,1], [234,0], [496,0], [497,4], [500,4], [1194,1]]) {
+        strokes.length = 0;
+        paintRoute(ctx, route, now, 'white', 'navy');
+        assert.deepEqual(strokes, [
+            [0, 'butt', 'blue'], [0, 'butt', 'blue'], [130, 'butt', 'blue'], [90, 'butt', 'blue'],
+            [40, 'round', 'blue'], [20, 'butt', 'white']
+        ].slice(0, 2 + count));
+        assert.equal(ctx.dash.length, 0);
+        assert.equal(ctx.lineCap, 'butt');
+    }
+});
+
+test('密集连线复用全长，速率计数变化不改样式，告警、变频和重新上线及时刷新', () => {
+    const { refreshMap } = load();
+    let measures = 0, writes = 0, redraws = 0;
+    const classes = new Set();
+    const g = {
+        dataset: { from: '0', to: '0' },
+        querySelector: () => ({ getTotalLength() { measures++; return 600; } }),
+        classList: { toggle(name, on) { writes++; if (on) classes.add(name); else classes.delete(name); } },
+        style: { setProperty() { writes++; } }
+    };
+    const visible = {
+        geometry: new WeakMap(), edges: [g], sources: [], targets: [],
+        routes: { update(changed) { if (changed) redraws++; } }
+    };
+    const edge = { state: 0, live: true, rate: 1 };
+    const device = { frequency: 1, targets: [edge] };
+    const draw = () => refreshMap({}, [device], [], {}, visible);
+    draw();
+    assert.deepEqual([measures, writes, redraws], [1, 5, 1]);
+    edge.rate = 222;
+    draw();
+    assert.deepEqual([measures, writes, redraws], [1, 5, 1]);
+    edge.state = 2;
+    draw();
+    assert.ok(classes.has('warning'));
+    device.frequency = 12;
+    draw();
+    assert.deepEqual([measures, writes, redraws], [1, 10, 3]);
+    edge.live = false;
+    edge.state = 3;
+    draw();
+    assert.deepEqual([...classes], ['fail']);
+    edge.live = true;
+    edge.state = 0;
+    draw();
+    assert.deepEqual([...classes], ['live']);
+    assert.deepEqual([measures, writes, redraws], [1, 16, 5]);
+});
 
 test('同一时钟保留灯光和趋势相位，屏外跳帧，取消或原本暂停的动效不能被重新启动', () => {
     const { createCompanionClock } = load({});
@@ -37,6 +99,37 @@ test('同一时钟保留灯光和趋势相位，屏外跳帧，取消或原本�
     assert.equal(away.playState, 'running');
     assert.equal(stopped.playState, 'paused');
     assert.equal(clock.tick(500), false);
+});
+
+test('设备灯与外环共享一次位置测量，滚回来后按原始相位同时推进，移除的灯不再计时', () => {
+    const { createCompanionClock } = load({});
+    let reads = 0, top = 500;
+    const effect = { target: { getBoundingClientRect() { reads++; return { top, bottom: top + 10 }; } } };
+    const pair = ['led-breathe', 'led-ring'].map(animationName => ({
+        animationName, effect, playState: 'running', currentTime: 100,
+        pause() { this.playState = 'paused'; }, play() { this.playState = 'running'; }
+    }));
+    const clock = createCompanionClock(null, {
+        getAnimations: () => pair, getBoundingClientRect: () => ({ top: 0, bottom: 100 })
+    });
+    clock.refresh(200);
+    assert.equal(reads, 1);
+    assert.equal(clock.tick(250), false);
+    top = 20;
+    clock.refresh(300);
+    clock.tick(350);
+    clock.tick(400);
+    assert.equal(reads, 2);
+    assert.deepEqual(pair.map(a => a.currentTime), [300, 300]);
+    const removed = pair.pop();
+    removed.playState = 'idle';
+    clock.refresh(450);
+    clock.tick(500);
+    assert.equal(removed.currentTime, 300);
+    assert.equal(removed.playState, 'idle');
+    clock.restore(550);
+    assert.equal(pair[0].currentTime, 450);
+    assert.equal(pair[0].playState, 'running');
 });
 
 // 独立使用三次贝塞尔定义检查子段，避免仅验证裁切边界而漏掉控制点偏移。
@@ -129,6 +222,7 @@ test('跨屏连线按全长保留相位，滚动合帧、缩放、隐藏恢复�
         }
     };
     const edge = {
+        getAttribute: () => 'edge live',
         firstElementChild: {
             getPointAtLength: length => ({ x: 10, y: length }),
             getTotalLength: () => 10000,
@@ -184,6 +278,17 @@ test('跨屏连线按全长保留相位，滚动合帧、缩放、隐藏恢复�
     scroll(); run(220);
     assert.equal(bottom(), 5000);
     assert.equal(point(context.path.d, 1)[1], 10000);
+    // 机架仍在闪动、连线已全部停机时只更新灯光。静态轨道复用前一帧，告警或布局变化必须重绘。
+    const lamp = { currentTime: 0, pause() {} };
+    box.firstElementChild.getAnimations = () => [lamp];
+    edge.classList.contains = () => false;
+    clip.resume(); run(260);
+    const stopped = writes;
+    run(300);
+    assert.equal(lamp.currentTime, 40);
+    assert.equal(writes, stopped);
+    clip.update(true, false); run(340);
+    assert.ok(writes > stopped);
     scroll();
     clip.dispose();
     assert.ok(!scroll && !resize && !frame);

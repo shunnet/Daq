@@ -1,4 +1,5 @@
-﻿using Snet.Utility;
+﻿using System.Buffers;
+using Snet.Utility;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -37,6 +38,12 @@ internal sealed class MqSimplifiedValueConverter : JsonConverter<object>
         if (value is bool flag)
         {
             writer.WriteStringValue(flag ? "true"u8 : "false"u8);
+            return;
+        }
+
+        if (value is ArrayBufferWriter<byte> bufferValue)
+        {
+            writer.WriteStringValue(bufferValue.WrittenSpan);
             return;
         }
 

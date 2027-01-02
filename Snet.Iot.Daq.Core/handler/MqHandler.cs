@@ -109,6 +109,7 @@ namespace Snet.Iot.Daq.Core.handler
                         try { await connection.DisposeAsync().ConfigureAwait(false); }
                         catch (Exception ex) { errors.Add(ex); }
                     }
+                    Volatile.Write(ref _primary, null);
                     _states.Clear();
                     _dataHandlers.Clear();
                     _infoHandlers.Clear();
@@ -130,25 +131,46 @@ namespace Snet.Iot.Daq.Core.handler
         private readonly ConcurrentDictionary<string, MqConnectionState> _states = new();
 
         /// <summary>
+        /// 设备独占的处理器通常只服务一个目标。缓存首个状态对象而非已连接的插件，
+        /// 让信息事件、断线和重连立即影响后续发送。公开接口仍可用其他标识访问独立的状态。
+        /// </summary>
+        private MqConnectionState? _primary;
+
+        /// <summary>只读查询，不在热路径创建状态。首次发布和释放均在连接门内完成。</summary>
+        /// <param name="guid">本条消息的目标，按字典相同的大小写规则精确匹配。</param>
+        private MqConnectionState? FindState(string guid)
+        {
+            var primary = Volatile.Read(ref _primary);
+            return primary is not null && primary.Guid == guid ? primary : _states.GetValueOrDefault(guid);
+        }
+
+        /// <summary>
         /// 正常发送复用已通过检查的连接。初次使用、插件异常和发送失败后才进入连接门，
         /// 门内二次检查使并发调用只发起一次探测。所有消息仍交给 IMq，按实际生产结果记账。
         /// </summary>
         /// <param name="guid">目标唯一标识。</param>
         /// <param name="token">设备停采令牌，可取消等待、状态检查与打开操作。</param>
         /// <returns>连接成功时返回插件及空失败值；未打开时仅使用失败结果。</returns>
-        [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-        private async ValueTask<(IMq operate, OperateResult? failure)> OpenAsync(string guid, CancellationToken token = default)
+        private ValueTask<(IMq operate, OperateResult? failure)> OpenAsync(string guid, CancellationToken token = default)
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
             token.ThrowIfCancellationRequested();
-            if (_states.TryGetValue(guid, out var state) && state.Ready is { } ready) return (ready, null);
+            return FindState(guid)?.Ready is { } ready ? new((ready, null)) : ProbeAsync(guid, token);
+        }
 
+        /// <summary>仅首次打开及失效恢复需要异步等待。进入连接门后必须重新取状态，不能沿用门外的检查结果。</summary>
+        /// <param name="guid">需要探测的实际连接标识。</param>
+        /// <param name="token">设备停采令牌，不取消同一处理器中其他目标的操作。</param>
+        [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+        private async ValueTask<(IMq operate, OperateResult? failure)> ProbeAsync(string guid, CancellationToken token)
+        {
             await _openGate.WaitAsync(token);
             try
             {
                 ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
                 token.ThrowIfCancellationRequested();
-                state ??= _states.GetOrAdd(guid, static _ => new MqConnectionState());
+                var state = _states.GetOrAdd(guid, static id => new MqConnectionState(id));
+                if (_primary is null) Volatile.Write(ref _primary, state);
                 if (state.Ready is { } opened) return (opened, null);
                 if (!state.CanProbe(out var generation))
                 {
@@ -280,7 +302,9 @@ namespace Snet.Iot.Daq.Core.handler
             string? unpackedAddress = null)
         {
             if (plugins.Count == 0 || token.IsCancellationRequested) return;
-            var payload = SerializeValue(address, value, deviceSnPrefix);
+            var utf8 = plugins.Count == 1 && handlers.TryGetValue(plugins[0].Guid, out var only)
+                && only.CanSendUtf8(plugins[0].Guid) && (unpackedAddress is null ? address.EncodingType : value.EncodingType) == EncodingType.UTF8;
+            var payload = SerializePayload(address, value, deviceSnPrefix, utf8);
             var encoding = unpackedAddress is null ? address.EncodingType : value.EncodingType;
             var name = unpackedAddress ?? address.Address;
             foreach (var plugin in plugins)
@@ -318,18 +342,18 @@ namespace Snet.Iot.Daq.Core.handler
         /// <summary>发送设备批次内已生成的报文。调用方按目标顺序等待并报告每次结果，不缓存插件的返回对象。</summary>
         /// <param name="guid">本次消息绑定的目标。</param>
         /// <param name="topic">逻辑地址配置的主题。</param>
-        /// <param name="payload">同一条采样在多个目标间共享的不可变字符串。</param>
+        /// <param name="payload">序列化快照，多个目标间只共享不可变字符串。</param>
         /// <param name="encoding">直采使用配置编码，解包使用子点编码。</param>
         /// <param name="token">当前订阅的停止令牌。</param>
         /// <returns>实际发送结果或未发送的失败原因。调用方必须就地等待一次。</returns>
-        internal ValueTask<OperateResult> ProducePayloadAsync(string guid, string topic, string payload, EncodingType encoding,
+        internal ValueTask<OperateResult> ProducePayloadAsync(string guid, string topic, MqPayload payload, EncodingType encoding,
             CancellationToken token) => ProduceCoreAsync(guid, token, topic: topic, payload: payload, encoding: encoding);
 
         /// <summary>单目标公开调用成功连接后再序列化；批次调用直接复用已经生成的报文。生产失败不自动重发，避免重复投递。</summary>
         /// <remarks>若消息生产失败，下一条先检查连接，避免将错误主题等业务失败直接视为断线并跳过其他消息。</remarks>
         [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
         private async ValueTask<OperateResult> ProduceCoreAsync(string guid, CancellationToken token, IAddressModel? address = null,
-            AddressValue? value = null, string? deviceSnPrefix = null, string? topic = null, string? payload = null, EncodingType encoding = default)
+            AddressValue? value = null, string? deviceSnPrefix = null, string? topic = null, MqPayload? payload = null, EncodingType encoding = default)
         {
             var started = Stopwatch.GetTimestamp();
             var success = false;
@@ -340,9 +364,13 @@ namespace Snet.Iot.Daq.Core.handler
                 if (open.failure is not null) return open.failure;
                 token.ThrowIfCancellationRequested();
                 sending = true;
-                var result = payload is null
-                    ? await ProduceValueAsync(open.operate, address!, value!, deviceSnPrefix)
-                    : await open.operate.ProduceAsync(topic!, payload, ResolveEncoding(encoding), token);
+                OperateResult result;
+                if (payload is not { } data)
+                    result = await ProduceValueAsync(open.operate, address!, value!, deviceSnPrefix);
+                else if (data.Utf8 is { } bytes && encoding == EncodingType.UTF8 && CanSendUtf8(guid, open.operate))
+                    result = await open.operate.ProduceAsync(topic!, bytes, token);
+                else
+                    result = await open.operate.ProduceAsync(topic!, data.Text, ResolveEncoding(encoding), token);
                 success = result.Status;
                 if (success) Interlocked.Increment(ref _sentCount);
                 return result;
@@ -370,8 +398,9 @@ namespace Snet.Iot.Daq.Core.handler
         private void RecordSendResult(long started, bool success)
         {
             var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            Interlocked.Exchange(ref _lastAttempt, now);
-            Interlocked.Exchange(ref _lastDurationMs, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+            // 时间戳和耗时只有覆盖写入，没有读改写。保留原子发布，在最后发布本次结果。
+            Volatile.Write(ref _lastAttempt, now);
+            Volatile.Write(ref _lastDurationMs, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
             if (success) Interlocked.CompareExchange(ref _onlineSince, now, 0);
             else Interlocked.Exchange(ref _onlineSince, 0);
             Volatile.Write(ref _lastSend, success ? 1 : -1);
@@ -390,6 +419,13 @@ namespace Snet.Iot.Daq.Core.handler
         /// <summary>只保存对默认编码的核对结果，不持有自定义编码实例。</summary>
         private static readonly bool UseDefaultUtf8 = ReferenceEquals(EncodingType.UTF8.GetEncoding(), Encoding.UTF8);
 
+        /// <summary>组装前核对已就绪目标，发送前再核对实际连接，排队期间断开或换用其他插件时按字符串发送。</summary>
+        /// <param name="guid">当前目标的连接标识。</param>
+        /// <param name="current">实际发送实例。组装时尚未打开连接，传空只查询当前已知能力。</param>
+        internal bool CanSendUtf8(string guid, IMq? current = null)
+            => UseDefaultUtf8 && FindState(guid) is { UsesSdkEncoding: true } state
+                && (current is null || ReferenceEquals(current, state.Ready));
+
         /// <summary>测试与正式转发共用地址的主题、序列化规则和字符编码，避免测试结果与实际报文不一致。</summary>
         /// <param name="mq">已经打开的传输插件。</param>
         /// <param name="address">当前逻辑点位的发送配置。</param>
@@ -406,11 +442,19 @@ namespace Snet.Iot.Daq.Core.handler
         /// <param name="deviceSnPrefix">设备路径前缀。</param>
         /// <returns>精简或完整格式的 JSON 消息。</returns>
         internal static string SerializeValue(IAddressModel address, AddressValue value, string? deviceSnPrefix)
+            => SerializePayload(address, value, deviceSnPrefix, false).Text;
+
+        /// <summary>构造实际发送快照，目标只影响输出表示，字段、枚举、SN 和动态值读取顺序完全共用。</summary>
+        /// <param name="address">逻辑点位配置及其精简开关。</param>
+        /// <param name="value">原始采样或解包子项。</param>
+        /// <param name="deviceSnPrefix">设备路径前缀。为空时沿用采样 SN。</param>
+        /// <param name="utf8">仅已就绪的单一目标可使用独占 UTF-8 数组。</param>
+        internal static MqPayload SerializePayload(IAddressModel address, AddressValue value, string? deviceSnPrefix, bool utf8)
         {
             string sn = string.IsNullOrEmpty(deviceSnPrefix) ? value.SN :
                 address is AddressModelCore point ? point.ForwardingSn(deviceSnPrefix) : deviceSnPrefix + address.Guid;
-            if (address.SimplifyValue) return MqSimplifiedPayload.Serialize(sn, value);
-            if (string.IsNullOrEmpty(deviceSnPrefix)) return value.ToJson(true);
+            if (address.SimplifyValue) return MqSimplifiedPayload.Serialize(sn, value, utf8);
+            if (string.IsNullOrEmpty(deviceSnPrefix)) return MqPayload.Serialize(value, utf8);
 
             // AddressValue 的构造函数会生成临时随机 SN 和时间，实际发送时两者都会被覆盖。
             // 借出前清空槽位，动态结果的 JSON 转换器即使在同一线程重入，也只能使用另一份模型。
@@ -425,7 +469,7 @@ namespace Snet.Iot.Daq.Core.handler
                 snapshot.Time = value.Time;
                 snapshot.SET(value);
                 snapshot.SN = sn;
-                return snapshot.ToJson(true);
+                return MqPayload.Serialize(snapshot, utf8);
             }
             finally
             {

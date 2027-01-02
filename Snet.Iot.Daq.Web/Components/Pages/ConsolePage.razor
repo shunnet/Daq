@@ -3,6 +3,7 @@
 @rendermode @(new InteractiveServerRenderMode(prerender: false))
 @inherits LocalizedComponentBase
 @using Microsoft.AspNetCore.Authorization
+@using System.Runtime.CompilerServices
 @using Snet.Iot.Daq.Web.Components.Shared
 @attribute [Authorize]
 @inject DeviceRuntimeManager RuntimeManager
@@ -60,21 +61,22 @@
         {
             @foreach (var rt in devices)
             {
+                var actions = _cardActions.GetOrAdd(rt, static (runtime, page) => page.CreateCardActions(runtime), this);
                 // 设备卡结构对齐 WPF ConsoleDevice.xaml：头=名称 / 采集操作行+分隔线 / 信息六行 / 底部=LED+操作菜单
                 <div @key="rt" class="device-card card">
                     <div class="device-head">
                         <i class="bi bi-hdd-stack"></i>
                         <span class="device-name">@rt.DeviceName</span>
                         <button class="btn btn-icon device-graph" title="@T("通信图谱")" aria-label="@T("通信图谱")"
-                                @onclick="() => OpenGraph(rt.Guid)"><i class="bi bi-diagram-3"></i></button>
+                                @onclick="actions.Graph"><i class="bi bi-diagram-3"></i></button>
                     </div>
                     @if (_isAdmin)
                     {
                         <div class="device-run">
                             <div class="device-actions">
-                                <button class="btn btn-icon device-act-collect" title="@T("采集")" disabled="@rt.IsRun" @onclick="() => CollectAsync(rt)"><i class="bi bi-play-fill"></i></button>
-                                <button class="btn btn-icon device-act-stop" title="@T("停止")" disabled="@(!rt.IsRun)" @onclick="() => StopAsync(rt)"><i class="bi bi-stop-fill"></i></button>
-                                <button class="btn btn-icon device-act-retry" title="@T("重试")" @onclick="() => RetryAsync(rt)"><i class="bi bi-arrow-clockwise"></i></button>
+                                <button class="btn btn-icon device-act-collect" title="@T("采集")" disabled="@rt.IsRun" @onclick="actions.Collect"><i class="bi bi-play-fill"></i></button>
+                                <button class="btn btn-icon device-act-stop" title="@T("停止")" disabled="@(!rt.IsRun)" @onclick="actions.Stop"><i class="bi bi-stop-fill"></i></button>
+                                <button class="btn btn-icon device-act-retry" title="@T("重试")" @onclick="actions.Retry"><i class="bi bi-arrow-clockwise"></i></button>
                             </div>
                         </div>
                     }
@@ -92,7 +94,7 @@
                         @if (_isAdmin)
                         {
                             <div class="device-more">
-                                <button class="btn btn-icon device-more-toggle" title="@T("操作")" @onclick="() => ToggleMore(rt)">
+                                <button class="btn btn-icon device-more-toggle" title="@T("操作")" @onclick="actions.More">
                                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16">
                                         <circle cx="5" cy="12" r="1.6" fill="currentColor" />
                                         <circle cx="12" cy="12" r="1.6" fill="currentColor" />
@@ -102,11 +104,11 @@
                                 @if (_moreOpen == rt.Guid)
                                 {
                                     <div class="device-more-menu">
-                                        <button @onclick="() => WebApiStartAsync(rt)"><i class="bi bi-play-circle"></i>@T("WebApi 启动")</button>
-                                        <button @onclick="() => WebApiStopAsync(rt)"><i class="bi bi-stop-circle"></i>@T("WebApi 停止")</button>
-                                        <button @onclick="() => WebApiExampleAsync(rt)"><i class="bi bi-braces"></i>@T("WebApi 请求示例")</button>
-                                        <button disabled="@rt.IsSoftStart" @onclick="() => SoftCollectAsync(rt, true)"><i class="bi bi-star"></i>@T("添加软启采集")</button>
-                                        <button disabled="@(!rt.IsSoftStart)" @onclick="() => SoftCollectAsync(rt, false)"><i class="bi bi-slash-circle"></i>@T("取消软启采集")</button>
+                                        <button @onclick="actions.WebApiStart"><i class="bi bi-play-circle"></i>@T("WebApi 启动")</button>
+                                        <button @onclick="actions.WebApiStop"><i class="bi bi-stop-circle"></i>@T("WebApi 停止")</button>
+                                        <button @onclick="actions.WebApiExample"><i class="bi bi-braces"></i>@T("WebApi 请求示例")</button>
+                                        <button disabled="@rt.IsSoftStart" @onclick="actions.SoftStart"><i class="bi bi-star"></i>@T("添加软启采集")</button>
+                                        <button disabled="@(!rt.IsSoftStart)" @onclick="actions.CancelSoftStart"><i class="bi bi-slash-circle"></i>@T("取消软启采集")</button>
                                     </div>
                                 }
                             </div>
@@ -132,6 +134,28 @@
 
 <Toast />
 @code {
+    /// <summary>
+    /// 操作与当前电路、设备实例一一对应。状态刷新复用委托，避免 Blazor 每轮替换所有按钮的事件编号。
+    /// 弱键与卡片使用同一实例，设备删除后不延长其寿命，同一标识重新加入时也不会误操作旧设备。
+    /// </summary>
+    private readonly ConditionalWeakTable<DeviceRuntime, ConsoleCardActions> _cardActions = new();
+
+    /// <summary>每个设备实例只创建一次回调。执行时由当前页面读取最新状态和权限。</summary>
+    /// <param name="runtime">与卡片绑定的运行实例，同名设备重新创建时重新绑定。</param>
+    private ConsoleCardActions CreateCardActions(DeviceRuntime runtime) => new()
+    {
+        Graph = () => OpenGraph(runtime.Guid),
+        Collect = () => CollectAsync(runtime),
+        Stop = () => StopAsync(runtime),
+        Retry = () => RetryAsync(runtime),
+        More = () => ToggleMore(runtime),
+        WebApiStart = () => WebApiStartAsync(runtime),
+        WebApiStop = () => WebApiStopAsync(runtime),
+        WebApiExample = () => WebApiExampleAsync(runtime),
+        SoftStart = () => SoftCollectAsync(runtime, true),
+        CancelSoftStart = () => SoftCollectAsync(runtime, false),
+    };
+
     private bool _graphOpen;
     private string? _initialGraphId;
 

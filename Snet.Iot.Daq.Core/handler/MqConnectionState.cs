@@ -1,4 +1,5 @@
-﻿using Snet.Model.@interface;
+﻿using Snet.Core.@abstract;
+using Snet.Model.@interface;
 
 namespace Snet.Iot.Daq.Core.handler;
 
@@ -6,8 +7,12 @@ namespace Snet.Iot.Daq.Core.handler;
 /// 单个目标的连接探测状态。仅持有已经通过插件状态检查或打开操作的实例引用，
 /// 实例及事件生命周期仍由 MqHandler 管理。后台通知只改变状态，不在回调里重连。
 /// </summary>
-internal sealed class MqConnectionState
+/// <param name="guid">所属连接的不可变标识，与处理器的状态字典键一致。</param>
+internal sealed class MqConnectionState(string guid)
 {
+    /// <summary>多个目标共用处理器时，防止查询到其他目标的就绪状态。</summary>
+    internal string Guid { get; } = guid;
+
     /// <summary>探测失败后的首个重试间隔。后续连续失败翻倍，避免设备高频采样形成重连风暴。</summary>
     private const int InitialDelayMs = 250;
 
@@ -44,11 +49,52 @@ internal sealed class MqConnectionState
         }
     }
 
+    /// <summary>插件就绪后才允许直出。断线期间继续组装普通字符串，避免猜测待连接的实例类型。</summary>
+    internal bool UsesSdkEncoding => Ready is not null && _usesSdkEncoding;
+
+    /// <summary>仅随连接探测更新，不在逐条发送时反射，不以插件类型为全局缓存键。</summary>
+    private bool _usesSdkEncoding;
+    private IMq? _inspected;
+
+    /// <summary>
+    /// Snet.Core 的 MqAbstract 字符串重载只用指定编码创建独占数组，再调用同一基类的虚拟字节重载。
+    /// 必须同时核对这两个接口槽。字符串重写、字节接口另行实现和独立 SDK 均沿用原字符串入口。
+    /// </summary>
+    /// <param name="connection">宿主实际加载的实例。名称相同的插件可能位于不同加载上下文。</param>
+    private static bool UsesSdkProducer(IMq connection)
+    {
+        try
+        {
+            var map = connection.GetType().GetInterfaceMap(typeof(IProducer));
+            Type? text = null, bytes = null;
+            for (int i = 0; i < map.InterfaceMethods.Length; i++)
+            {
+                var method = map.InterfaceMethods[i];
+                if (method.Name != nameof(IProducer.ProduceAsync)) continue;
+                var target = map.TargetMethods[i];
+                if (method.GetParameters()[1].ParameterType == typeof(string)) text = target.DeclaringType;
+                else if (method.GetParameters()[1].ParameterType == typeof(byte[])) bytes = target.GetBaseDefinition().DeclaringType;
+            }
+            return text is { IsGenericType: true } && text.GetGenericTypeDefinition() == typeof(MqAbstract<,>) && text == bytes;
+        }
+        catch (Exception ex) when (ex is NotSupportedException or ArgumentException or TypeLoadException)
+        {
+            // 可选优化无法识别代理或受限的反射环境时不得导致连接失败。
+            return false;
+        }
+    }
+
     /// <summary>探测成功。若期间已有故障回调，则本次按插件回执继续，下一条消息重新探测。</summary>
     /// <param name="connection">当前 GUID 对应的原始插件实例。</param>
     /// <param name="generation">探测开始时的版本。</param>
     internal void Connected(IMq connection, int generation)
     {
+        // 连接门保证同一目标只有一次探测。可回收的插件类型只在实例变化时核对，断线重试不重复反射。
+        if (!ReferenceEquals(_inspected, connection))
+        {
+            _usesSdkEncoding = UsesSdkProducer(connection);
+            _inspected = connection;
+        }
         lock (_sync)
         {
             _delayMs = 0;

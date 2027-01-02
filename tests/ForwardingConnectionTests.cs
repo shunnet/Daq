@@ -227,6 +227,30 @@ public sealed class ForwardingConnectionTests
         Assert.Single(mq.Messages);
     }
 
+    /// <summary>首个目标的连接缓存不能跨标识使用，其他目标重新探测也不能使首个目标断线。</summary>
+    [Fact]
+    public async Task AlternatingTargetsKeepIndependentReadyState()
+    {
+        var first = new PluginConfigModel { Type = PluginType.Mq, Guid = "A" };
+        var second = new PluginConfigModel { Type = PluginType.Mq, Guid = "a" };
+        await using var handler = MqHandler.CreateScoped(first);
+        var left = Attach(handler, first);
+        var right = Attach(handler, second);
+        foreach (var target in new[] { first, second, second, first })
+        {
+            if (right.Messages.Count == 1 && target == second)
+                await right.Info!(right, new EventInfoResult(false, "offline"));
+            var result = await handler.ProduceAsync(target.Guid, new AddressModelCore { Topic = target.Guid },
+                new AddressValue { ResultValue = 1 });
+            Assert.True(result.Status);
+        }
+        Assert.Equal(1, left.Checks);
+        Assert.Equal(2, right.Checks);
+        Assert.Equal(["A", "A"], left.Messages.Select(x => x.Topic));
+        Assert.Equal(["a", "a"], right.Messages.Select(x => x.Topic));
+        Assert.Equal(4, handler.SentCount);
+    }
+
     /// <summary>模拟单调时钟到期或尚未到期。只调整退避截止时刻，探测、倍增和复位均由处理器实际执行。</summary>
     /// <returns>处理器本次选择的退避毫秒数，重新连接成功时为零。</returns>
     private static int SetProbeDeadline(MqHandler handler, PluginConfigModel target, long deadline)

@@ -11,6 +11,10 @@ export function createMonitor(panel, capacity, interval, callback) {
     const lifetime = new AbortController();
     const options = { signal: lifetime.signal };
     const history = [];
+    // 图谱是控制台根节点的同级对话框，监听其挂载和窗口状态即可，不观察设备墙、日志或图谱内部的变化。
+    const host = panel.closest(".console-page")?.parentElement;
+    const graph = new MutationObserver(watchGraph);
+    let dialog, covered = false;
     const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
     let sequence = 0, totalRam = 0, frame = 0, fit = false, span = 0;
     let style, chartWidth, chartHeight;
@@ -32,7 +36,38 @@ export function createMonitor(panel, capacity, interval, callback) {
         canvas.height = Math.round(chartHeight * scale);
         context.setTransform(scale, 0, 0, scale, 0, 0);
         updateLabels();
+        checkCover();
         invalidate();
+    }
+
+    // Blazor 打开、关闭或替换窗口时重新关联当前对话框，原生 Escape 关闭会先移除 open 属性。
+    function watchGraph() {
+        graph.disconnect();
+        if (!host || lifetime.signal.aborted) return;
+        graph.observe(host, { childList: true });
+        dialog = host.querySelector(":scope > dialog.device-graph-window");
+        if (dialog) graph.observe(dialog, { attributes: true, attributeFilter: ["open", "class", "style"] });
+        checkCover();
+    }
+
+    // 普通窗口的半透明背景仍可看到曲线。只有最大化的不透明模态窗口完全盖住画布才暂停绘制。
+    // 采样、读数和序号去重照常进行，恢复或关闭时按当前窗口、主题和图例补画一帧，不回放中间帧。
+    function checkCover() {
+        let hidden = false;
+        if (dialog?.open && dialog.classList.contains("maximized") && dialog.matches(":modal")) {
+            const css = getComputedStyle(dialog);
+            const bounds = dialog.getBoundingClientRect();
+            const plot = canvas.getBoundingClientRect();
+            hidden = css.opacity === "1" && css.backgroundColor.startsWith("rgb(")
+                && bounds.left <= plot.left && bounds.top <= plot.top
+                && bounds.right >= plot.right && bounds.bottom >= plot.bottom;
+        }
+        if (covered === hidden) return;
+        covered = hidden;
+        if (covered) {
+            cancelAnimationFrame(frame);
+            frame = 0;
+        } else invalidate();
     }
 
     function updateLabels() {
@@ -50,7 +85,7 @@ export function createMonitor(panel, capacity, interval, callback) {
 
     // 合并同一帧内的尺寸变化和采样。后台标签页由浏览器暂停重绘，仍只保留最近的定长窗口。
     function invalidate() {
-        if (!frame) frame = requestAnimationFrame(() => {
+        if (!covered && !frame) frame = requestAnimationFrame(() => {
             frame = 0;
             draw(context);
         });
@@ -244,6 +279,7 @@ export function createMonitor(panel, capacity, interval, callback) {
     attributes.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
     attributes.observe(plot, { attributes: true, attributeFilter: ["data-empty"] });
     window.addEventListener("resize", measure, options);
+    watchGraph();
     measure();
 
     return {
@@ -266,6 +302,7 @@ export function createMonitor(panel, capacity, interval, callback) {
             lifetime.abort();
             size.disconnect();
             attributes.disconnect();
+            graph.disconnect();
             cancelAnimationFrame(frame);
             history.length = 0;
         }

@@ -25,18 +25,26 @@ internal sealed class ForwardingLane(PluginConfigModel plugin, MqHandler handler
     private int _count;
     private long _bytes, _pendingBytes, _busySince;
 
+    /// <summary>只查询本轮处理器已就绪的连接能力。首次接纳和重连期间不提前打开插件。</summary>
+    internal bool CanSendUtf8 => handler.CanSendUtf8(plugin.Guid);
+
     /// <summary>当前目标的队尾。每次派发串接前一次任务，停采时等待末尾即覆盖全部在途调用。</summary>
     internal Task Tail { get; private set; } = Task.CompletedTask;
 
-    /// <summary>将同批报文尽量合并调度。只有分块或下一批接纳时检查背压，常规点位不分配任务。</summary>
-    internal async ValueTask AppendAsync(ForwardingMessage message, AcquisitionBatch batch)
+    /// <summary>
+    /// 单消费者同步追加到当前块。仅在开启新块且通路积压时返回假，此时尚未写入报文，
+    /// 由调用方等待该通路后从同一条继续，不能重复发送已接纳此点的前序目标。
+    /// </summary>
+    /// <param name="message">本点已经构建好的报文，不再访问驱动的可变采样。</param>
+    /// <param name="batch">在发送块移交时保留的批次凭据。</param>
+    internal bool TryAppend(in ForwardingMessage message, AcquisitionBatch batch)
     {
         if (_buffer is null)
         {
             // 只等待本次实际命中的目标，旧批次中不相关的故障目标不能阻止其他地址发送。
             if (!Tail.IsCompleted && (Volatile.Read(ref _pendingBytes) >= MaxBytes ||
                 Stopwatch.GetElapsedTime(_busySince) >= TimeSpan.FromSeconds(5)))
-                await Tail.ConfigureAwait(false);
+                return false;
             token.ThrowIfCancellationRequested();
             // 单点事件只借小数组。目标稀疏时也不因一条报文固定占用整块内存。
             _buffer = ArrayPool<ForwardingMessage>.Shared.Rent(Math.Clamp(batch.Points, 1, BlockSize));
@@ -44,6 +52,7 @@ internal sealed class ForwardingLane(PluginConfigModel plugin, MqHandler handler
         _buffer[_count++] = message;
         _bytes += 32L + 2L * message.Payload.Length;
         if (_count >= _buffer.Length || _bytes >= BlockBytes) Flush(batch);
+        return true;
     }
 
     /// <summary>移交当前块和批次引用。只有组装方可修改队尾，不在每个点位上加锁。</summary>

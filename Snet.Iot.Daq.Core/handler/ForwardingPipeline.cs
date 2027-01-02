@@ -160,22 +160,58 @@ public sealed class ForwardingPipeline(CommunicationGraph graph, ConcurrentDicti
         }
     }
 
-    /// <summary>一次构建不可变报文。多路投递只复制结构体与字符串引用，不为每个点创建任务或委托。</summary>
-    private async ValueTask RouteAsync(AcquisitionBatch batch, IAddressModel address, AddressValue value,
+    /// <summary>一次构建发送快照。多路投递只复制结构体与字符串引用，不为每个点创建任务或委托。</summary>
+    private ValueTask RouteAsync(AcquisitionBatch batch, IAddressModel address, AddressValue value,
         List<PluginConfigModel> targets, string? child = null)
     {
-        if (blocked || targets.Count == 0) return;
+        if (blocked || targets.Count == 0) return ValueTask.CompletedTask;
+        // 单目标且已就绪时才可移交独占字节。多目标仍共享同一份不可变文本，插件之间不会互相修改报文。
+        var single = targets.Count == 1 ? _lanes.GetValueOrDefault(targets[0].Guid) : null;
+        var encoding = child is null ? address.EncodingType : value.EncodingType;
+        var utf8 = encoding == EncodingType.UTF8 && single?.CanSendUtf8 == true;
         var message = new ForwardingMessage(child ?? address.Address, address.Topic,
-            MqHandler.SerializeValue(address, value, prefix), child is null ? address.EncodingType : value.EncodingType);
-        foreach (var target in targets)
+            MqHandler.SerializePayload(address, value, prefix, utf8), encoding);
+
+        // 一批中绝大多数点只写入已有数组，不为各点及各目标逐层进入异步状态机。
+        for (int i = 0; i < targets.Count; i++)
         {
-            if (!_lanes.TryGetValue(target.Guid, out var lane))
-            {
-                if (!handlers.TryGetValue(target.Guid, out var handler))
-                    handlers[target.Guid] = handler = MqHandler.CreateScoped(target);
-                _lanes.Add(target.Guid, lane = new ForwardingLane(target, handler, report, token));
-            }
-            await lane.AppendAsync(message, batch).ConfigureAwait(false);
+            var lane = single ?? GetLane(targets[i]);
+            if (!lane.TryAppend(message, batch))
+                return ContinueAfterBackpressureAsync(batch, message, targets, i, lane);
+        }
+        return ValueTask.CompletedTask;
+    }
+
+    /// <summary>仅按实际命中的目标创建通路。配置切换清空映射后，从宿主重新取得本代连接。</summary>
+    /// <param name="target">当前配置快照中的目标，保留同一标识第一次命中的配置及通知顺序。</param>
+    private ForwardingLane GetLane(PluginConfigModel target)
+    {
+        if (_lanes.TryGetValue(target.Guid, out var lane)) return lane;
+        if (!handlers.TryGetValue(target.Guid, out var handler))
+            handlers[target.Guid] = handler = MqHandler.CreateScoped(target);
+        lane = new ForwardingLane(target, handler, report, token);
+        _lanes.Add(target.Guid, lane);
+        return lane;
+    }
+
+    /// <summary>
+    /// 仅在新块超过积压限制时异步等待。组装方是唯一写者，等待期间队尾不会被替换。
+    /// 旧发送仍持有批次引用，须等插件真正退出后再由 TryAppend 检查取消并借新数组。
+    /// </summary>
+    /// <param name="batch">仍持有当前配置引用的原批次。</param>
+    /// <param name="message">首次组装的快照，禁止重新序列化动态结果。</param>
+    /// <param name="targets">按原顺序投递，包含显式重复绑定。</param>
+    /// <param name="index">第一个尚未接纳的目标下标。</param>
+    /// <param name="lane">刚刚触发背压的实际通路。</param>
+    private async ValueTask ContinueAfterBackpressureAsync(AcquisitionBatch batch, ForwardingMessage message,
+        List<PluginConfigModel> targets, int index, ForwardingLane lane)
+    {
+        await lane.Tail.ConfigureAwait(false);
+        while (true)
+        {
+            while (!lane.TryAppend(message, batch)) await lane.Tail.ConfigureAwait(false);
+            if (++index == targets.Count) return;
+            lane = GetLane(targets[index]);
         }
     }
 

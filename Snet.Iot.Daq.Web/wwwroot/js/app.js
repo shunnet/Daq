@@ -204,9 +204,23 @@ window.snet = {
         }
     }
 
-    /** 合并短时间内的多次 DOM 变化，50ms 后只执行一次（用定时器而非 rAF：页面在后台/不可见时 rAF 不触发，表格仍要能适配）。 */
-    function schedule() {
+    /** 只有面板挂载、表头或数据区替换、列结构变更才需要重新测宽。读数、日志和单元格内容与固定列宽无关。 */
+    function affectsTable(change) {
+        var target = change.target;
+        if (target.matches('.snet-table-panel, .snet-table-head, .snet-table-wrap, table.snet-table, colgroup')) return true;
+        if (target.closest('.console-page, .device-graph-window, .snet-table-panel')) return false;
+        // 导航时 Blazor 也可能一次插入包含整张表的页面容器，不能只检查直接插入的节点。
+        for (var i = 0; i < change.addedNodes.length; i++) {
+            var node = change.addedNodes[i];
+            if (node.nodeType === 1 && (node.matches('.snet-table-panel') || node.querySelector('.snet-table-panel'))) return true;
+        }
+        return false;
+    }
+
+    /** 初次加载直接安排适配，后续只合并相关的 DOM 变化。用定时器保证后台标签页仍能完成布局。 */
+    function schedule(changes) {
         if (pending) return;
+        if (changes?.length && !changes.some(affectsTable)) return;
         pending = true;
         setTimeout(adapt, 50);
     }
