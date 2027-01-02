@@ -68,15 +68,20 @@
                 return;
             }
 
+            // 切页可能与浏览器初始化交错，失效的元素不会产生可供后续调用的图表。
+            if (_chart is not { } chart) return;
             long cursor = 0;
             using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(MonitorChart.IntervalMilliseconds));
             do
             {
+                // 等待期间已入队的计时信号可能先于取消完成。回到 Blazor 电路后再次确认生存期，
+                // 避免页面释放并清空字段后，旧回调仍尝试将数据追加到已销毁的互操作对象。
+                token.ThrowIfCancellationRequested();
                 var points = Sampler.History.ReadAfter(cursor, out long latest, out double totalRam);
                 if (points.Length == 0) continue;
                 try
                 {
-                    await _chart.InvokeVoidAsync("append", token, points, totalRam, latest);
+                    await chart.InvokeVoidAsync("append", token, points, totalRam, latest);
                     cursor = latest;
                 }
                 catch (JSDisconnectedException) { /* 重连后按原游标补齐，浏览器按序号去重。 */ }
@@ -87,6 +92,7 @@
             } while (await timer.WaitForNextTickAsync(token));
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (ObjectDisposedException) when (token.IsCancellationRequested) { /* 导航时已在途的追加操作结束。 */ }
         catch (JSDisconnectedException) { /* 首次渲染期间关闭页面。 */ }
         catch (JSException ex)
         {
